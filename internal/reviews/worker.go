@@ -475,7 +475,7 @@ func (s *Service) review(ctx context.Context, a App, j *Job, stop *atomic.Bool) 
 		message = err.Error()
 		return
 	}
-	result, conclusion, omitted := finalize(result, changed, j.FailOn)
+	result, conclusion, omitted := Finalize(result, changed, j.FailOn)
 	escalated := escalate(result) && (secondDone != nil || timeToEscalate())
 	if escalated {
 		// Save the first review so restart recovery can publish it alone.
@@ -530,9 +530,9 @@ func (s *Service) review(ctx context.Context, a App, j *Job, stop *atomic.Bool) 
 		if err != nil {
 			j.Escalation.Error = err.Error()
 		} else {
-			extra, _, _ = finalize(extra, changed, j.FailOn)
+			extra, _, _ = Finalize(extra, changed, j.FailOn)
 			result, j.Escalation.Added = merge(result, extra)
-			result, j.Conclusion, _ = finalize(result, changed, j.FailOn)
+			result, j.Conclusion, _ = Finalize(result, changed, j.FailOn)
 		}
 	}
 	j.Result = &result
