@@ -2,6 +2,9 @@
 
 Go MCP gateway for Amp with isolated owner accounts linked on one shared host. Use mise: `.agents/setup`, then `mise run check`.
 Keep dependencies deliberate; use the official MCP SDK rather than handwritten JSON-RPC.
+Do not add per-provider special cases. When a provider fails, fix the general
+behavior it exposes, following the relevant spec, and keep provider names out of
+code, comments and test names. Put provider setup notes in `docs/`.
 
 ## Documentation
 
