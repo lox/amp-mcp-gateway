@@ -131,6 +131,18 @@ func TestDropboxOAuthDiscovery(t *testing.T) {
 	}
 }
 
+func TestNamecheapOAuthDiscovery(t *testing.T) {
+	// Namecheap sends no challenge on GET and names its resource with a trailing slash.
+	h := &http.Client{Transport: oauthMetadataTransport{"https://www.namecheap.com", "https://www.namecheap.com/connect/authorize", "https://www.namecheap.com/connect/token", "https://mcp.namecheap.com/", "mcp.namecheap.com.read", t}}
+	o, err := discoverOAuth(t.Context(), "https://mcp.namecheap.com/mcp", "https://gateway.example/connections/namecheap/callback", "existing-client", "", h, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Resource != "https://mcp.namecheap.com/" || o.AuthURL != "https://www.namecheap.com/connect/authorize" || o.TokenURL != "https://www.namecheap.com/connect/token" {
+		t.Fatalf("incorrect config: resource=%q auth=%q token=%q", o.Resource, o.AuthURL, o.TokenURL)
+	}
+}
+
 func TestSplitOriginOAuthDiscovery(t *testing.T) {
 	for _, tc := range []struct {
 		name, issuer, authorize, token string

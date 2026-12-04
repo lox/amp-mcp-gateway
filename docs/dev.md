@@ -332,6 +332,21 @@ not supported here. Do not select OAuth for this connection even though X's live
 endpoint currently publishes OAuth metadata; X does not document native remote MCP
 OAuth as a supported connection method.
 
+### Namecheap
+
+Namecheap's [hosted MCP](https://www.namecheap.com/support/knowledgebase/article.aspx/10824/34/namecheap-mcp/)
+is `https://mcp.namecheap.com/mcp` with **OAuth**; it needs no API key or IP
+allowlist. Its dynamic registration returns a shared client that accepts only
+Namecheap's own list of redirect URIs, so authorization fails with a Namecheap SSO
+error until Namecheap adds the gateway callback
+(`https://gateway.example.com/connections/namecheap/callback`) to that list.
+
+Namecheap labels `domain_register`, `domain_set_contacts`,
+`domain_set_nameservers` and `dns_records_delete` as sensitive writes: they spend
+money, cannot be undone, or move traffic. Keep **Require approval** as the default,
+allow only the read tools, and consider blocking `domain_register`. Namecheap's
+consent screen can grant read-only access; tools it does not grant are not listed.
+
 ### Defaults, exceptions and refreshes
 
 The suggested connection default is **Require approval**. The page starts with
