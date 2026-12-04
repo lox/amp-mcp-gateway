@@ -131,6 +131,18 @@ func TestDropboxOAuthDiscovery(t *testing.T) {
 	}
 }
 
+func TestOriginResourceWithTrailingSlashDiscovery(t *testing.T) {
+	// No challenge on GET, and root metadata names the origin with a trailing slash.
+	h := &http.Client{Transport: oauthMetadataTransport{"https://oauth.example", "https://oauth.example/authorize", "https://oauth.example/token", "https://mcp.example/", "read", t}}
+	o, err := discoverOAuth(t.Context(), "https://mcp.example/mcp", "https://gateway.example/connections/example/callback", "existing-client", "", h, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Resource != "https://mcp.example/" || o.AuthURL != "https://oauth.example/authorize" || o.TokenURL != "https://oauth.example/token" {
+		t.Fatalf("incorrect config: resource=%q auth=%q token=%q", o.Resource, o.AuthURL, o.TokenURL)
+	}
+}
+
 func TestSplitOriginOAuthDiscovery(t *testing.T) {
 	for _, tc := range []struct {
 		name, issuer, authorize, token string
