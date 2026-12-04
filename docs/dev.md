@@ -604,7 +604,7 @@ not workspace data. The gateway separately checks
 `GET /api/v2/workspaces/{AmpWorkspaceID}/projects?limit=1` with the same access token.
 Amp enforces the selected workspace and current membership on this endpoint; the
 gateway rejects failed, redirected or malformed responses and accepts an empty
-project list. This uses the already-required `amp.api:workspace.projects:view`
+project list. This uses the already-required `amp.api:projects:read`
 scope, not a new permission. Email addresses are not identity keys.
 If the browser reports `authentication failed`, check Fly logs for
 `browser authentication failed` and its `reason`: `token_exchange`,
@@ -642,8 +642,9 @@ To configure a deployment:
    `https://YOUR-WORKSPACE-DOMAIN/api/v2`. It defaults to `https://ampcode.com/api/v2`
    and must be HTTPS with no credentials, query or fragment. This changes the
    Amp API endpoints; the OAuth issuer and resource remain Amp's fixed URLs.
-3. Enable `amp.api:workspace.projects:view` on the OAuth application. Login requests
-   `openid profile email offline_access amp.api:workspace.projects:view` with
+3. Enable `amp.api:projects:read`, `amp.api:threads.meta:read` and
+   `amp.api:threads.contents:read` on the OAuth application. Login requests
+   `openid profile email offline_access amp.api:projects:read amp.api:threads.meta:read amp.api:threads.contents:read` with
    `resource=https://ampcode.com/api/v2`. Confirm refresh-token issuance in a real
    authorization flow before relying on offline API access.
 4. Supply `GATEWAY_AMP_OIDC_SECRET`,
@@ -978,19 +979,23 @@ invalidates existing browser sessions; sign in again after migration.
 OAuth access and refresh tokens (when issued), token type and expiry are encrypted
 server-side in that user's account database before issuing a browser session.
 Reauthentication preserves the previous refresh token when Amp omits a new one.
-They are never placed in browser cookies or tool results. Approval review and
-standing approvals use them to resolve project names, cached per account for five
-minutes (failed lookups back off for 30 seconds). Lookups have a three-second
-budget and fall back to IDs; they never affect authorization or rewrite audit
-records. Names can change; the displayed IDs still define approval scope.
+They are never placed in browser cookies or tool results. Request pages and
+standing approvals use them to look up the verified project and thread IDs they
+show, cached per account for five minutes (failed lookups back off for 30
+seconds). Lookups have a three-second budget and fall back to IDs or **Open
+thread**; they never affect authorization or rewrite audit records. Names can
+change, and a thread's owner or its agent can rename it, so titles always sit
+next to the verified ID or link; the IDs still define approval scope.
 Expired access tokens refresh under the account lock. Before refresh, the old
 refresh token is durably retired; an ambiguous failure or interrupted persistence
 requires signing in again rather than replaying it. No background refresh runs.
-The [Amp API contract](https://ampcode.com/api/external) supports
-delegated `/workspace/projects` reads with `amp.api:workspace.projects:view`, returning
-workspace-owned projects only, not personal projects. ID tokens cannot authorize
-data reads. Thread titles remain unresolved: the published thread API requires
-M2M credentials and thread-content permission, neither of which this login uses.
+The [Amp API contract](https://ampcode.com/api/external) supports delegated
+`GET /projects/{id}` with `amp.api:projects:read`, returning workspace projects and
+the signed-in user's personal projects, and `GET /threads/{id}/metadata` with
+`amp.api:threads.meta:read`, which includes the title only with
+`amp.api:threads.contents:read`. Threads outside the configured workspace return
+404 and show no title. ID tokens cannot authorize data reads. Sessions issued
+before these scopes were added fall back to IDs until the user signs in again.
 Test real consent, refresh issuance and project reads before rollout;
 signed local fixtures do not establish those live provider behaviors.
 

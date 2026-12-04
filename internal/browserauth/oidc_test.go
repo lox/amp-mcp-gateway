@@ -129,7 +129,7 @@ func TestAmpHandshake(t *testing.T) {
 					return
 				}
 				// The current actor API has no workspace field, even on success.
-				write(w, map[string]any{"actor": map[string]any{"type": kind, "id": id, "scopes": []string{"amp.api:workspace.projects:view"}}})
+				write(w, map[string]any{"actor": map[string]any{"type": kind, "id": id, "scopes": []string{"amp.api:projects:read"}}})
 			})
 			mux.HandleFunc("GET /workspaces/{workspace}/projects", func(w http.ResponseWriter, r *http.Request) {
 				if r.Header.Get("Authorization") != "Bearer access-secret" || r.URL.Query().Get("limit") != "1" {
@@ -180,7 +180,7 @@ func TestAmpHandshake(t *testing.T) {
 			location, _ := url.Parse(login.Header().Get("Location"))
 			q := location.Query()
 			nonce, challenge = q.Get("nonce"), q.Get("code_challenge")
-			if nonce == "" || challenge == "" || q.Get("resource") != "https://ampcode.com/api/v2" || q.Get("scope") != "openid profile email offline_access amp.api:workspace.projects:view" || q.Get("redirect_uri") != "https://gateway.example/auth/amp/callback" {
+			if nonce == "" || challenge == "" || q.Get("resource") != "https://ampcode.com/api/v2" || q.Get("scope") != "openid profile email offline_access amp.api:projects:read amp.api:threads.meta:read amp.api:threads.contents:read" || q.Get("redirect_uri") != "https://gateway.example/auth/amp/callback" {
 				t.Fatal("bad authorization parameters")
 			}
 			callback := func() *httptest.ResponseRecorder {
@@ -286,7 +286,7 @@ func TestCustomWorkspaceAPIBase(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		switch r.URL.Path {
 		case "/api/v2/actor":
-			_, _ = w.Write([]byte(`{"actor":{"type":"user","id":"custom-user","scopes":["amp.api:workspace.projects:view"]}}`))
+			_, _ = w.Write([]byte(`{"actor":{"type":"user","id":"custom-user","scopes":["amp.api:projects:read"]}}`))
 		case "/api/v2/workspaces/custom-workspace/projects":
 			_, _ = w.Write([]byte(`{"projects":[]}`))
 		default:
