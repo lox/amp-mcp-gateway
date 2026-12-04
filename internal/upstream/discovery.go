@@ -70,8 +70,7 @@ func discoverOAuth(ctx context.Context, endpoint, callback, clientID, secret str
 		metadataCandidate{origin + "/.well-known/oauth-protected-resource" + u.EscapedPath(), resourceEndpoint},
 		metadataCandidate{origin + "/.well-known/oauth-protected-resource", resourceEndpoint},
 		metadataCandidate{origin + "/.well-known/oauth-protected-resource", origin},
-		// An empty path and "/" name the same origin (RFC 3986 section 6.2.3);
-		// Namecheap publishes "https://mcp.namecheap.com/".
+		// An empty path and "/" name the same origin (RFC 3986 section 6.2.3).
 		metadataCandidate{origin + "/.well-known/oauth-protected-resource", origin + "/"},
 	)
 	var prm *oauthex.ProtectedResourceMetadata
