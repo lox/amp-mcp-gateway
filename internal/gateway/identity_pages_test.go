@@ -59,6 +59,8 @@ func TestIdentityNamesOnApprovalAndAuditPages(t *testing.T) {
 	for path, wants := range map[string][]string{
 		"/operations/review-names": {`title="Project project-one">team/gateway</span>`, "Project project-one · Workspace workspace-one", "Fix &lt;login&gt; redirect ↗</a>"},
 		"/approval-grants":         {"team/gateway", "project-one", "Example team", "workspace-one"},
+		// The finished request names its thread; trust buttons name the project.
+		"/operations/standing-source": {"Fix &lt;login&gt; redirect ↗</a> · Amp identity verified", "<strong>team/gateway</strong>"},
 	} {
 		w := formRequest(h, cookie, "GET", path, nil)
 		for _, want := range wants {
@@ -66,6 +68,17 @@ func TestIdentityNamesOnApprovalAndAuditPages(t *testing.T) {
 				t.Fatalf("%s missing %q", path, want)
 			}
 		}
+	}
+	if body := formRequest(h, cookie, "GET", "/operations/review-names", nil).Body.String(); !strings.Contains(body, `value="project-tool">Approve &amp; trust write for team/gateway</button>`) {
+		t.Fatal("project trust button does not name the project")
+	}
+	proposal, err := g.proposePolicies(withAmpIdentity(t.Context(), identity), policyInput{Changes: []policyChange{{Connection: "notes", Tools: map[string]string{"notes.write": "allow"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewPath := strings.TrimPrefix(proposal.ReviewURL, g.cfg.BaseURL)
+	if body := formRequest(h, cookie, "GET", reviewPath, nil).Body.String(); !strings.Contains(body, "<strong>team/gateway</strong> <code>project-one</code>") || !strings.Contains(body, "<strong>Fix &lt;login&gt; redirect</strong>") {
+		t.Fatal("policy proposal does not name its project and thread")
 	}
 	// Renames and failed lookups only change display, never the grant identity.
 	names.Projects["project-one"] = browserauth.ProjectLabel{Name: "team/<Renamed>", WorkspaceID: "workspace-one", WorkspaceName: "Example team"}

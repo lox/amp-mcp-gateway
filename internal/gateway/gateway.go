@@ -757,6 +757,9 @@ func (g *Gateway) render(w http.ResponseWriter, r *http.Request, data map[string
 	if op, _ := data["Operation"].(store.Operation); op.AmpThreadID != "" {
 		projects, threads = append(projects, op.AmpProjectID), append(threads, op.AmpThreadID)
 	}
+	if p, _ := data["Proposal"].(policyProposal); p.Identity.ThreadID != "" {
+		projects, threads = append(projects, p.Identity.ProjectID), append(threads, p.Identity.ThreadID)
+	}
 	grants, _ := data["ApprovalGrants"].([]store.ApprovalGrant)
 	for _, grant := range grants {
 		if grant.Scope == "project" {
