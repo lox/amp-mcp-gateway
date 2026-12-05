@@ -3,7 +3,7 @@
 export const description =
   "Pins the production reviewbot-v1 agent and Oracle models. Install in the Amp account that runs gateway reviews."
 
-const model = "openai/gpt-5.6-sol"
+const model = "openai/gpt-6.2-sol"
 
 export default function (amp) {
   const reviewer = amp.createAgent({
