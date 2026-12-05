@@ -123,16 +123,22 @@ the gateway runs a second, independent review in `reviewbot-v1-escalate` with th
 same prompt, within the same job timeout. It adds the second reviewer's findings
 that do not overlap any first finding's lines in the same file, up to 20 findings,
 and notes the addition in the summary. A failed or unparseable second review
-publishes the first review unchanged, and escalation is skipped when under three
-minutes of the job timeout remain. The check links the first reviewer's thread.
+publishes the first review unchanged. Three minutes of the job timeout are kept
+back for stopping the second reviewer, the final GitHub check and publication, and
+escalation is skipped unless at least two minutes beyond that remain; in practice a
+5-minute timeout never escalates. The check links the first reviewer's thread.
 
 On diffs with at least 1,000 added or modified lines the second reviewer starts
-alongside the first, because those PRs almost always escalate; if the first review
-then does not escalate, the second run is stopped and its thread archived.
+alongside the first, because those PRs almost always escalate, provided a spare
+host execution slot is free; otherwise it runs after the first review as usual. If
+the first review then does not escalate, the second run is stopped and its thread
+archived.
 
-The first review is saved before escalation. If the gateway restarts during the
-second review, recovery archives any running thread and, once Amp shows every
-thread stopped, publishes the first review alone. Review history shows each
+The first review is saved before escalation. If the gateway shuts down or the job
+is cancelled during the second review, the job is left unknown rather than
+cancelled; recovery archives any running thread and, once Amp shows every thread
+stopped, re-checks authorization and the PR and publishes the first review alone,
+or closes the check as cancelled if the PR has moved on. Review history shows each
 escalation's outcome: findings added, stopped as unneeded, or failed with its
 error. The second model usually bills Amp credits, about $0.11 per escalated
 review in ReviewBench runs.

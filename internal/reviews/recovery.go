@@ -109,13 +109,26 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 			return nil
 		}
 		if publish {
+			// Thread checks can take a while: re-check that the integration is
+			// still enabled and the PR still current right before publishing.
+			s.mu.Lock()
+			_, ok := s.authorized(*j)
+			s.mu.Unlock()
+			if !ok {
+				return nil
+			}
+			if current, err = gh.current(ctx, *j); err != nil {
+				return nil
+			}
+			publish = current
+		}
+		if publish {
 			// Checkpoint first: an ambiguous publication is confirmed by the
 			// publishing branch below on a later pass, never resent.
-			j.Phase = "publishing"
 			if j.Escalation != nil {
 				j.Escalation.Error = "Gateway restarted during the second review; published the first review alone."
 			}
-			if err := s.update(ctx, j); err != nil {
+			if err := s.checkpoint(ctx, j, "publishing"); err != nil {
 				return err
 			}
 			if err := gh.finish(ctx, *j, j.Conclusion, j.Result.Summary); err != nil {

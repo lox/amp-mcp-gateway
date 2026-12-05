@@ -467,16 +467,18 @@ func TestEscalationAddsSecondReviewerFindings(t *testing.T) {
 	for _, tc := range []struct {
 		name, first   string
 		bigFile       int
+		slots         int64
 		secondErr     error
 		wantModes     []string
 		wantFindings  []string
 		wantEscalated *Escalation
 	}{
-		{"one high does not escalate", oneHigh, 0, nil, []string{reviewMode}, []string{"Wrong result"}, nil},
-		{"two highs merge new findings", twoHighs, 0, nil, []string{reviewMode, escalationMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Threads: []string{second}, Added: 2}},
-		{"failed second review keeps the first", twoHighs, 0, errAmbiguous, []string{reviewMode, escalationMode}, []string{"A", "B"}, &Escalation{Threads: []string{second}, Error: errAmbiguous.Error()}},
-		{"large diff starts the second reviewer alongside", twoHighs, earlyEscalationLines - 2, nil, []string{escalationMode, reviewMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Early: true, Threads: []string{second}, Added: 2}},
-		{"early second reviewer stops when not needed", oneHigh, earlyEscalationLines - 2, nil, []string{escalationMode, reviewMode}, []string{"Wrong result"}, &Escalation{Early: true, Unneeded: true, Threads: []string{second}}},
+		{"one high does not escalate", oneHigh, 0, 0, nil, []string{reviewMode}, []string{"Wrong result"}, nil},
+		{"two highs merge new findings", twoHighs, 0, 0, nil, []string{reviewMode, escalationMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Threads: []string{second}, Added: 2}},
+		{"failed second review keeps the first", twoHighs, 0, 0, errAmbiguous, []string{reviewMode, escalationMode}, []string{"A", "B"}, &Escalation{Threads: []string{second}, Error: errAmbiguous.Error()}},
+		{"large diff starts the second reviewer alongside", twoHighs, earlyEscalationLines - 2, 0, nil, []string{escalationMode, reviewMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Early: true, Threads: []string{second}, Added: 2}},
+		{"large diff without a spare slot escalates after", twoHighs, earlyEscalationLines - 2, 1, nil, []string{reviewMode, escalationMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Threads: []string{second}, Added: 2}},
+		{"early second reviewer stops when not needed", oneHigh, earlyEscalationLines - 2, 0, nil, []string{escalationMode, reviewMode}, []string{"Wrong result"}, &Escalation{Early: true, Unneeded: true, Threads: []string{second}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, gh := newGitHub(t)
@@ -485,7 +487,7 @@ func TestEscalationAddsSecondReviewerFindings(t *testing.T) {
 			secondStarted := make(chan struct{})
 			amp.byMode = func(ctx context.Context, mode string, onThread func(string) error) (string, error) {
 				if mode == reviewMode {
-					if tc.bigFile > 0 {
+					if tc.bigFile > 0 && tc.slots == 0 {
 						// The first reviewer finishes only once the second is running.
 						select {
 						case <-secondStarted:
@@ -505,8 +507,13 @@ func TestEscalationAddsSecondReviewerFindings(t *testing.T) {
 				}
 				return extra, tc.secondErr
 			}
-			s, _, _, _ := fixtureService(t, "user-one", amp, gh, semaphore.NewWeighted(4))
+			slots := tc.slots
+			if slots == 0 {
+				slots = 4
+			}
+			s, _, _, _ := fixtureService(t, "user-one", amp, gh, semaphore.NewWeighted(slots))
 			a := fixtureApp(t, "lox")
+			a.TimeoutMinutes = 30 // Escalation needs more than its reserve left.
 			if err := s.Save(t.Context(), a); err != nil {
 				t.Fatal(err)
 			}
@@ -562,19 +569,26 @@ func TestRestartDuringEscalationPublishesFirstReview(t *testing.T) {
 	}
 	s, st, _, _ := fixtureService(t, "user", amp, gh, semaphore.NewWeighted(4))
 	a := fixtureApp(t, "lox")
+	a.TimeoutMinutes = 30
 	if err := s.Save(t.Context(), a); err != nil {
 		t.Fatal(err)
 	}
 	deliver(t, s, a, fixturePull("lox/repo", 44), "first", "pull_request", "opened", nil)
-	stepCtx, crash := context.WithCancel(t.Context())
+	finished := func() int { f.mu.Lock(); defer f.mu.Unlock(); return f.finished }
+	stepCtx, shutdown := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() { done <- s.Step(stepCtx) }()
 	<-escalating
+	// A deploy shuts down gracefully: the running job is cancelled first.
+	shutdown()
+	<-done
+	if j := history(t, s)[0]; j.Status != "unknown" || j.Phase != "escalating" || j.Result == nil || finished() != 0 {
+		t.Fatalf("shutdown discarded the saved first review: %+v", j)
+	}
 	restarted, err := New(t.Context(), "user", st, amp, gh, semaphore.NewWeighted(4))
 	if err != nil {
 		t.Fatal(err)
 	}
-	finished := func() int { f.mu.Lock(); defer f.mu.Unlock(); return f.finished }
 	maintain := func(want string) Job {
 		t.Helper()
 		if err := restarted.Maintain(t.Context()); err != nil {
@@ -600,11 +614,9 @@ func TestRestartDuringEscalationPublishesFirstReview(t *testing.T) {
 	if finished() != 1 || len(output["annotations"].([]any)) != 2 || j.Conclusion != "failure" || j.Escalation == nil || j.Escalation.Error == "" {
 		t.Fatalf("first review not published alone: %+v %v", j, output)
 	}
-	// The stale worker is fenced and must not publish again.
-	crash()
-	<-done
-	if finished() != 1 || history(t, restarted)[0].Status != "succeeded" {
-		t.Fatal("stale worker changed the recovered review")
+	maintain("succeeded")
+	if finished() != 1 {
+		t.Fatal("recovered publication resent")
 	}
 }
 

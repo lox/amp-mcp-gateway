@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // Embedded from lox/amp-reviewbot; see LICENSE and docs/reviews.md for provenance.
@@ -153,6 +154,10 @@ func escalate(finalized Result) bool {
 // the ReviewBench test set, every PR with this many added or modified lines
 // escalated anyway, so an early start rarely runs a review that is not used.
 const earlyEscalationLines = 1000
+
+// escalationReserve is kept back from the job timeout for stopping the second
+// reviewer, the final GitHub freshness check with retries and publication.
+const escalationReserve = 3 * time.Minute
 
 func changedLines(changed map[string]map[int]bool) int {
 	n := 0

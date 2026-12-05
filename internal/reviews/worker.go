@@ -194,15 +194,15 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 			return
 		}
 	}
-	if err := s.checkpoint(ctx, j, "starting_thread"); err != nil {
-		// No Amp dispatch occurred; let the finalizer close the known check.
-		return
-	}
-	// The frozen comparison bounds annotations and sizes the diff, so fetch it
-	// before spending on either reviewer.
+	// The frozen comparison bounds annotations and sizes the diff. Fetch it
+	// before the launch checkpoint, so a crash here still requeues the job.
 	changed, err := gh.changed(ctx, *j)
 	if err != nil {
 		message = err.Error()
+		return
+	}
+	if err := s.checkpoint(ctx, j, "starting_thread"); err != nil {
+		// No Amp dispatch occurred; let the finalizer close the known check.
 		return
 	}
 	// Poll live state during long reviews, including missed close/draft events.
@@ -282,16 +282,20 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 		secondResult *outcome
 		cancelSecond = func() {}
 	)
-	// startSecond needs j.Escalation set and no concurrent writer to j.
-	startSecond := func() {
+	// startSecond needs j.Escalation set and no concurrent writer to j. An
+	// early start holds its own host slot, released when it finishes.
+	startSecond := func(slot bool) {
 		// Stop the second reviewer early enough to publish the first review.
 		secondCtx, cancel := context.WithCancel(ctx)
 		if deadline, ok := ctx.Deadline(); ok {
-			secondCtx, cancel = context.WithDeadline(ctx, deadline.Add(-2*time.Minute))
+			secondCtx, cancel = context.WithDeadline(ctx, deadline.Add(-escalationReserve))
 		}
 		cancelSecond, secondDone = cancel, make(chan outcome, 1)
 		go func(snapshot Job) {
 			text, err := s.amp.Execute(secondCtx, a.AmpKey, escalationMode, snapshot, onThread(true), onUsage)
+			if slot {
+				s.slots.Release(1)
+			}
 			secondDone <- outcome{text, err}
 		}(*j)
 	}
@@ -311,12 +315,16 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 		}
 	}()
 	// Escalate only with time left to run the second reviewer and publish.
-	deadline, bounded := ctx.Deadline()
-	timeToEscalate := !bounded || time.Until(deadline) > 3*time.Minute
+	timeToEscalate := func() bool {
+		deadline, bounded := ctx.Deadline()
+		return !bounded || time.Until(deadline) > escalationReserve+2*time.Minute
+	}
 	snapshot := *j
-	if timeToEscalate && changedLines(changed) >= earlyEscalationLines {
+	// Start alongside the first reviewer only with a spare host slot;
+	// otherwise a large diff escalates after the first review as usual.
+	if changedLines(changed) >= earlyEscalationLines && timeToEscalate() && s.slots.TryAcquire(1) {
 		j.Escalation = &Escalation{Early: true}
-		startSecond()
+		startSecond(true)
 	}
 	text, executeErr := s.amp.Execute(ctx, a.AmpKey, reviewMode, snapshot, onThread(false), onUsage)
 	if executeErr != nil {
@@ -335,7 +343,7 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 		return
 	}
 	result, conclusion, omitted := finalize(result, changed, j.FailOn)
-	escalated := escalate(result) && (secondDone != nil || timeToEscalate)
+	escalated := escalate(result) && (secondDone != nil || timeToEscalate())
 	if escalated {
 		// Save the first review so restart recovery can publish it alone.
 		// The second reviewer only adds findings; if it fails, the first
@@ -351,7 +359,7 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 			return
 		}
 		if secondDone == nil {
-			startSecond()
+			startSecond(false)
 		}
 	} else if secondDone != nil {
 		// Started early but not needed: stop it. Cleanup archives its thread.
@@ -364,6 +372,12 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 	stopWatch()
 	if ctx.Err() != nil {
 		status, message = "cancelled", "Review cancelled, superseded, timed out or configuration changed."
+		if escalated {
+			// Shutdown and cancellation both land here. Restart recovery
+			// publishes the saved first review once every thread has stopped,
+			// or closes the check if the PR can no longer use it.
+			status, message = "unknown", "Interrupted during the second review; recovery publishes the first review once its threads stop."
+		}
 		return
 	}
 	// The poll can miss a close in its last interval.
