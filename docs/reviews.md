@@ -93,7 +93,9 @@ credentials are retained even when no installation currently selects them.
    version: it removes the evaluation judge and message-triggered shell setup hook.
    Keep evaluation tooling separate from production execution accounts. It registers
    `reviewbot-v1` with main model `openai/gpt-6.2-sol`, medium reasoning and the same
-   Oracle model at high reasoning. Plugin provisioning is a separate operator step;
+   Oracle model at high reasoning, and `reviewbot-v1-escalate` with
+   `deepseek/deepseek-v4.1-flash` at high reasoning (see
+   [Escalation](#escalation)). Plugin provisioning is a separate operator step;
    this feature never changes global plugins, so deploying a model change here does
    nothing until the updated file is reinstalled in that repository.
 5. Copy the account/App-specific webhook URL displayed after saving into the App
@@ -114,12 +116,40 @@ gateway.
 Reviews leave full test suites, builds and repository-wide checks to CI: the
 prompt allows only the narrowest test that settles a specific suspected defect.
 
+### Escalation
+
+When the first review has two or more high or critical findings on changed lines,
+the gateway runs a second, independent review in `reviewbot-v1-escalate` with the
+same prompt, within the same job timeout. It adds the second reviewer's findings
+that do not overlap any first finding's lines in the same file, up to 20 findings,
+and notes the addition in the summary. A failed or unparseable second review
+publishes the first review unchanged. Three minutes of the job timeout are kept
+back for stopping the second reviewer, the final GitHub check and publication, and
+escalation is skipped unless at least two minutes beyond that remain; in practice a
+5-minute timeout never escalates. The check links the first reviewer's thread.
+
+On diffs with at least 1,000 added or modified lines the second reviewer starts
+alongside the first, because those PRs almost always escalate, provided a spare
+host execution slot is free; otherwise it runs after the first review as usual. If
+the first review then does not escalate, the second run is stopped and its thread
+archived.
+
+The first review is saved before escalation. If the gateway shuts down or the job
+times out during the second review or the final GitHub check, the job is left
+unknown rather than cancelled (an owner cancellation, revoked configuration or
+superseded PR still cancels it without findings); recovery archives any running thread and, once Amp shows every thread
+stopped, re-checks authorization and the PR and publishes the first review alone,
+or closes the check as cancelled if the PR has moved on. Review history shows each
+escalation's outcome: findings added, stopped as unneeded, or failed with its
+error. The second model usually bills Amp credits, about $0.11 per escalated
+review in ReviewBench runs.
+
 The Docker image includes a pinned native Amp CLI; Node is only a build tool, not
 a review service runtime. For non-container deployment install the version pinned
 in `Dockerfile` on the service PATH. The Go executor uses the official CLI's
 `--execute --stream-json --orb-execute` protocol, as the old Amp SDK did. Each call
 has an isolated temporary HOME and a minimal environment. It rejects a stream
-whose mode is not `reviewbot-v1`; this verifies the mode key, **not cryptographic
+whose mode is not the one requested (`reviewbot-v1` or `reviewbot-v1-escalate`); this verifies the mode key, **not cryptographic
 attestation of its model definition**. Keep the execution account's plugin under
 operator control.
 

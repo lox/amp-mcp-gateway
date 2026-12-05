@@ -22,7 +22,7 @@ import (
 type Executor interface {
 	// Execute reports each thread when the stream names it, and the stream's
 	// own usage for that thread when each CLI call ends.
-	Execute(context.Context, string, Job, func(string) error, func(string, StreamUsage)) (string, error)
+	Execute(ctx context.Context, key, mode string, j Job, onThread func(string) error, onUsage func(string, StreamUsage)) (string, error)
 	Archive(context.Context, string, string) error
 	Usage(context.Context, string, string) (*Usage, error)
 	// Stopped reports whether Amp shows the thread's executor idle. Errors
@@ -38,6 +38,10 @@ var (
 	errAmbiguous = errors.New("Amp execution outcome unknown; inspect the linked thread before rerunning")
 	errTransient = errors.New("Amp reported a terminal transient failure")
 	errCancelled = errors.New("Amp review cancelled")
+	// errStopped is the cause of an explicit job stop, as opposed to shutdown.
+	errStopped = errors.New("review stopped")
+	// errUnauthorized means the integration was paused or reconfigured.
+	errUnauthorized = errors.New("review authorization changed")
 )
 
 func (c CLI) command(ctx context.Context, key string, args ...string) (*exec.Cmd, func(), error) {
@@ -74,7 +78,7 @@ func (c CLI) command(ctx context.Context, key string, args ...string) (*exec.Cmd
 
 // Execute retries only explicit terminal transient errors in the same known
 // thread. A truncated stream or launch without a thread ID is never replayed.
-func (c CLI) Execute(ctx context.Context, key string, j Job, onThread func(string) error, onUsage func(string, StreamUsage)) (string, error) {
+func (c CLI) Execute(ctx context.Context, key, mode string, j Job, onThread func(string) error, onUsage func(string, StreamUsage)) (string, error) {
 	thread := ""
 	for attempt := 0; attempt < 3; attempt++ {
 		args := []string{}
@@ -83,11 +87,11 @@ func (c CLI) Execute(ctx context.Context, key string, j Job, onThread func(strin
 			args = append(args, "threads", "continue", thread)
 			text = "Complete the review if necessary, then return only final review JSON in the required schema."
 		}
-		args = append(args, "--execute", "--stream-json", "--orb-execute", "--mode", "reviewbot-v1", "--no-archive-after-execute", "--log-file", "/dev/null")
+		args = append(args, "--execute", "--stream-json", "--orb-execute", "--mode", mode, "--no-archive-after-execute", "--log-file", "/dev/null")
 		if thread == "" {
 			args = append(args, "--project", j.Project, "--title", "Review "+j.String(), "--visibility", j.Visibility, "--label", "reviewbot")
 		}
-		result, id, err := c.execute(ctx, key, args, text, thread, onThread, onUsage)
+		result, id, err := c.execute(ctx, key, mode, args, text, thread, onThread, onUsage)
 		if err == nil {
 			return result, nil
 		}
@@ -102,7 +106,7 @@ func (c CLI) Execute(ctx context.Context, key string, j Job, onThread func(strin
 	return "", errAmbiguous
 }
 
-func (c CLI) execute(ctx context.Context, key string, args []string, prompt, expected string, onThread func(string) error, onUsage func(string, StreamUsage)) (string, string, error) {
+func (c CLI) execute(ctx context.Context, key, mode string, args []string, prompt, expected string, onThread func(string) error, onUsage func(string, StreamUsage)) (string, string, error) {
 	processCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	cmd, cleanup, err := c.command(processCtx, key, args...)
@@ -165,8 +169,8 @@ func (c CLI) execute(ctx context.Context, key string, args []string, prompt, exp
 				finished = true
 				break
 			}
-			if message.Mode != "reviewbot-v1" {
-				outcome = errors.Join(errAmbiguous, errors.New("Amp mode mismatch: expected reviewbot-v1"))
+			if message.Mode != mode {
+				outcome = errors.Join(errAmbiguous, errors.New("Amp mode mismatch: expected "+mode))
 				finished = true
 				break
 			}

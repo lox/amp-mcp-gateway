@@ -15,6 +15,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -296,8 +297,12 @@ func (g *githubSession) finish(ctx context.Context, j Job, conclusion, message s
 		output = map[string]any{"title": fmt.Sprintf("%d blocking, %d advisory issues", blocking, len(annotations)-blocking), "summary": j.Result.Summary, "annotations": annotations}
 	}
 	body := map[string]any{"status": "completed", "conclusion": conclusion, "completed_at": time.Now().UTC().Format(time.RFC3339), "output": output}
-	if len(j.Threads) > 0 {
-		body["details_url"] = "https://ampcode.com/threads/" + j.Threads[len(j.Threads)-1].ID
+	// Link the latest first-reviewer thread; the summary credits the second.
+	for i := len(j.Threads) - 1; i >= 0; i-- {
+		if j.Escalation == nil || !slices.Contains(j.Escalation.Threads, j.Threads[i].ID) {
+			body["details_url"] = "https://ampcode.com/threads/" + j.Threads[i].ID
+			break
+		}
 	}
 	return g.request(ctx, "PATCH", fmt.Sprintf("/check-runs/%d", j.CheckID), body, nil)
 }
