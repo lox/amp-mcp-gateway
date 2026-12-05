@@ -129,6 +129,9 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 				j.Escalation.Error = "Gateway restarted during the second review; published the first review alone."
 			}
 			if err := s.checkpoint(ctx, j, "publishing"); err != nil {
+				if errors.Is(err, errUnauthorized) {
+					return nil // Paused or reconfigured: publish nothing.
+				}
 				return err
 			}
 			if err := gh.finish(ctx, *j, j.Conclusion, j.Result.Summary); err != nil {

@@ -135,8 +135,9 @@ the first review then does not escalate, the second run is stopped and its threa
 archived.
 
 The first review is saved before escalation. If the gateway shuts down or the job
-is cancelled during the second review, the job is left unknown rather than
-cancelled; recovery archives any running thread and, once Amp shows every thread
+times out during the second review or the final GitHub check, the job is left
+unknown rather than cancelled (an owner cancellation, revoked configuration or
+superseded PR still cancels it without findings); recovery archives any running thread and, once Amp shows every thread
 stopped, re-checks authorization and the PR and publishes the first review alone,
 or closes the check as cancelled if the PR has moved on. Review history shows each
 escalation's outcome: findings added, stopped as unneeded, or failed with its

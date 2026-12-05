@@ -620,6 +620,46 @@ func TestRestartDuringEscalationPublishesFirstReview(t *testing.T) {
 	}
 }
 
+func TestOwnerCancelDuringEscalationPublishesNothing(t *testing.T) {
+	f, gh := newGitHub(t)
+	amp := &fakeAmp{}
+	escalating := make(chan struct{})
+	amp.byMode = func(ctx context.Context, mode string, onThread func(string) error) (string, error) {
+		if mode == reviewMode {
+			return `{"summary":"Reviewed","findings":[{"severity":"high","title":"A","message":"m","suggestion":"s","path":"main.go","startLine":3},{"severity":"high","title":"B","message":"m","suggestion":"s","path":"main.go","startLine":4}]}`, onThread(testThread)
+		}
+		if err := onThread("T-00000000-0000-0000-0000-000000000456"); err != nil {
+			return "", err
+		}
+		close(escalating)
+		<-ctx.Done()
+		return "", errors.Join(errAmbiguous, ctx.Err())
+	}
+	s, _, _, _ := fixtureService(t, "user", amp, gh, semaphore.NewWeighted(4))
+	a := fixtureApp(t, "lox")
+	a.TimeoutMinutes = 30
+	if err := s.Save(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, s, a, fixturePull("lox/repo", 44), "first", "pull_request", "opened", nil)
+	done := make(chan error, 1)
+	go func() { done <- s.Step(t.Context()) }()
+	<-escalating
+	if err := s.Cancel(t.Context(), history(t, s)[0].ID, false); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	j := history(t, s)[0]
+	f.mu.Lock()
+	check := f.checks[j.CheckID]
+	f.mu.Unlock()
+	if j.Status != "cancelled" || check["conclusion"] != "cancelled" || check["output"].(map[string]any)["annotations"] != nil {
+		t.Fatalf("cancelled review published: %s %v", j.Status, check)
+	}
+}
+
 func TestWebhookAuthorizationAcrossAppsAndAccounts(t *testing.T) {
 	_, gh := newGitHub(t)
 	slots := semaphore.NewWeighted(4)

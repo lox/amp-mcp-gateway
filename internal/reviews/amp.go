@@ -38,6 +38,10 @@ var (
 	errAmbiguous = errors.New("Amp execution outcome unknown; inspect the linked thread before rerunning")
 	errTransient = errors.New("Amp reported a terminal transient failure")
 	errCancelled = errors.New("Amp review cancelled")
+	// errStopped is the cause of an explicit job stop, as opposed to shutdown.
+	errStopped = errors.New("review stopped")
+	// errUnauthorized means the integration was paused or reconfigured.
+	errUnauthorized = errors.New("review authorization changed")
 )
 
 func (c CLI) command(ctx context.Context, key string, args ...string) (*exec.Cmd, func(), error) {

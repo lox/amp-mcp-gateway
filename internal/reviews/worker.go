@@ -88,7 +88,11 @@ func (s *Service) Step(ctx context.Context) error {
 		s.mu.Unlock()
 		return err
 	}
-	jobCtx, cancel := context.WithTimeout(ctx, time.Duration(j.TimeoutMinutes)*time.Minute)
+	timeoutCtx, cancelTimeout := context.WithTimeout(ctx, time.Duration(j.TimeoutMinutes)*time.Minute)
+	jobCtx, cancelCause := context.WithCancelCause(timeoutCtx)
+	// activeCancel is an explicit stop: owner cancellation, revoked
+	// configuration or a superseded PR. Shutdown and timeout lack this cause.
+	cancel := func() { cancelCause(errStopped); cancelTimeout() }
 	s.activeID, s.activeCancel = j.ID, cancel
 	j.Status, j.Phase = "running", "preflight"
 	j.Attempts++
@@ -118,7 +122,7 @@ func (s *Service) checkpoint(ctx context.Context, j *Job, phase string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if _, ok := s.authorized(*j); !ok {
-		return errors.New("review authorization changed")
+		return errUnauthorized
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -139,6 +143,11 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 		}
 		if ctx.Err() != nil && status != "unknown" {
 			status, message = "cancelled", "Review cancelled, superseded, timed out or configuration changed."
+			// Unless explicitly stopped, keep a saved first review recoverable:
+			// restart recovery publishes it once every thread has stopped.
+			if j.Phase == "escalating" && j.Result != nil && !errors.Is(context.Cause(ctx), errStopped) {
+				status, message = "unknown", "Interrupted during the second review; recovery publishes the first review once its threads stop."
+			}
 		}
 		// If publishing might have succeeded, do not overwrite it or replay
 		// annotations. Leave a visible unknown outcome for recovery/operator.
@@ -372,12 +381,6 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 	stopWatch()
 	if ctx.Err() != nil {
 		status, message = "cancelled", "Review cancelled, superseded, timed out or configuration changed."
-		if escalated {
-			// Shutdown and cancellation both land here. Restart recovery
-			// publishes the saved first review once every thread has stopped,
-			// or closes the check if the PR can no longer use it.
-			status, message = "unknown", "Interrupted during the second review; recovery publishes the first review once its threads stop."
-		}
 		return
 	}
 	// The poll can miss a close in its last interval.
