@@ -55,7 +55,7 @@ func TestJavaScriptUploadReviewAndReplacement(t *testing.T) {
 		t.Fatal(err)
 	}
 	h, cookie := adminUI(t, g, m)
-	bundle := `{"ID":"custom","Origin":"https://api.example.com","Source":"throw new Error('upload must not evaluate source')","Tools":[{"Name":"read","Handler":"read","InputSchema":{"type":"object"},"OutputSchema":{"type":"object"},"HTTP":[{"Method":"GET","Path":"/items"}]}]}`
+	bundle := `{"ID":"custom","Origin":"https://api.example.com","Auth":{"Form":"ApiKey"},"Source":"throw new Error('upload must not evaluate source')","Tools":[{"Name":"read","Handler":"read","InputSchema":{"type":"object"},"OutputSchema":{"type":"object"},"HTTP":[{"Method":"POST","Path":"/items","Params":{"Command":"list"}}]}]}`
 	upload := func(raw, token, revision string) *httptest.ResponseRecorder {
 		t.Helper()
 		path := "/integrations/javascript"
@@ -112,6 +112,9 @@ func TestJavaScriptUploadReviewAndReplacement(t *testing.T) {
 		w := formRequest(h, cookie, "GET", path, nil)
 		if w.Code != 200 || strings.Contains(w.Body.String(), "fake-upload-token") {
 			t.Fatalf("token leaked or missing page: %s %d", path, w.Code)
+		}
+		if path == "/connections/custom/tools" && (!strings.Contains(w.Body.String(), "ApiKey") || !strings.Contains(w.Body.String(), "Command")) {
+			t.Fatalf("review page omitted Auth or Params capabilities: %s", w.Body.String())
 		}
 	}
 	var call callInput
@@ -199,6 +202,10 @@ func TestJavaScriptUploadRejectsAuthorityAndHostPaths(t *testing.T) {
 		strings.Replace(valid, `"Handler":"read"`, `"Handler":"read","Policy":"allow"`, 1),
 		strings.Replace(valid, `"GET"`, `"CONNECT"`, 1),
 		strings.Replace(valid, `/items`, `/../private`, 1),
+		strings.Replace(valid, `"ID":"custom"`, `"ID":"custom","Auth":{"Header":"X-Api-Key","Form":"ApiKey"}`, 1),
+		strings.Replace(valid, `"ID":"custom"`, `"ID":"custom","Auth":{"Header":"Host"}`, 1),
+		strings.Replace(valid, `"ID":"custom"`, `"ID":"custom","Auth":{"Form":"ApiKey"}`, 1),
+		`{"ID":"custom","Origin":"https://api.example.com","Auth":{"Form":"ApiKey"},"Source":"export function read(){return {}}","Tools":[{"Name":"read","Handler":"read","InputSchema":{"type":"object"},"OutputSchema":{"type":"object"},"HTTP":[{"Method":"POST","Path":"/items","Params":{"apikey":"override"}}]}]}`,
 		strings.Replace(valid, `https://api.example.com`, `https://127.0.0.1`, 1),
 		valid + `{}`,
 		strings.Repeat("x", (1<<20)+1),

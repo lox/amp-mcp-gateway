@@ -335,17 +335,49 @@ OAuth as a supported connection method.
 ### Namecheap
 
 Namecheap's [hosted MCP](https://www.namecheap.com/support/knowledgebase/article.aspx/10824/34/namecheap-mcp/)
-is `https://mcp.namecheap.com/mcp` with **OAuth**; it needs no API key or IP
-allowlist. Its dynamic registration returns a shared client that accepts only
-Namecheap's own list of redirect URIs, so authorization fails with a Namecheap SSO
-error until Namecheap adds the gateway callback
-(`https://gateway.example.com/connections/namecheap/callback`) to that list.
+(`https://mcp.namecheap.com/mcp`) uses a shared dynamic-registration OAuth client
+whose `redirect_uri` allowlist is restricted to Namecheap's approved vendor list;
+self-hosted gateway callbacks are rejected at authorization.
 
-Namecheap labels `domain_register`, `domain_set_contacts`,
-`domain_set_nameservers` and `dns_records_delete` as sensitive writes: they spend
-money, cannot be undone, or move traffic. Keep **Require approval** as the default,
-allow only the read tools, and consider blocking `domain_register`. Namecheap's
-consent screen can grant read-only access; tools it does not grant are not listed.
+For a read-only trial, upload the [Namecheap XML API adapter](../examples/namecheap.js) and
+[manifest](../examples/namecheap.json) under **Integrations → JavaScript** (see
+[JavaScript adapters](javascript.md)):
+
+1. Namecheap's classic API requires account API-access eligibility and a static
+   IPv4 allowlist. On Fly.io, default Machine egress IPs can change; allocate a
+   regional static egress IP (`fly ips allocate-egress --app "$FLY_APP" -r "$PRIMARY_REGION"`)
+   and whitelist its IPv4 address in Namecheap (**Profile → Tools → API Access**).
+   Check for an existing static egress allocation before creating a paid one.
+   For sandbox testing, change the manifest's `JavaScript.Origin` to
+   `https://api.sandbox.namecheap.com`, use a separate Namecheap sandbox account,
+   and whitelist the IP there first.
+2. Set `API_USER`, `USER_NAME` and `CLIENT_IP` (that whitelisted IPv4) at the top
+   of `examples/namecheap.js`, then package the upload bundle:
+
+   ```sh
+   jq --rawfile source examples/namecheap.js \
+     '{ID, Account, Origin: .JavaScript.Origin, Auth: .JavaScript.Auth, Source: $source, Tools: .JavaScript.Tools}' \
+     examples/namecheap.json > namecheap-upload.json
+   ```
+
+3. Upload `namecheap-upload.json` under **Integrations → JavaScript** and enter
+   the Namecheap `ApiKey` in the credential field. `Auth: {"Form": "ApiKey"}`
+   injects `ApiKey` into `POST /xml.response` form bodies; the guest and journaled
+   request do not receive that credential. This is not response redaction: a
+   provider that echoes credentials can still expose them in its response.
+4. On **Tools & permissions**, refresh tools, keep **Require approval** as the
+   connection default and save the review. Discover `namecheap.domains_list`
+   through Amp, request a page (for example `{"page": 1, "pageSize": 20}`), and
+   approve the operation. Inspect the result and its **HTTP attempts**.
+
+The example exposes only domain listing. Its grant pins
+`Command=namecheap.domains.getList`; DNS changes, nameserver changes and purchases
+are not granted, even though they share the same endpoint. Results contain HTTP
+`status` and native `xml`, preserving identifiers, warnings and pagination without
+a handwritten XML parser. Inspect `ApiResponse Status` and `Errors`: Namecheap
+can return an API error with HTTP 200. Request subsequent pages using `Paging`.
+Local tests use fake responses, including HTTP-200 API errors. Live API access,
+IP allowlisting and provider execution have not been validated.
 
 ### Defaults, exceptions and refreshes
 

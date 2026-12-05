@@ -8,22 +8,25 @@ an arbitrary npm/MCP runner. Composition and agent-supplied code are not impleme
 
 ## Upload an adapter
 
-Open **Integrations → JavaScript → Add JavaScript integration**. Choose one JSON file and enter its bearer
-token separately. The file contains only `ID`, optional `Account` label, `Origin`,
-`Source` and `Tools` (see the form's inline example). `Tools` use the manifest
+Open **Integrations → JavaScript → Add JavaScript integration**. Choose one JSON file and enter its
+credential separately. The file contains only `ID`, optional `Account` label, `Origin`,
+optional `Auth`, `Source` and `Tools` (see the form's inline example). `Tools` use the manifest
 format below. Uploads reject unknown fields, including paths, credentials,
 generation IDs and policy settings. Limits are 1 MiB for the file and 256 KiB
 for source. Uploading validates metadata but does not evaluate code or call the API.
 
-The example is a [GitHub issue adapter](../examples/github-issues.js) and its
-[connection manifest](../examples/github-issues.json). Use a disposable repository:
+Examples include a JSON REST [GitHub issue adapter](../examples/github-issues.js)
+([manifest](../examples/github-issues.json)) and an XML/form-encoded
+[Namecheap read-only domain-list adapter](../examples/namecheap.js)
+([manifest](../examples/namecheap.json), setup notes in [Namecheap](dev.md#namecheap)).
+For the GitHub example, use a disposable repository:
 
 1. Replace `OWNER/SANDBOX-REPO` in **both** files. Grants are exact paths, not
    templates or wildcards. Package the source inline for browser upload:
 
    ```sh
    jq --rawfile source examples/github-issues.js \
-     '{ID, Account, Origin: .JavaScript.Origin, Source: $source, Tools: .JavaScript.Tools}' \
+     '{ID, Account, Origin: .JavaScript.Origin, Auth: .JavaScript.Auth, Source: $source, Tools: .JavaScript.Tools} | with_entries(select(.value != null))' \
      examples/github-issues.json > github-issues-upload.json
    ```
 
@@ -74,20 +77,29 @@ fail before dispatch; declare large identifiers as strings. Schemas may referenc
 module imports, `require`, Node globals and standard-library modules are unavailable.
 
 The only host capability is `await ctx.http.request({method, path, query?, headers?,
-body?})`, returning `{status, body}`. `body` is parsed JSON (or null for an empty
-response). Requests must be sequential, with at most one outstanding request.
-An HTTP error status is data: the adapter must check it. Non-JSON, oversized or
-lost responses, and responses with integers beyond ±(2^53−1), abort the operation. Only `Accept` and `Content-Type` headers are
-accepted; JSON bodies default to `application/json`.
+form?, body?, responseType?})`, returning `{status, body}` by default or `{status, text}`
+when `responseType` is `"text"`. `body` and `form` are mutually exclusive: `body`
+sends JSON (`application/json` by default), while `form` sends `application/x-www-form-urlencoded`
+on body-carrying methods (`POST`, `PUT`, `PATCH`, `DELETE`). Requests must be
+sequential, with at most one outstanding request. An HTTP error status is data:
+the adapter must check it. Invalid JSON (in default mode), invalid UTF-8 (in `"text"`
+mode), oversized or lost responses, and JSON responses with integers beyond ±(2^53−1),
+abort the operation. Only `Accept` and `Content-Type` headers are accepted from
+JavaScript; duplicate parameter names (case-insensitively across `query` and `form`)
+are rejected.
 
-The broker supplies the fixed HTTPS origin and bearer credential. JavaScript
-cannot select another connection, owner, origin, authorization header, cookie or
-proxy. Each method/path pair must match the selected tool's manifest. Query
-parameters and JSON bodies are adapter-controlled: an exact path grant does not
-constrain their semantics or prove a function is read-only. Do not grant broad
-GraphQL, proxy or arbitrary-query endpoints unless that authority is intended.
-Redirects are returned, never followed. Destinations use the gateway's public-IP
-DNS/dial checks; private, loopback and link-local addresses are rejected.
+The broker supplies the fixed HTTPS origin and stored credential: `Authorization: Bearer <token>`
+by default, a custom header when `Auth` sets `{"Header": "X-Api-Key"}`, or an
+`application/x-www-form-urlencoded` field when `Auth` sets `{"Form": "ApiKey"}`
+(never in URL query strings). JavaScript cannot select another connection, owner,
+origin, credential header/field, cookie or proxy. Each request must match one of
+the selected tool's `HTTP` grants (`Method`, exact `Path`, and any pinned `Params`
+entries matched against `form` when present or `query` otherwise). Unpinned parameters
+and JSON bodies remain adapter-controlled: use `Params` to pin RPC dispatch fields
+(such as `Command` or `Action`), and do not grant broad GraphQL or proxy endpoints
+unless that authority is intended. Redirects are returned, never followed. Destinations
+use the gateway's public-IP DNS/dial checks; private, loopback and link-local addresses
+are rejected.
 
 ## Isolation and limits
 
@@ -96,6 +108,8 @@ process. Only trusted compiled engine code is cached; JS heaps and globals are
 never pooled. The pinned engine is `go-quickjs-wasi-reactor v0.15.1` (embedded Wasm
 SHA-256 `718f30dac3b2b42f2ab18d622f8ca11139e193e40f941519165710e4a9b168a3`),
 with wazero `v1.12.0`. The runtime ABI participates in the artifact binding.
+The form/text HTTP protocol is `json-v2`; bundles reviewed under `json-v1`
+require a fresh Tools & permissions review after upgrading.
 
 | Resource | Limit |
 | --- | --- |
@@ -135,9 +149,10 @@ A → B → A and removal/reinstallation do not resurrect old consent.
 
 The worker claims the parent operation before executing JS. Before each possible
 HTTP send, the broker rechecks authority and durably appends a sanitized intent
-with the full destination URL, effective allowed headers and body.
-It adds the bearer header only afterward. Known JSON responses are encrypted in
-the ordered journal; authentication and arbitrary response headers are omitted.
+with the full destination URL, effective allowed headers and non-secret `form` or
+`body`. It injects the credential header or `Auth.Form` field only afterward. Known
+JSON or UTF-8 text responses are encrypted in the ordered journal; credentials and
+arbitrary response headers are omitted.
 Request/response bodies can contain sensitive application data and remain visible
 to the authenticated owner. An upstream that echoes a secret can still put it in
 its response; this is not general secret redaction or information-flow control.

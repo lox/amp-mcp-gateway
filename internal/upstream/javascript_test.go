@@ -3,6 +3,7 @@ package upstream
 import (
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
@@ -13,6 +14,7 @@ import (
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/jsintegration"
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -145,6 +147,172 @@ func TestJavaScriptHTTPNeverRedirectsOrReplays(t *testing.T) {
 			attempts, err := s.HTTPAttempts(t.Context(), o.ID)
 			if err != nil || len(attempts) != want {
 				t.Fatalf("attempts=%d err=%v", len(attempts), err)
+			}
+		})
+	}
+}
+
+func TestJavaScriptFormAuthParamGrantsAndTextResponses(t *testing.T) {
+	t.Setenv("JS_FORM_SECRET", "fake-form-secret")
+	for _, tt := range []struct {
+		name, request string
+		auth          *jsintegration.Auth
+		responseBody  string
+		allowed       bool
+		uncertain     bool
+	}{
+		{
+			name:         "form auth and text response",
+			request:      `{"method":"POST","path":"/rpc","form":{"Action":"read","Domain":"example.com"},"responseType":"text"}`,
+			auth:         &jsintegration.Auth{Form: "ApiKey"},
+			responseBody: `<Result Value="42" Id="9007199254740993" />`,
+			allowed:      true,
+		},
+		{
+			name:         "header auth",
+			request:      `{"method":"POST","path":"/rpc","form":{"Action":"read"},"responseType":"text"}`,
+			auth:         &jsintegration.Auth{Header: "X-Api-Key"},
+			responseBody: `<Result Value="42" />`,
+			allowed:      true,
+		},
+		{
+			name:         "query pinned param",
+			request:      `{"method":"POST","path":"/rpc","query":{"Action":"read"},"responseType":"text"}`,
+			auth:         &jsintegration.Auth{Header: "X-Api-Key"},
+			responseBody: `<Result Value="42" />`,
+			allowed:      true,
+		},
+		{
+			name:    "wrong pinned param",
+			request: `{"method":"POST","path":"/rpc","form":{"Action":"write"},"responseType":"text"}`,
+			auth:    &jsintegration.Auth{Form: "ApiKey"},
+		},
+		{
+			name:    "missing pinned param",
+			request: `{"method":"POST","path":"/rpc","form":{"Domain":"example.com"},"responseType":"text"}`,
+			auth:    &jsintegration.Auth{Form: "ApiKey"},
+		},
+		{
+			name:    "case duplicate param",
+			request: `{"method":"POST","path":"/rpc","form":{"Action":"read","action":"write"},"responseType":"text"}`,
+			auth:    &jsintegration.Auth{Form: "ApiKey"},
+		},
+		{
+			name:    "query and form duplicate param",
+			request: `{"method":"POST","path":"/rpc","query":{"Action":"write"},"form":{"Action":"read"},"responseType":"text"}`,
+			auth:    &jsintegration.Auth{Form: "ApiKey"},
+		},
+		{
+			name:    "adapter sets form auth field",
+			request: `{"method":"POST","path":"/rpc","form":{"Action":"read","apikey":"selected-by-js"},"responseType":"text"}`,
+			auth:    &jsintegration.Auth{Form: "ApiKey"},
+		},
+		{
+			name:    "adapter sets query auth field",
+			request: `{"method":"POST","path":"/rpc","query":{"apikey":"selected-by-js"},"form":{"Action":"read"},"responseType":"text"}`,
+			auth:    &jsintegration.Auth{Form: "ApiKey"},
+		},
+		{
+			name:    "adapter sets custom auth header",
+			request: `{"method":"POST","path":"/rpc","headers":{"x-api-key":"selected-by-js"},"form":{"Action":"read"},"responseType":"text"}`,
+			auth:    &jsintegration.Auth{Header: "X-Api-Key"},
+		},
+		{
+			name:    "form and json body together",
+			request: `{"method":"POST","path":"/rpc","form":{"Action":"read"},"body":{"x":1},"responseType":"text"}`,
+			auth:    &jsintegration.Auth{Form: "ApiKey"},
+		},
+		{
+			name:         "invalid utf8 text response",
+			request:      `{"method":"POST","path":"/rpc","form":{"Action":"read"},"responseType":"text"}`,
+			auth:         &jsintegration.Auth{Form: "ApiKey"},
+			responseBody: string([]byte{0xff, 0xfe}),
+			allowed:      true,
+			uncertain:    true,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			s, err := store.Open(filepath.Join(t.TempDir(), "ledger.db"), base64.StdEncoding.EncodeToString(make([]byte, 32)))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			o := store.Operation{ID: "broker-form-test", Status: "running", Created: time.Now().Unix(), Expires: time.Now().Add(time.Minute).Unix()}
+			if _, err := s.Submit(t.Context(), o); err != nil {
+				t.Fatal(err)
+			}
+			definition := &jsintegration.Definition{
+				Origin: "https://rpc.example.com",
+				Auth:   tt.auth,
+				Source: `export async function run(a,ctx){const r = await ctx.http.request(` + tt.request + `); return r.text.includes('Value="42"') ? 42 : 0}`,
+				Tools: []jsintegration.Tool{{
+					Name: "run", Handler: "run",
+					InputSchema:  map[string]any{"type": "object"},
+					OutputSchema: map[string]any{"type": "integer"},
+					HTTP:         []jsintegration.Grant{{Method: "POST", Path: "/rpc", Params: map[string]string{"Action": "read"}}},
+				}},
+			}
+			m, err := New("http://localhost", []Connection{{ID: "rpc", TokenEnv: "JS_FORM_SECRET", JavaScript: definition}}, s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			calls := 0
+			old := javascriptTransport
+			javascriptTransport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+				calls++
+				if r.Header.Get("Authorization") != "" {
+					t.Errorf("unexpected Authorization header: %q", r.Header.Get("Authorization"))
+				}
+				if r.URL.RawQuery == "" && r.Header.Get("Content-Type") != "application/x-www-form-urlencoded" {
+					t.Errorf("wrong Content-Type: %q", r.Header.Get("Content-Type"))
+				}
+				b, _ := io.ReadAll(r.Body)
+				if tt.auth.Form != "" {
+					if !strings.Contains(string(b), "ApiKey=fake-form-secret") || strings.Contains(r.URL.RawQuery, "fake-form-secret") {
+						t.Errorf("missing or misplaced form credential: url=%s body=%s", r.URL, b)
+					}
+				}
+				if tt.auth.Header != "" && r.Header.Get("X-Api-Key") != "fake-form-secret" {
+					t.Errorf("missing custom auth header: %v", r.Header)
+				}
+				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tt.responseBody)), Request: r}, nil
+			})
+			defer func() { javascriptTransport = old }()
+			result, err := m.Call(WithOperation(t.Context(), o.ID, definition.Binding("fake-form-secret")), "rpc", "run", map[string]any{})
+			if tt.uncertain {
+				if err == nil || result != nil {
+					t.Fatalf("expected uncertain failure after dispatch, got result=%+v err=%v", result, err)
+				}
+			} else if err != nil || result == nil || result.IsError == tt.allowed {
+				t.Fatalf("result=%+v err=%v", result, err)
+			}
+			if tt.allowed && !tt.uncertain && result.Content[0].(*mcp.TextContent).Text != "42" {
+				t.Fatalf("text response did not reach the guest: %+v", result)
+			}
+			attempts, err := s.HTTPAttempts(t.Context(), o.ID)
+			if err != nil {
+				t.Fatal(err)
+			}
+			expected := 0
+			if tt.allowed {
+				expected = 1
+			}
+			if calls != expected || len(attempts) != expected {
+				t.Fatalf("calls=%d journal=%d expected=%d", calls, len(attempts), expected)
+			}
+			if tt.allowed {
+				if strings.Contains(string(attempts[0].Request), "fake-form-secret") || strings.Contains(strings.ToLower(string(attempts[0].Request)), "apikey") || strings.Contains(strings.ToLower(string(attempts[0].Request)), "x-api-key") {
+					t.Fatalf("secret leaked into journal: %s", attempts[0].Request)
+				}
+				if !tt.uncertain {
+					var journalResp struct {
+						Status int    `json:"status"`
+						Text   string `json:"text"`
+					}
+					if err := json.Unmarshal(attempts[0].Response, &journalResp); err != nil || journalResp.Status != 200 || journalResp.Text != tt.responseBody {
+						t.Fatalf("journal response = %s (%v)", attempts[0].Response, err)
+					}
+				}
 			}
 		})
 	}

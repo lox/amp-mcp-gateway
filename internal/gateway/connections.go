@@ -557,7 +557,9 @@ func (g *Gateway) connectionView(id string) map[string]any {
 		if c.ID == id {
 			connection = map[string]any{"ID": c.ID, "URL": c.URL, "Account": c.Account, "OAuth": c.OAuth != nil, "ReviewOAuth": c.OAuth != nil, "Disabled": g.cfg.disabledConnection(c.ID)}
 			if c.JavaScript != nil {
-				manifest, _ := json.Marshal(c.JavaScript.Tools)
+				def := *c.JavaScript
+				def.Source, def.SourceFile, def.Generation = "", "", ""
+				manifest, _ := json.Marshal(def)
 				connection["JavaScript"] = true
 				connection["ManagedJavaScript"] = c.ManagedJavaScript
 				connection["URL"] = c.JavaScript.Origin

@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/jsintegration"
 	"ampcode.com/lox/amp-mcp-gateway/internal/jsruntime"
@@ -45,11 +46,13 @@ var javascriptTransport http.RoundTripper = func() *http.Transport {
 }()
 
 type httpRequest struct {
-	Method  string            `json:"method"`
-	Path    string            `json:"path"`
-	Query   map[string]string `json:"query,omitempty"`
-	Headers map[string]string `json:"headers,omitempty"`
-	Body    json.RawMessage   `json:"body,omitempty"`
+	Method       string            `json:"method"`
+	Path         string            `json:"path"`
+	Query        map[string]string `json:"query,omitempty"`
+	Headers      map[string]string `json:"headers,omitempty"`
+	Form         map[string]string `json:"form,omitempty"`
+	Body         json.RawMessage   `json:"body,omitempty"`
+	ResponseType string            `json:"responseType,omitempty"`
 }
 
 func (m *Manager) callJavaScript(ctx context.Context, c *managedConnection, name string, args map[string]any) (*mcp.CallToolResult, error) {
@@ -129,10 +132,59 @@ func (m *Manager) runJavaScript(ctx context.Context, c *managedConnection, name 
 		if !jsintegration.ValidPath(request.Path) {
 			return nil, errors.New("invalid HTTP path")
 		}
+		switch request.ResponseType {
+		case "", "json", "text":
+		default:
+			return nil, errors.New("invalid HTTP response type")
+		}
+		if len(request.Body) > 0 && request.Form != nil {
+			return nil, errors.New("HTTP request cannot specify both body and form")
+		}
+		if (request.Method == "GET" || request.Method == "HEAD") && (len(request.Body) > 0 || request.Form != nil) {
+			return nil, errors.New("HTTP request body not allowed for method")
+		}
+		if definition.Auth != nil && definition.Auth.Form != "" && request.Form == nil {
+			return nil, errors.New("HTTP form body required for form authentication")
+		}
+		seenParams := make(map[string]bool, len(request.Query)+len(request.Form))
+		checkParams := func(params map[string]string) error {
+			for k, v := range params {
+				if k == "" || strings.ContainsRune(k, 0) || strings.ContainsRune(v, 0) {
+					return errors.New("invalid HTTP parameter")
+				}
+				lower := strings.ToLower(k)
+				if seenParams[lower] || (definition.Auth != nil && definition.Auth.Form != "" && lower == strings.ToLower(definition.Auth.Form)) {
+					return errors.New("duplicate or reserved HTTP parameter")
+				}
+				seenParams[lower] = true
+			}
+			return nil
+		}
+		if err := checkParams(request.Query); err != nil {
+			return nil, err
+		}
+		if err := checkParams(request.Form); err != nil {
+			return nil, err
+		}
+		params := request.Query
+		if request.Form != nil {
+			params = request.Form
+		}
 		allowed := false
 		for _, grant := range tool.HTTP {
-			if grant.Method == request.Method && grant.Path == request.Path {
+			if grant.Method != request.Method || grant.Path != request.Path {
+				continue
+			}
+			match := true
+			for k, want := range grant.Params {
+				if got, ok := params[k]; !ok || got != want {
+					match = false
+					break
+				}
+			}
+			if match {
 				allowed = true
+				break
 			}
 		}
 		if !allowed || calls >= 10 {
@@ -166,7 +218,12 @@ func (m *Manager) runJavaScript(ctx context.Context, c *managedConnection, name 
 			seenHeaders[canonical] = true
 			req.Header.Set(canonical, v)
 		}
-		if req.Header.Get("Content-Type") == "" && len(request.Body) > 0 {
+		if request.Form != nil {
+			if ct := req.Header.Get("Content-Type"); ct != "" && ct != "application/x-www-form-urlencoded" {
+				return nil, errors.New("conflicting HTTP form Content-Type")
+			}
+			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		} else if req.Header.Get("Content-Type") == "" && len(request.Body) > 0 {
 			req.Header.Set("Content-Type", "application/json")
 		}
 		var headers map[string]string
@@ -180,17 +237,33 @@ func (m *Manager) runJavaScript(ctx context.Context, c *managedConnection, name 
 			Method  string            `json:"method"`
 			URL     string            `json:"url"`
 			Headers map[string]string `json:"headers,omitempty"`
+			Form    map[string]string `json:"form,omitempty"`
 			Body    json.RawMessage   `json:"body,omitempty"`
 		}{
 			Method:  req.Method,
 			URL:     req.URL.String(),
 			Headers: headers,
+			Form:    request.Form,
 			Body:    request.Body,
 		})
 		if err != nil || len(sanitized) > jsruntime.MaxInput {
 			return nil, errors.New("HTTP request exceeds limit")
 		}
-		total += len(sanitized)
+		var encodedForm string
+		if request.Form != nil {
+			form := make(url.Values, len(request.Form)+1)
+			for k, v := range request.Form {
+				form.Set(k, v)
+			}
+			if definition.Auth != nil && definition.Auth.Form != "" {
+				form.Set(definition.Auth.Form, token)
+			}
+			encodedForm = form.Encode()
+			if len(encodedForm) > 256<<10 {
+				return nil, errors.New("HTTP form exceeds limit")
+			}
+		}
+		total += max(len(sanitized), len(encodedForm))
 		if total > 4<<20 {
 			return nil, errors.New("aggregate HTTP limit exceeded")
 		}
@@ -200,7 +273,16 @@ func (m *Manager) runJavaScript(ctx context.Context, c *managedConnection, name 
 		}
 		calls++
 		*dispatched = true
-		req.Header.Set("Authorization", "Bearer "+token)
+		if request.Form != nil {
+			req.Body = io.NopCloser(strings.NewReader(encodedForm))
+			req.ContentLength = int64(len(encodedForm))
+		}
+		switch {
+		case definition.Auth == nil:
+			req.Header.Set("Authorization", "Bearer "+token)
+		case definition.Auth.Header != "":
+			req.Header.Set(http.CanonicalHeaderKey(definition.Auth.Header), token)
+		}
 		client := http.Client{Transport: javascriptTransport, CheckRedirect: rejectRedirect}
 		response, err := client.Do(req)
 		if err != nil {
@@ -218,19 +300,30 @@ func (m *Manager) runJavaScript(ctx context.Context, c *managedConnection, name 
 		if total > 4<<20 {
 			return nil, errors.New("aggregate HTTP limit exceeded")
 		}
-		var body any
-		if len(b) > 0 {
-			// Keep numbers exact in the journal; the runtime rejects ones the guest would round.
-			dec := json.NewDecoder(bytes.NewReader(b))
-			dec.UseNumber()
-			if err := dec.Decode(&body); err != nil || dec.Decode(&struct{}{}) != io.EOF {
-				return nil, errors.New("HTTP response is not JSON")
+		var envelope json.RawMessage
+		if request.ResponseType == "text" {
+			if !utf8.Valid(b) {
+				return nil, errors.New("HTTP text response must be valid UTF-8")
 			}
+			envelope, err = json.Marshal(struct {
+				Status int    `json:"status"`
+				Text   string `json:"text"`
+			}{response.StatusCode, string(b)})
+		} else {
+			var body any
+			if len(b) > 0 {
+				// Keep numbers exact in the journal; the runtime rejects ones the guest would round.
+				dec := json.NewDecoder(bytes.NewReader(b))
+				dec.UseNumber()
+				if err := dec.Decode(&body); err != nil || dec.Decode(&struct{}{}) != io.EOF {
+					return nil, errors.New("HTTP response is not JSON")
+				}
+			}
+			envelope, err = json.Marshal(struct {
+				Status int `json:"status"`
+				Body   any `json:"body"`
+			}{response.StatusCode, body})
 		}
-		envelope, err := json.Marshal(struct {
-			Status int `json:"status"`
-			Body   any `json:"body"`
-		}{response.StatusCode, body})
 		if err != nil {
 			return nil, err
 		}

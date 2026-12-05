@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net/http"
 	"net/url"
 	"os"
 	"path"
@@ -21,11 +22,19 @@ import (
 // SourceFile is read only during startup; retained Source bytes are used thereafter.
 type Definition struct {
 	Origin     string
+	Auth       *Auth  `json:",omitempty"`
 	SourceFile string `json:",omitempty"`
 	Source     string `json:",omitempty"`
 	// Generation is assigned by the owner ledger at startup, never by JavaScript.
 	Generation string `json:",omitempty"`
 	Tools      []Tool
+}
+
+// Auth configures how the HTTP broker sends the stored credential.
+// Nil sends Authorization: Bearer <token>.
+type Auth struct {
+	Header string `json:",omitempty"`
+	Form   string `json:",omitempty"`
 }
 
 // Tool declares a handler and its exact HTTP method/path capabilities. Policy is gateway-owned.
@@ -35,10 +44,18 @@ type Tool struct {
 	HTTP                       []Grant
 }
 
-// Grant authorizes an exact method/path pair, without query parameters.
-type Grant struct{ Method, Path string }
+// Grant authorizes an exact method/path pair and optional required parameters.
+type Grant struct {
+	Method string
+	Path   string
+	Params map[string]string `json:",omitempty"`
+}
 
-var name = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`)
+var (
+	name       = regexp.MustCompile(`^[A-Za-z_$][A-Za-z0-9_$]*$`)
+	headerName = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
+	paramName  = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
+)
 
 // Load reads a bounded bundle once. Runtime execution never reads SourceFile.
 func (d *Definition) Load() error {
@@ -70,6 +87,23 @@ func (d *Definition) Validate() error {
 	if len(d.Source) == 0 || len(d.Source) > jsruntime.MaxSource || len(d.Tools) == 0 || len(d.Tools) > 100 {
 		return errors.New("invalid JavaScript bundle size or tool count")
 	}
+	if d.Auth != nil {
+		if (d.Auth.Header == "") == (d.Auth.Form == "") {
+			return errors.New("JavaScript auth requires either Header or Form")
+		}
+		if d.Auth.Header != "" {
+			if !headerName.MatchString(d.Auth.Header) {
+				return errors.New("invalid JavaScript auth header")
+			}
+			switch http.CanonicalHeaderKey(d.Auth.Header) {
+			case "Accept", "Connection", "Content-Length", "Content-Type", "Cookie", "Host", "Set-Cookie", "Te", "Trailer", "Transfer-Encoding", "Upgrade":
+				return errors.New("reserved JavaScript auth header")
+			}
+		}
+		if d.Auth.Form != "" && !paramName.MatchString(d.Auth.Form) {
+			return errors.New("invalid JavaScript auth form field")
+		}
+	}
 	names := map[string]bool{}
 	for _, t := range d.Tools {
 		if !name.MatchString(t.Name) || !name.MatchString(t.Handler) || names[t.Name] || len(t.Description) > 4096 || len(t.HTTP) > 10 {
@@ -87,8 +121,25 @@ func (d *Definition) Validate() error {
 			default:
 				return errors.New("invalid HTTP grant method")
 			}
+			if d.Auth != nil && d.Auth.Form != "" && (grant.Method == "GET" || grant.Method == "HEAD") {
+				return errors.New("form authentication requires a body-carrying HTTP method")
+			}
 			if !ValidPath(grant.Path) {
 				return errors.New("invalid exact HTTP grant path")
+			}
+			if len(grant.Params) > 16 {
+				return errors.New("too many HTTP grant parameters")
+			}
+			seenParams := make(map[string]bool, len(grant.Params))
+			for k, v := range grant.Params {
+				lower := strings.ToLower(k)
+				if !paramName.MatchString(k) || len(v) > 256 || strings.ContainsAny(v, "\r\n\x00") || seenParams[lower] {
+					return errors.New("invalid HTTP grant parameter")
+				}
+				if d.Auth != nil && d.Auth.Form != "" && lower == strings.ToLower(d.Auth.Form) {
+					return errors.New("HTTP grant parameter conflicts with auth field")
+				}
+				seenParams[lower] = true
 			}
 		}
 	}

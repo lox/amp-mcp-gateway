@@ -125,6 +125,7 @@ func javascriptGenerations(ctx context.Context, cfg *Config, previous []upstream
 // Never decode a browser bundle into upstream.Connection or call Definition.Load.
 type javascriptUpload struct {
 	ID, Account, Origin, Source string
+	Auth                        *jsintegration.Auth
 	Tools                       []jsintegration.Tool
 }
 
@@ -170,14 +171,14 @@ func (g *Gateway) uploadJavaScript(w http.ResponseWriter, r *http.Request, m *up
 	decoder := json.NewDecoder(bytes.NewReader(raw))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&upload); err != nil || decoder.Decode(new(any)) != io.EOF {
-		fail("Invalid bundle. Use only ID, Account, Origin, Source and Tools; credentials belong in the separate token field.")
+		fail("Invalid bundle. Use only ID, Account, Origin, Auth, Source and Tools; credentials belong in the separate token field.")
 		return
 	}
 	if !connectionID.MatchString(upload.ID) || len(upload.Account) > 200 {
 		fail("Use a connection ID of 1–60 letters, numbers, dashes or underscores, and an account label up to 200 characters.")
 		return
 	}
-	definition := &jsintegration.Definition{Origin: upload.Origin, Source: upload.Source, Tools: upload.Tools, Generation: rand.Text()}
+	definition := &jsintegration.Definition{Origin: upload.Origin, Auth: upload.Auth, Source: upload.Source, Tools: upload.Tools, Generation: rand.Text()}
 	if err := definition.Validate(); err != nil {
 		fail("Invalid JavaScript definition. Check source size, HTTPS origin, tool schemas and exact HTTP grants.")
 		return

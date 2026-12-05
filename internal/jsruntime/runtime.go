@@ -20,7 +20,7 @@ import (
 )
 
 // ABI binds reviewed integrations to the engine and host protocol.
-const ABI = "quickjs-ng-0.15.1/wazero-1.12.0/json-v1"
+const ABI = "quickjs-ng-0.15.1/wazero-1.12.0/json-v2"
 const MaxSource = 256 << 10
 const MaxInput = 64 << 10
 const MaxOutput = 256 << 10

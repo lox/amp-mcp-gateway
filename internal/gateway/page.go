@@ -90,8 +90,8 @@ document.getElementById('secret-form').addEventListener('submit', event => {
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 <form method="post" enctype="multipart/form-data" autocomplete="off" action="{{if .Installation}}/integrations/javascript/{{.Installation.ID}}{{else}}/integrations/javascript{{end}}"><div class="card">
 {{if .Installation}}<p>Replacing <strong>{{.Installation.ID}}</strong>. The bundle must use the same ID.</p><input type="hidden" name="revision" value="{{.Installation.Artifact}}">{{end}}
-<div class="field"><label for="js-bundle">JSON bundle</label><input id="js-bundle" name="bundle" type="file" accept="application/json,.json" required><small>Up to 1 MiB. Contains ID, optional Account label, Origin, Source and Tools. No file paths, credentials or policy settings.</small></div>
-<div class="field"><label for="js-token">Bearer token {{if .Installation}}<small>(optional)</small>{{end}}</label><input id="js-token" name="token" type="password" autocomplete="new-password" maxlength="16384" {{if not .Installation}}required{{end}}><small>{{if .Installation}}Leave blank to keep the existing token. {{end}}Stored encrypted, never displayed or supplied to JavaScript. The HTTP broker adds it to requests.</small></div>
+<div class="field"><label for="js-bundle">JSON bundle</label><input id="js-bundle" name="bundle" type="file" accept="application/json,.json" required><small>Up to 1 MiB. Contains ID, optional Account label, Origin, optional Auth, Source and Tools. No file paths, credentials or policy settings.</small></div>
+<div class="field"><label for="js-token">Bearer token or API key {{if .Installation}}<small>(optional)</small>{{end}}</label><input id="js-token" name="token" type="password" autocomplete="new-password" maxlength="16384" {{if not .Installation}}required{{end}}><small>{{if .Installation}}Leave blank to keep the existing credential. {{end}}Stored encrypted, never displayed or supplied to JavaScript. The HTTP broker injects it using Bearer auth or the bundle’s Auth setting.</small></div>
 <details><summary>Bundle format</summary><pre>{
   "ID": "my_api",
   "Account": "Personal account",
