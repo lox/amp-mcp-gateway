@@ -25,7 +25,11 @@ repository ID before recording work. GitHub verifies new installation owner IDs
 and repository IDs on save; subsequent execution verifies the App/installation/
 owner again and uses a token restricted to that repository. Repository recreation
 or transfer does not inherit approval. Unknown installations and repositories are
-rejected without creating jobs. All installations of an App use its one webhook
+rejected without creating jobs. A pull request event from a configured
+installation's repository with no row is still rejected, but the repository is
+listed under **Awaiting approval** on the configure page; **Enable** saves an
+enabled row through the same verified save, and **Ignore** hides it until the
+repository is recreated with a new ID. All installations of an App use its one webhook
 URL; the account segment routes to an isolated gateway account, never grants access.
 
 The gateway's retained browser OAuth grant is **not an execution credential**.
@@ -75,8 +79,10 @@ credentials are retained even when no installation currently selects them.
    named Amp execution credential, then installation sections with their owner,
    installation ID and chosen credential. Use fake credentials only in demo mode;
    demo saves unverified paused drafts and never calls GitHub or Amp.
-3. Add `owner/repo` rows to the single **Repositories** list; the Amp
-   `namespace/project` defaults to the same name. Each row belongs to the
+3. Add `owner/repo` rows to the single **Repositories** list, typed or picked
+   with **Add from GitHub…**, which lists the repositories that saved, verified
+   installations can see (using a metadata-only installation token). Listing
+   approves nothing. The Amp `namespace/project` defaults to the same name. Each row belongs to the
    installation whose owner matches its prefix, and a row with no matching
    installation is rejected on save. Explicitly enable the desired rows; new rows
    start disabled. The mapped project must contain that repository, grant the execution
@@ -86,9 +92,10 @@ credentials are retained even when no installation currently selects them.
    project). Replace the legacy all-purpose plugin with this production-only
    version: it removes the evaluation judge and message-triggered shell setup hook.
    Keep evaluation tooling separate from production execution accounts. It registers
-   `reviewbot-v1` with main model `openai/gpt-5.6-sol`, medium reasoning and the same
+   `reviewbot-v1` with main model `openai/gpt-6.2-sol`, medium reasoning and the same
    Oracle model at high reasoning. Plugin provisioning is a separate operator step;
-   this feature never changes global plugins.
+   this feature never changes global plugins, so deploying a model change here does
+   nothing until the updated file is reinstalled in that repository.
 5. Copy the account/App-specific webhook URL displayed after saving into the App
    settings. A signed ping verifies delivery even while paused, but does not
    authorise repositories. Select default severity threshold, private/workspace
@@ -147,6 +154,12 @@ exact values; a dash means no reported usage, not zero. Refresh to update.
   PR. Other actions do not launch reviews. Delivery IDs deduplicate; an active or unknown head cannot
   be enqueued again. Explicit reruns use stored base/head SHAs and PR text, while
   reauthorising against current mappings/settings. Superseded heads do not execute.
+- A new head on a PR that already has a successful review is an incremental
+  re-review: the job freezes that review's head and published findings, and the
+  prompt asks for an in-depth review of the changes since, a re-check of each
+  earlier finding and the complete set of findings for the PR. A force-push or
+  rebase that drops the earlier head falls back to a full review. Explicit reruns
+  always review the whole PR.
 - Persist and atomically claim before dispatch. One active review per gateway
   account, four host slots with FIFO waiters, at most 100 queued/running jobs and
   ten Apps per account. Each App supports twenty installations, each with at most
