@@ -79,7 +79,9 @@ module imports, `require`, Node globals and standard-library modules are unavail
 The only host capability is `await ctx.http.request({method, path, query?, headers?,
 form?, body?, responseType?})`, returning `{status, body}` by default or `{status, text}`
 when `responseType` is `"text"`. `body` and `form` are mutually exclusive: `body`
-sends JSON (`application/json` by default), while `form` sends `application/x-www-form-urlencoded`
+sends JSON with `application/json` (the default) or an `application/*+json` media
+type, optionally with media-type parameters. Form media types require `form`,
+which sends `application/x-www-form-urlencoded`
 on body-carrying methods (`POST`, `PUT`, `PATCH`, `DELETE`). Requests must be
 sequential, with at most one outstanding request. An HTTP error status is data:
 the adapter must check it. Invalid JSON (in default mode), invalid UTF-8 (in `"text"`

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime"
 	"net/http"
 	"net/url"
 	"strings"
@@ -223,8 +224,14 @@ func (m *Manager) runJavaScript(ctx context.Context, c *managedConnection, name 
 				return nil, errors.New("conflicting HTTP form Content-Type")
 			}
 			req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-		} else if req.Header.Get("Content-Type") == "" && len(request.Body) > 0 {
-			req.Header.Set("Content-Type", "application/json")
+		} else if len(request.Body) > 0 {
+			if req.Header.Get("Content-Type") == "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			mediaType, _, err := mime.ParseMediaType(req.Header.Get("Content-Type"))
+			if err != nil || (mediaType != "application/json" && !(strings.HasPrefix(mediaType, "application/") && strings.HasSuffix(mediaType, "+json"))) {
+				return nil, errors.New("HTTP body requires a JSON Content-Type; use form for form encoding")
+			}
 		}
 		var headers map[string]string
 		if len(req.Header) > 0 {
@@ -305,10 +312,14 @@ func (m *Manager) runJavaScript(ctx context.Context, c *managedConnection, name 
 			if !utf8.Valid(b) {
 				return nil, errors.New("HTTP text response must be valid UTF-8")
 			}
-			envelope, err = json.Marshal(struct {
+			var encoded bytes.Buffer
+			encoder := json.NewEncoder(&encoded)
+			encoder.SetEscapeHTML(false)
+			err = encoder.Encode(struct {
 				Status int    `json:"status"`
 				Text   string `json:"text"`
 			}{response.StatusCode, string(b)})
+			envelope = encoded.Bytes()
 		} else {
 			var body any
 			if len(b) > 0 {

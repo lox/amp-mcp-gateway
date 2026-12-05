@@ -183,6 +183,25 @@ func TestJavaScriptFormAuthParamGrantsAndTextResponses(t *testing.T) {
 			allowed:      true,
 		},
 		{
+			name:         "json media type with parameters",
+			request:      `{"method":"POST","path":"/rpc","query":{"Action":"read"},"headers":{"Content-Type":"application/vnd.api+json; charset=utf-8"},"body":{"filter":"open"},"responseType":"text"}`,
+			auth:         &jsintegration.Auth{Header: "X-Api-Key"},
+			responseBody: `<Result Value="42" />`,
+			allowed:      true,
+		},
+		{
+			name:    "raw form body cannot bypass pinned query",
+			request: `{"method":"POST","path":"/rpc","query":{"Action":"read"},"headers":{"Content-Type":"application/x-www-form-urlencoded"},"body":"&Action=write&","responseType":"text"}`,
+			auth:    &jsintegration.Auth{Header: "X-Api-Key"},
+		},
+		{
+			name:         "markup heavy text response",
+			request:      `{"method":"POST","path":"/rpc","form":{"Action":"read"},"responseType":"text"}`,
+			auth:         &jsintegration.Auth{Form: "ApiKey"},
+			responseBody: `<Result Value="42" />` + strings.Repeat("<x/>", 160<<10),
+			allowed:      true,
+		},
+		{
 			name:    "wrong pinned param",
 			request: `{"method":"POST","path":"/rpc","form":{"Action":"write"},"responseType":"text"}`,
 			auth:    &jsintegration.Auth{Form: "ApiKey"},
@@ -244,7 +263,7 @@ func TestJavaScriptFormAuthParamGrantsAndTextResponses(t *testing.T) {
 			definition := &jsintegration.Definition{
 				Origin: "https://rpc.example.com",
 				Auth:   tt.auth,
-				Source: `export async function run(a,ctx){const r = await ctx.http.request(` + tt.request + `); return r.text.includes('Value="42"') ? 42 : 0}`,
+				Source: `export async function run(a,ctx){const r = await ctx.http.request(` + tt.request + `); return r.text.length === a.length && r.text.includes('Value="42"') ? 42 : 0}`,
 				Tools: []jsintegration.Tool{{
 					Name: "run", Handler: "run",
 					InputSchema:  map[string]any{"type": "object"},
@@ -278,7 +297,7 @@ func TestJavaScriptFormAuthParamGrantsAndTextResponses(t *testing.T) {
 				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tt.responseBody)), Request: r}, nil
 			})
 			defer func() { javascriptTransport = old }()
-			result, err := m.Call(WithOperation(t.Context(), o.ID, definition.Binding("fake-form-secret")), "rpc", "run", map[string]any{})
+			result, err := m.Call(WithOperation(t.Context(), o.ID, definition.Binding("fake-form-secret")), "rpc", "run", map[string]any{"length": len(tt.responseBody)})
 			if tt.uncertain {
 				if err == nil || result != nil {
 					t.Fatalf("expected uncertain failure after dispatch, got result=%+v err=%v", result, err)
