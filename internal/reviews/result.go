@@ -149,7 +149,7 @@ func escalate(finalized Result) bool {
 	return n >= 2
 }
 
-// merge adds the second reviewer's findings that do not overlap a first
+// merge adds the second reviewer's findings that do not overlap any first
 // finding's lines in the same file, most severe first, up to the 20-finding
 // limit every stored result must keep. It returns the number added.
 func merge(first, second Result) (Result, int) {
@@ -162,7 +162,7 @@ func merge(first, second Result) (Result, int) {
 		if len(out.Findings) >= 20 {
 			break
 		}
-		if slices.ContainsFunc(out.Findings, func(o Finding) bool {
+		if slices.ContainsFunc(first.Findings, func(o Finding) bool {
 			return o.Path == f.Path && o.StartLine <= end(f) && f.StartLine <= end(o)
 		}) {
 			continue

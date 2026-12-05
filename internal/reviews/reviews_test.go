@@ -445,9 +445,9 @@ func TestEscalationAddsSecondReviewerFindings(t *testing.T) {
 	const second = "T-00000000-0000-0000-0000-000000000456"
 	twoHighs := `{"summary":"Reviewed","findings":[{"severity":"high","title":"A","message":"m","suggestion":"s","path":"main.go","startLine":3},{"severity":"critical","title":"B","message":"m","suggestion":"s","path":"main.go","startLine":3,"endLine":3}]}`
 	// Changed lines are main.go 3 and 4. Line 3 repeats a first finding and
-	// line 2 is unchanged, so only the medium on line 4 is new; the critical
+	// line 2 is unchanged, so only the two findings on line 4 are new; the critical
 	// on lines 3-4 overlaps a first finding.
-	extra := `{"summary":"Second","findings":[{"severity":"low","title":"Off diff","message":"m","suggestion":"s","path":"main.go","startLine":2},{"severity":"medium","title":"New","message":"m","suggestion":"s","path":"main.go","startLine":4},{"severity":"critical","title":"Same","message":"m","suggestion":"s","path":"main.go","startLine":3,"endLine":4}]}`
+	extra := `{"summary":"Second","findings":[{"severity":"low","title":"Off diff","message":"m","suggestion":"s","path":"main.go","startLine":2},{"severity":"medium","title":"New","message":"m","suggestion":"s","path":"main.go","startLine":4},{"severity":"low","title":"Also new","message":"m","suggestion":"s","path":"main.go","startLine":4},{"severity":"critical","title":"Same","message":"m","suggestion":"s","path":"main.go","startLine":3,"endLine":4}]}`
 	for _, tc := range []struct {
 		name, first   string
 		secondErr     error
@@ -456,7 +456,7 @@ func TestEscalationAddsSecondReviewerFindings(t *testing.T) {
 		wantEscalated *Escalation
 	}{
 		{"one high does not escalate", "", nil, []string{reviewMode}, []string{"Wrong result"}, nil},
-		{"two highs merge new findings", twoHighs, nil, []string{reviewMode, escalationMode}, []string{"A", "B", "New"}, &Escalation{Threads: []string{second}, Added: 1}},
+		{"two highs merge new findings", twoHighs, nil, []string{reviewMode, escalationMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Threads: []string{second}, Added: 2}},
 		{"failed second review keeps the first", twoHighs, errAmbiguous, []string{reviewMode, escalationMode}, []string{"A", "B"}, &Escalation{Threads: []string{second}, Error: errAmbiguous.Error()}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -496,7 +496,7 @@ func TestEscalationAddsSecondReviewerFindings(t *testing.T) {
 			if !reflect.DeepEqual(j.Escalation, tc.wantEscalated) {
 				t.Fatalf("escalation %+v", j.Escalation)
 			}
-			if added := strings.Contains(j.Result.Summary, "second reviewer"); added != (len(titles) == 3) {
+			if added := strings.Contains(j.Result.Summary, "second reviewer"); added != (len(titles) == 4) {
 				t.Fatalf("summary %q", j.Result.Summary)
 			}
 			f.mu.Lock()

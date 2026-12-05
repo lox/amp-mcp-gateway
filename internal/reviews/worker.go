@@ -288,7 +288,9 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 		return
 	}
 	result, j.Conclusion, j.Omitted = finalize(result, changed, j.FailOn)
-	if escalate(result) {
+	// Escalate only with time left to run the second reviewer and publish.
+	deadline, bounded := ctx.Deadline()
+	if escalate(result) && (!bounded || time.Until(deadline) > 3*time.Minute) {
 		// The second reviewer only adds findings. If it fails, the first
 		// review publishes unchanged; its thread is kept for cleanup.
 		phase, j.Escalation = "escalating", &Escalation{}
@@ -297,7 +299,7 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 		}
 		// Stop the second reviewer early enough to publish the first review.
 		escalationCtx, cancelEscalation := context.WithCancel(ctx)
-		if deadline, ok := ctx.Deadline(); ok {
+		if bounded {
 			escalationCtx, cancelEscalation = context.WithDeadline(ctx, deadline.Add(-2*time.Minute))
 		}
 		stop := watch()
