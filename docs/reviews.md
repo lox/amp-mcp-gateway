@@ -121,12 +121,21 @@ prompt allows only the narrowest test that settles a specific suspected defect.
 When the first review has two or more high or critical findings on changed lines,
 the gateway runs a second, independent review in `reviewbot-v1-escalate` with the
 same prompt, within the same job timeout. It adds the second reviewer's findings
-that do not overlap a first finding's lines in the same file, up to 20 findings,
+that do not overlap any first finding's lines in the same file, up to 20 findings,
 and notes the addition in the summary. A failed or unparseable second review
-publishes the first review unchanged. The check links the first reviewer's
-thread. Each job records the second thread, how many findings it added and any
-error, so the rule can be judged on production reviews. The second model usually
-bills Amp credits, about $0.11 per escalated review in ReviewBench runs.
+publishes the first review unchanged, and escalation is skipped when under three
+minutes of the job timeout remain. The check links the first reviewer's thread.
+
+On diffs with at least 1,000 added or modified lines the second reviewer starts
+alongside the first, because those PRs almost always escalate; if the first review
+then does not escalate, the second run is stopped and its thread archived.
+
+The first review is saved before escalation. If the gateway restarts during the
+second review, recovery archives any running thread and, once Amp shows every
+thread stopped, publishes the first review alone. Review history shows each
+escalation's outcome: findings added, stopped as unneeded, or failed with its
+error. The second model usually bills Amp credits, about $0.11 per escalated
+review in ReviewBench runs.
 
 The Docker image includes a pinned native Amp CLI; Node is only a build tool, not
 a review service runtime. For non-container deployment install the version pinned

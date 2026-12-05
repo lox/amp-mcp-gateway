@@ -149,6 +149,19 @@ func escalate(finalized Result) bool {
 	return n >= 2
 }
 
+// earlyEscalationLines starts the second reviewer alongside the first. On
+// the ReviewBench test set, every PR with this many added or modified lines
+// escalated anyway, so an early start rarely runs a review that is not used.
+const earlyEscalationLines = 1000
+
+func changedLines(changed map[string]map[int]bool) int {
+	n := 0
+	for _, lines := range changed {
+		n += len(lines)
+	}
+	return n
+}
+
 // merge adds the second reviewer's findings that do not overlap any first
 // finding's lines in the same file, most severe first, up to the 20-finding
 // limit every stored result must keep. It returns the number added.

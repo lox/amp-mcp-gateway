@@ -76,10 +76,17 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 		// that would otherwise pause the account. Once the PR can no longer
 		// use this review and Amp shows every thread stopped, nothing can
 		// still spend credits or publish; close the check as cancelled.
+		// A restart during escalation already saved the first review; once
+		// every thread has stopped, publish it alone.
 		if j.Phase != "starting_thread" && j.Phase != "reviewing" && j.Phase != "escalating" || len(j.Threads) == 0 {
 			return nil
 		}
-		if current, err := gh.current(ctx, *j); err != nil || current {
+		current, err := gh.current(ctx, *j)
+		if err != nil {
+			return nil
+		}
+		publish := current && j.Phase == "escalating" && j.Result != nil
+		if current && !publish {
 			return nil
 		}
 		// The CLI detaches on SIGTERM, leaving the remote thread working.
@@ -100,6 +107,26 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 		}
 		if running { // Confirm on a later pass that archiving stopped it.
 			return nil
+		}
+		if publish {
+			// Checkpoint first: an ambiguous publication is confirmed by the
+			// publishing branch below on a later pass, never resent.
+			j.Phase = "publishing"
+			if j.Escalation != nil {
+				j.Escalation.Error = "Gateway restarted during the second review; published the first review alone."
+			}
+			if err := s.update(ctx, j); err != nil {
+				return err
+			}
+			if err := gh.finish(ctx, *j, j.Conclusion, j.Result.Summary); err != nil {
+				if !errors.Is(err, errGitHubRejected) {
+					return nil
+				}
+				j.Status, j.Error, j.Completed = "failed", err.Error(), time.Now().Unix()
+				return s.update(ctx, j)
+			}
+			j.Status, j.Phase, j.Error, j.Completed = "succeeded", "completed", "", time.Now().Unix()
+			return s.update(ctx, j)
 		}
 		// Checkpoint first: a lost close is confirmed below on a later pass
 		// rather than resent.

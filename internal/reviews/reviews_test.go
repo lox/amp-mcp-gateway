@@ -37,6 +37,7 @@ const testThread = "T-00000000-0000-0000-0000-000000000123"
 
 type fakeAmp struct {
 	execute  func(context.Context, string, Job, func(string) error) (string, error)
+	byMode   func(ctx context.Context, mode string, onThread func(string) error) (string, error)
 	keys     []string
 	stopped  bool
 	usageErr error
@@ -48,6 +49,9 @@ func (f *fakeAmp) Execute(ctx context.Context, key, mode string, j Job, onThread
 	f.mu.Lock()
 	f.modes = append(f.modes, mode)
 	f.mu.Unlock()
+	if f.byMode != nil {
+		return f.byMode(ctx, mode, onThread)
+	}
 	if f.execute != nil {
 		return f.execute(ctx, key, j, onThread)
 	}
@@ -72,7 +76,11 @@ func (f *fakeAmp) Usage(_ context.Context, key, id string) (*Usage, error) {
 	}
 	return &Usage{CostUSD: 0.23, InputTokens: 120, OutputTokens: 9, Requests: 2}, nil
 }
-func (f *fakeAmp) Stopped(context.Context, string, string) (bool, error) { return f.stopped, nil }
+func (f *fakeAmp) Stopped(context.Context, string, string) (bool, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.stopped, nil
+}
 
 type fakeGitHub struct {
 	mu                          sync.Mutex
@@ -82,6 +90,8 @@ type fakeGitHub struct {
 	loseCreate, losePublish     bool
 	sharedApp                   bool
 	rejectCreate, rejectPublish int
+	// bigFile adds a file with this many added lines to the comparison.
+	bigFile int
 }
 
 func fixturePull(repo string, id int64) pull {
@@ -147,7 +157,11 @@ func newGitHub(t *testing.T) (*fakeGitHub, *GitHub) {
 			if parts[3] != strings.Repeat("a", 40)+"..."+strings.Repeat("b", 40) {
 				t.Error("comparison not pinned")
 			}
-			write(map[string]any{"files": []any{map[string]string{"filename": "main.go", "patch": "@@ -2,3 +2,4 @@\n context\n-old\n+new\n+other\n context"}}})
+			files := []any{map[string]string{"filename": "main.go", "patch": "@@ -2,3 +2,4 @@\n context\n-old\n+new\n+other\n context"}}
+			if f.bigFile > 0 {
+				files = append(files, map[string]string{"filename": "big.go", "patch": fmt.Sprintf("@@ -0,0 +1,%d @@\n", f.bigFile) + strings.Repeat("+line\n", f.bigFile)})
+			}
+			write(map[string]any{"files": files})
 		case parts[2] == "check-runs" && r.Method == "POST":
 			var input map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&input)
@@ -443,34 +457,51 @@ func TestSignedLifecycleAndReruns(t *testing.T) {
 
 func TestEscalationAddsSecondReviewerFindings(t *testing.T) {
 	const second = "T-00000000-0000-0000-0000-000000000456"
+	oneHigh := `{"summary":"Reviewed","findings":[{"severity":"high","title":"Wrong result","message":"m","suggestion":"s","path":"main.go","startLine":3}]}`
 	twoHighs := `{"summary":"Reviewed","findings":[{"severity":"high","title":"A","message":"m","suggestion":"s","path":"main.go","startLine":3},{"severity":"critical","title":"B","message":"m","suggestion":"s","path":"main.go","startLine":3,"endLine":3}]}`
-	// Changed lines are main.go 3 and 4. Line 3 repeats a first finding and
+	// Changed lines are main.go 3 and 4, so a big file of
+	// earlyEscalationLines-2 lines reaches the early-start threshold exactly. Line 3 repeats a first finding and
 	// line 2 is unchanged, so only the two findings on line 4 are new; the critical
 	// on lines 3-4 overlaps a first finding.
 	extra := `{"summary":"Second","findings":[{"severity":"low","title":"Off diff","message":"m","suggestion":"s","path":"main.go","startLine":2},{"severity":"medium","title":"New","message":"m","suggestion":"s","path":"main.go","startLine":4},{"severity":"low","title":"Also new","message":"m","suggestion":"s","path":"main.go","startLine":4},{"severity":"critical","title":"Same","message":"m","suggestion":"s","path":"main.go","startLine":3,"endLine":4}]}`
 	for _, tc := range []struct {
 		name, first   string
+		bigFile       int
 		secondErr     error
 		wantModes     []string
 		wantFindings  []string
 		wantEscalated *Escalation
 	}{
-		{"one high does not escalate", "", nil, []string{reviewMode}, []string{"Wrong result"}, nil},
-		{"two highs merge new findings", twoHighs, nil, []string{reviewMode, escalationMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Threads: []string{second}, Added: 2}},
-		{"failed second review keeps the first", twoHighs, errAmbiguous, []string{reviewMode, escalationMode}, []string{"A", "B"}, &Escalation{Threads: []string{second}, Error: errAmbiguous.Error()}},
+		{"one high does not escalate", oneHigh, 0, nil, []string{reviewMode}, []string{"Wrong result"}, nil},
+		{"two highs merge new findings", twoHighs, 0, nil, []string{reviewMode, escalationMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Threads: []string{second}, Added: 2}},
+		{"failed second review keeps the first", twoHighs, 0, errAmbiguous, []string{reviewMode, escalationMode}, []string{"A", "B"}, &Escalation{Threads: []string{second}, Error: errAmbiguous.Error()}},
+		{"large diff starts the second reviewer alongside", twoHighs, earlyEscalationLines - 2, nil, []string{escalationMode, reviewMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Early: true, Threads: []string{second}, Added: 2}},
+		{"early second reviewer stops when not needed", oneHigh, earlyEscalationLines - 2, nil, []string{escalationMode, reviewMode}, []string{"Wrong result"}, &Escalation{Early: true, Unneeded: true, Threads: []string{second}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, gh := newGitHub(t)
+			f.bigFile = tc.bigFile
 			amp := &fakeAmp{}
-			amp.execute = func(ctx context.Context, key string, j Job, onThread func(string) error) (string, error) {
-				if tc.first == "" {
-					return (&fakeAmp{}).Execute(ctx, key, reviewMode, j, onThread, func(string, StreamUsage) {})
-				}
-				if len(amp.modes) == 1 {
+			secondStarted := make(chan struct{})
+			amp.byMode = func(ctx context.Context, mode string, onThread func(string) error) (string, error) {
+				if mode == reviewMode {
+					if tc.bigFile > 0 {
+						// The first reviewer finishes only once the second is running.
+						select {
+						case <-secondStarted:
+						case <-time.After(5 * time.Second):
+							return "", errors.New("second reviewer did not start alongside")
+						}
+					}
 					return tc.first, onThread(testThread)
 				}
 				if err := onThread(second); err != nil {
 					return "", err
+				}
+				close(secondStarted)
+				if tc.first == oneHigh {
+					<-ctx.Done() // An unneeded early run is stopped.
+					return "", errors.Join(errAmbiguous, ctx.Err())
 				}
 				return extra, tc.secondErr
 			}
@@ -490,7 +521,7 @@ func TestEscalationAddsSecondReviewerFindings(t *testing.T) {
 			for _, f := range j.Result.Findings {
 				titles = append(titles, f.Title)
 			}
-			if j.Status != "succeeded" || j.Conclusion != "failure" || !slices.Equal(amp.modes, tc.wantModes) || !slices.Equal(titles, tc.wantFindings) {
+			if j.Status != "succeeded" || j.Conclusion != "failure" || !slices.Equal(slices.Sorted(slices.Values(amp.modes)), slices.Sorted(slices.Values(tc.wantModes))) || !slices.Equal(titles, tc.wantFindings) {
 				t.Fatalf("status %s conclusion %s modes %v findings %v", j.Status, j.Conclusion, amp.modes, titles)
 			}
 			if !reflect.DeepEqual(j.Escalation, tc.wantEscalated) {
@@ -510,6 +541,70 @@ func TestEscalationAddsSecondReviewerFindings(t *testing.T) {
 				t.Fatalf("unarchived threads %+v", j.Threads)
 			}
 		})
+	}
+}
+
+func TestRestartDuringEscalationPublishesFirstReview(t *testing.T) {
+	const second = "T-00000000-0000-0000-0000-000000000456"
+	f, gh := newGitHub(t)
+	amp := &fakeAmp{}
+	escalating := make(chan struct{})
+	amp.byMode = func(ctx context.Context, mode string, onThread func(string) error) (string, error) {
+		if mode == reviewMode {
+			return `{"summary":"Reviewed","findings":[{"severity":"high","title":"A","message":"m","suggestion":"s","path":"main.go","startLine":3},{"severity":"high","title":"B","message":"m","suggestion":"s","path":"main.go","startLine":4}]}`, onThread(testThread)
+		}
+		if err := onThread(second); err != nil {
+			return "", err
+		}
+		close(escalating)
+		<-ctx.Done() // The gateway stops before the second reviewer finishes.
+		return "", errors.Join(errAmbiguous, ctx.Err())
+	}
+	s, st, _, _ := fixtureService(t, "user", amp, gh, semaphore.NewWeighted(4))
+	a := fixtureApp(t, "lox")
+	if err := s.Save(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, s, a, fixturePull("lox/repo", 44), "first", "pull_request", "opened", nil)
+	stepCtx, crash := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- s.Step(stepCtx) }()
+	<-escalating
+	restarted, err := New(t.Context(), "user", st, amp, gh, semaphore.NewWeighted(4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	finished := func() int { f.mu.Lock(); defer f.mu.Unlock(); return f.finished }
+	maintain := func(want string) Job {
+		t.Helper()
+		if err := restarted.Maintain(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		j := history(t, restarted)[0]
+		if j.Status != want {
+			t.Fatalf("status %s, want %s", j.Status, want)
+		}
+		return j
+	}
+	// The second reviewer may still be running: archive it, publish nothing yet.
+	if j := maintain("unknown"); j.Phase != "escalating" || finished() != 0 || !slices.Contains(amp.keys, a.AmpKey+":"+second) {
+		t.Fatalf("published before the second reviewer stopped: %+v", j)
+	}
+	amp.mu.Lock()
+	amp.stopped = true
+	amp.mu.Unlock()
+	j := maintain("succeeded")
+	f.mu.Lock()
+	output := f.checks[j.CheckID]["output"].(map[string]any)
+	f.mu.Unlock()
+	if finished() != 1 || len(output["annotations"].([]any)) != 2 || j.Conclusion != "failure" || j.Escalation == nil || j.Escalation.Error == "" {
+		t.Fatalf("first review not published alone: %+v %v", j, output)
+	}
+	// The stale worker is fenced and must not publish again.
+	crash()
+	<-done
+	if finished() != 1 || history(t, restarted)[0].Status != "succeeded" {
+		t.Fatal("stale worker changed the recovered review")
 	}
 }
 
@@ -973,10 +1068,9 @@ func TestFailedPublicationCheckpointDoesNotPublishFindings(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	transport := gh.Client.Transport
-	gh.Client.Transport = reviewTransport(func(r *http.Request) (*http.Response, error) {
-		response, err := transport.RoundTrip(r)
-		if err == nil && strings.Contains(r.URL.Path, "/compare/") {
+	amp.execute = func(ctx context.Context, key string, j Job, onThread func(string) error) (string, error) {
+		text, err := (&fakeAmp{}).Execute(ctx, key, reviewMode, j, onThread, func(string, StreamUsage) {})
+		if err == nil {
 			// Reject the next checkpoint once, while allowing failure finalization.
 			_, err = db.Exec(`CREATE TABLE checkpoint_failure (injected INTEGER);
 INSERT INTO checkpoint_failure VALUES (0);
@@ -985,8 +1079,8 @@ WHEN (SELECT injected FROM checkpoint_failure)=0 BEGIN
 UPDATE checkpoint_failure SET injected=1;
 SELECT RAISE(FAIL, 'test publication checkpoint rejected'); END`)
 		}
-		return response, err
-	})
+		return text, err
+	}
 	a := fixtureApp(t, "lox")
 	if err := s.Save(t.Context(), a); err != nil {
 		t.Fatal(err)

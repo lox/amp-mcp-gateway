@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
@@ -197,52 +198,69 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 		// No Amp dispatch occurred; let the finalizer close the known check.
 		return
 	}
+	// The frozen comparison bounds annotations and sizes the diff, so fetch it
+	// before spending on either reviewer.
+	changed, err := gh.changed(ctx, *j)
+	if err != nil {
+		message = err.Error()
+		return
+	}
 	// Poll live state during long reviews, including missed close/draft events.
-	watch := func() (stop func()) {
-		pollCtx, stopPoll := context.WithCancel(ctx)
-		pollDone := make(chan struct{})
-		go func(snapshot Job) {
-			defer close(pollDone)
-			for sleep(pollCtx, 10*time.Second) == nil {
-				current, err := gh.current(pollCtx, snapshot)
-				if err == nil && !current {
-					s.mu.Lock()
-					if s.activeID == snapshot.ID && s.activeCancel != nil {
-						s.activeCancel()
-					}
-					s.mu.Unlock()
-					return
+	pollCtx, stopPoll := context.WithCancel(ctx)
+	pollDone := make(chan struct{})
+	go func(snapshot Job) {
+		defer close(pollDone)
+		for sleep(pollCtx, 10*time.Second) == nil {
+			current, err := gh.current(pollCtx, snapshot)
+			if err == nil && !current {
+				s.mu.Lock()
+				if s.activeID == snapshot.ID && s.activeCancel != nil {
+					s.activeCancel()
+				}
+				s.mu.Unlock()
+				return
+			}
+		}
+	}(*j)
+	stopWatch := sync.OnceFunc(func() { stopPoll(); <-pollDone })
+	defer stopWatch()
+	// The second reviewer can run alongside the first, so both lock j.
+	var jm sync.Mutex
+	onThread := func(second bool) func(string) error {
+		return func(id string) error {
+			jm.Lock()
+			defer jm.Unlock()
+			if !threadPattern.MatchString(id) {
+				return errors.New("invalid Amp thread ID")
+			}
+			if !slices.ContainsFunc(j.Threads, func(t Thread) bool { return t.ID == id }) {
+				j.Threads = append(j.Threads, Thread{ID: id})
+			}
+			phase := "reviewing"
+			if second {
+				phase = j.Phase
+				if !slices.Contains(j.Escalation.Threads, id) {
+					j.Escalation.Threads = append(j.Escalation.Threads, id)
 				}
 			}
-		}(*j)
-		return func() { stopPoll(); <-pollDone }
-	}
-	phase := "reviewing"
-	onThread := func(id string) error {
-		if !threadPattern.MatchString(id) {
-			return errors.New("invalid Amp thread ID")
+			// Persist the thread even if a simultaneous cancellation revokes work.
+			saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			if err := s.update(saveCtx, j); err != nil {
+				return err
+			}
+			if err := s.checkpoint(ctx, j, phase); err != nil {
+				return err
+			}
+			if !second {
+				_ = gh.link(ctx, *j, id) // Link failure is non-critical and never retried.
+			}
+			return nil
 		}
-		if !slices.ContainsFunc(j.Threads, func(t Thread) bool { return t.ID == id }) {
-			j.Threads = append(j.Threads, Thread{ID: id})
-		}
-		if phase == "escalating" && !slices.Contains(j.Escalation.Threads, id) {
-			j.Escalation.Threads = append(j.Escalation.Threads, id)
-		}
-		// Persist the thread even if a simultaneous cancellation revokes work.
-		saveCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
-		defer cancel()
-		if err := s.update(saveCtx, j); err != nil {
-			return err
-		}
-		if err := s.checkpoint(ctx, j, phase); err != nil {
-			return err
-		}
-		if phase == "reviewing" {
-			_ = gh.link(ctx, *j, id) // Link failure is non-critical and never retried.
-		}
-		return nil
 	}
 	onUsage := func(id string, u StreamUsage) {
+		jm.Lock()
+		defer jm.Unlock()
 		// The finalizer persists this with the attempt's outcome.
 		for i := range j.Threads {
 			if t := &j.Threads[i]; t.ID == id {
@@ -255,9 +273,52 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 			}
 		}
 	}
-	stop := watch()
-	text, executeErr := s.amp.Execute(ctx, a.AmpKey, reviewMode, *j, onThread, onUsage)
-	stop()
+	type outcome struct {
+		text string
+		err  error
+	}
+	var (
+		secondDone   chan outcome
+		secondResult *outcome
+		cancelSecond = func() {}
+	)
+	// startSecond needs j.Escalation set and no concurrent writer to j.
+	startSecond := func() {
+		// Stop the second reviewer early enough to publish the first review.
+		secondCtx, cancel := context.WithCancel(ctx)
+		if deadline, ok := ctx.Deadline(); ok {
+			secondCtx, cancel = context.WithDeadline(ctx, deadline.Add(-2*time.Minute))
+		}
+		cancelSecond, secondDone = cancel, make(chan outcome, 1)
+		go func(snapshot Job) {
+			text, err := s.amp.Execute(secondCtx, a.AmpKey, escalationMode, snapshot, onThread(true), onUsage)
+			secondDone <- outcome{text, err}
+		}(*j)
+	}
+	waitSecond := func() outcome {
+		if secondResult == nil {
+			o := <-secondDone
+			secondResult = &o
+			cancelSecond()
+		}
+		return *secondResult
+	}
+	// Every return waits for the second reviewer before the finalizer reads j.
+	defer func() {
+		if secondDone != nil {
+			cancelSecond()
+			waitSecond()
+		}
+	}()
+	// Escalate only with time left to run the second reviewer and publish.
+	deadline, bounded := ctx.Deadline()
+	timeToEscalate := !bounded || time.Until(deadline) > 3*time.Minute
+	snapshot := *j
+	if timeToEscalate && changedLines(changed) >= earlyEscalationLines {
+		j.Escalation = &Escalation{Early: true}
+		startSecond()
+	}
+	text, executeErr := s.amp.Execute(ctx, a.AmpKey, reviewMode, snapshot, onThread(false), onUsage)
 	if executeErr != nil {
 		if errors.Is(executeErr, errAmbiguous) {
 			status = "unknown"
@@ -273,11 +334,39 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 		message = err.Error()
 		return
 	}
-	changed, err := gh.changed(ctx, *j)
-	if err != nil {
-		message = err.Error()
+	result, conclusion, omitted := finalize(result, changed, j.FailOn)
+	escalated := escalate(result) && (secondDone != nil || timeToEscalate)
+	if escalated {
+		// Save the first review so restart recovery can publish it alone.
+		// The second reviewer only adds findings; if it fails, the first
+		// review publishes unchanged and its thread is kept for cleanup.
+		jm.Lock()
+		j.Result, j.Conclusion, j.Omitted = &result, conclusion, omitted
+		if j.Escalation == nil {
+			j.Escalation = &Escalation{}
+		}
+		err := s.checkpoint(ctx, j, "escalating")
+		jm.Unlock()
+		if err != nil {
+			return
+		}
+		if secondDone == nil {
+			startSecond()
+		}
+	} else if secondDone != nil {
+		// Started early but not needed: stop it. Cleanup archives its thread.
+		cancelSecond()
+	}
+	var second outcome
+	if secondDone != nil {
+		second = waitSecond()
+	}
+	stopWatch()
+	if ctx.Err() != nil {
+		status, message = "cancelled", "Review cancelled, superseded, timed out or configuration changed."
 		return
 	}
+	// The poll can miss a close in its last interval.
 	current, err = gh.current(ctx, *j)
 	if err != nil {
 		message = err.Error()
@@ -287,46 +376,21 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 		status, message = "cancelled", "PR is closed, draft, transferred or superseded."
 		return
 	}
-	result, j.Conclusion, j.Omitted = finalize(result, changed, j.FailOn)
-	// Escalate only with time left to run the second reviewer and publish.
-	deadline, bounded := ctx.Deadline()
-	if escalate(result) && (!bounded || time.Until(deadline) > 3*time.Minute) {
-		// The second reviewer only adds findings. If it fails, the first
-		// review publishes unchanged; its thread is kept for cleanup.
-		phase, j.Escalation = "escalating", &Escalation{}
-		if err := s.checkpoint(ctx, j, phase); err != nil {
-			return
-		}
-		// Stop the second reviewer early enough to publish the first review.
-		escalationCtx, cancelEscalation := context.WithCancel(ctx)
-		if bounded {
-			escalationCtx, cancelEscalation = context.WithDeadline(ctx, deadline.Add(-2*time.Minute))
-		}
-		stop := watch()
-		text, err := s.amp.Execute(escalationCtx, a.AmpKey, escalationMode, *j, onThread, onUsage)
-		stop()
-		cancelEscalation()
-		if ctx.Err() != nil {
-			status, message = "cancelled", "Review cancelled, superseded, timed out or configuration changed."
-			return
-		}
-		// The poll can miss a close in its last interval.
-		if current, currentErr := gh.current(ctx, *j); currentErr != nil || !current {
-			status, message = "cancelled", "PR is closed, draft, transferred or superseded."
-			if currentErr != nil {
-				status, message = "failed", currentErr.Error()
-			}
-			return
-		}
-		var second Result
+	j.Conclusion, j.Omitted = conclusion, omitted
+	if j.Escalation != nil && !escalated {
+		j.Escalation.Unneeded = true
+	}
+	if escalated {
+		var extra Result
+		err := second.err
 		if err == nil {
-			second, err = ParseResult(text)
+			extra, err = ParseResult(second.text)
 		}
 		if err != nil {
 			j.Escalation.Error = err.Error()
 		} else {
-			second, _, _ = finalize(second, changed, j.FailOn)
-			result, j.Escalation.Added = merge(result, second)
+			extra, _, _ = finalize(extra, changed, j.FailOn)
+			result, j.Escalation.Added = merge(result, extra)
 			result, j.Conclusion, _ = finalize(result, changed, j.FailOn)
 		}
 	}
