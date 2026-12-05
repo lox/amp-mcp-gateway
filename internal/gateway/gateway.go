@@ -74,8 +74,9 @@ type Backend interface {
 
 // Gateway owns validated tools and execution policy.
 type Gateway struct {
-	// ProjectNames optionally enriches browser pages. Set before serving.
-	ProjectNames func(context.Context) browserauth.ProjectNames
+	// AmpNames optionally labels verified project and thread IDs on browser
+	// pages. Set before serving.
+	AmpNames func(ctx context.Context, projects, threads []string) browserauth.AmpNames
 	// Reviews is an account-scoped native integration, set before serving.
 	Reviews      *reviews.Service
 	mu           sync.RWMutex // catalogue publication, submission and discovery snapshots
@@ -751,15 +752,24 @@ func (g *Gateway) render(w http.ResponseWriter, r *http.Request, data map[string
 	data["AccountPage"] = g.cfg.AccountPage
 	data["User"] = browserauth.User(r.Context())
 	data["ActorNames"] = g.actorNames(r)
-	data["AmpNames"] = browserauth.ProjectNames{}
-	op, _ := data["Operation"].(store.Operation)
-	needsProjects := op.Status == "pending" && op.AmpProjectID != ""
+	data["AmpNames"] = browserauth.AmpNames{}
+	var projects, threads []string
+	if op, _ := data["Operation"].(store.Operation); op.AmpThreadID != "" {
+		projects, threads = append(projects, op.AmpProjectID), append(threads, op.AmpThreadID)
+	}
+	if p, _ := data["Proposal"].(policyProposal); p.Identity.ThreadID != "" {
+		projects, threads = append(projects, p.Identity.ProjectID), append(threads, p.Identity.ThreadID)
+	}
 	grants, _ := data["ApprovalGrants"].([]store.ApprovalGrant)
 	for _, grant := range grants {
-		needsProjects = needsProjects || grant.Scope == "project"
+		if grant.Scope == "project" {
+			projects = append(projects, grant.AmpProjectID)
+		} else {
+			threads = append(threads, grant.AmpThreadID)
+		}
 	}
-	if g.ProjectNames != nil && needsProjects {
-		data["AmpNames"] = g.ProjectNames(r.Context())
+	if g.AmpNames != nil && len(projects)+len(threads) > 0 {
+		data["AmpNames"] = g.AmpNames(r.Context(), projects, threads)
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := page.Execute(w, data); err != nil {

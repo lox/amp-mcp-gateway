@@ -15,7 +15,6 @@ import (
 	"slices"
 	"strings"
 	"sync"
-	"time"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/browserauth"
 	"ampcode.com/lox/amp-mcp-gateway/internal/demo"
@@ -194,8 +193,7 @@ func (r *accountRegistry) login(ctx context.Context, id string, token *oauth2.To
 	if err != nil {
 		return err
 	}
-	account.names = browserauth.ProjectNames{}
-	account.namesUntil = time.Time{}
+	account.names = nil
 	return nil
 }
 

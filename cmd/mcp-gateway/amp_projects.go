@@ -9,49 +9,106 @@ import (
 	"golang.org/x/oauth2"
 )
 
-// projectNames is optional page enrichment, never part of approval decisions.
+// nameEntry caches one project or thread label. A zero label with a future
+// deadline records a recent not-found or failed lookup.
+type nameEntry struct {
+	project browserauth.ProjectLabel
+	title   string
+	until   time.Time
+}
+
+// ampNames is optional page enrichment, never part of approval decisions.
 // The account lock also covers login so refresh cannot overwrite reauthentication.
-func (a *accountRuntime) projectNames(ctx context.Context, auth *browserauth.Auth) browserauth.ProjectNames {
+func (a *accountRuntime) ampNames(ctx context.Context, auth *browserauth.Auth, projects, threads []string) browserauth.AmpNames {
 	a.tokenMu.Lock()
 	defer a.tokenMu.Unlock()
-	if time.Now().Before(a.namesUntil) {
-		return a.names
+	names := browserauth.AmpNames{Projects: map[string]browserauth.ProjectLabel{}, Threads: map[string]string{}}
+	if a.names == nil || len(a.names) > 1000 {
+		a.names = map[string]nameEntry{}
 	}
-	a.names = browserauth.ProjectNames{}
-	a.namesUntil = time.Now().Add(30 * time.Second) // Back off failures too.
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
+	var token *oauth2.Token
+	loaded := false
+	lookup := func(key string, fetch func(*oauth2.Token) (nameEntry, error)) nameEntry {
+		now := time.Now()
+		if e, ok := a.names[key]; ok && now.Before(e.until) {
+			return e
+		}
+		if !loaded {
+			loaded, token = true, a.apiToken(ctx, auth)
+		}
+		if token == nil {
+			return nameEntry{}
+		}
+		e, err := fetch(token)
+		switch {
+		case err == nil:
+			e.until = now.Add(5 * time.Minute)
+		case browserauth.IsNotFound(err):
+			e = nameEntry{until: now.Add(5 * time.Minute)}
+		default:
+			e = nameEntry{until: now.Add(30 * time.Second)} // Back off failures too.
+		}
+		a.names[key] = e
+		return e
+	}
+	for _, id := range projects {
+		if _, done := names.Projects[id]; id == "" || done {
+			continue
+		}
+		e := lookup("project:"+id, func(t *oauth2.Token) (nameEntry, error) {
+			p, err := auth.LookupProject(ctx, t, id)
+			return nameEntry{project: p}, err
+		})
+		if e.project.Name != "" {
+			names.Projects[id] = e.project
+		}
+	}
+	for _, id := range threads {
+		if _, done := names.Threads[id]; id == "" || done {
+			continue
+		}
+		e := lookup("thread:"+id, func(t *oauth2.Token) (nameEntry, error) {
+			title, err := auth.LookupThreadTitle(ctx, t, id)
+			return nameEntry{title: title}, err
+		})
+		if e.title != "" {
+			names.Threads[id] = e.title
+		}
+	}
+	return names
+}
+
+// apiToken loads the stored Amp API token, refreshing it once when expired.
+// The caller must hold tokenMu.
+func (a *accountRuntime) apiToken(ctx context.Context, auth *browserauth.Auth) *oauth2.Token {
 	raw, err := a.store.LoadToken(ctx, "amp-api-oauth/v1")
 	var token oauth2.Token
 	if err != nil || len(raw) == 0 || json.Unmarshal(raw, &token) != nil {
-		return a.names
+		return nil
 	}
-	if !token.Valid() {
-		if token.RefreshToken == "" {
-			return a.names
-		}
-		// Retire before dispatch: a crash, timeout or failed persistence must
-		// never replay an ambiguously rotated refresh token. Sign in to recover.
-		retired := token
-		retired.RefreshToken = ""
-		raw, err = json.Marshal(&retired)
-		if err != nil || a.store.SaveToken(ctx, "amp-api-oauth/v1", raw) != nil {
-			return a.names
-		}
-		updated, err := auth.RefreshToken(ctx, &token)
-		if err != nil {
-			return a.names
-		}
-		raw, err = json.Marshal(updated)
-		if err != nil || a.store.SaveToken(ctx, "amp-api-oauth/v1", raw) != nil {
-			return a.names
-		}
-		token = *updated
+	if token.Valid() {
+		return &token
 	}
-	names, err := auth.ProjectNames(ctx, &token)
-	if err == nil {
-		a.names = names
-		a.namesUntil = time.Now().Add(5 * time.Minute)
+	if token.RefreshToken == "" {
+		return nil
 	}
-	return a.names
+	// Retire before dispatch: a crash, timeout or failed persistence must
+	// never replay an ambiguously rotated refresh token. Sign in to recover.
+	retired := token
+	retired.RefreshToken = ""
+	raw, err = json.Marshal(&retired)
+	if err != nil || a.store.SaveToken(ctx, "amp-api-oauth/v1", raw) != nil {
+		return nil
+	}
+	updated, err := auth.RefreshToken(ctx, &token)
+	if err != nil {
+		return nil
+	}
+	raw, err = json.Marshal(updated)
+	if err != nil || a.store.SaveToken(ctx, "amp-api-oauth/v1", raw) != nil {
+		return nil
+	}
+	return updated
 }
