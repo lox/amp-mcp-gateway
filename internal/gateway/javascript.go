@@ -235,10 +235,6 @@ func (g *Gateway) uploadJavaScript(w http.ResponseWriter, r *http.Request, m *up
 		fail("Select a stored secret or enter a separate credential, not both.")
 		return
 	}
-	if token != "" && !definition.ValidCredential(token) {
-		fail("Enter a valid API credential without line breaks, up to 16 KiB.")
-		return
-	}
 	id := r.PathValue("id")
 	g.mu.Lock()
 	next := g.catalogue()
@@ -256,6 +252,11 @@ func (g *Gateway) uploadJavaScript(w http.ResponseWriter, r *http.Request, m *up
 	} else if index >= 0 || slices.ContainsFunc(next.Integrations, func(i Integration) bool { return i.ID == upload.ID }) {
 		g.mu.Unlock()
 		fail("That connection name is already in use.")
+		return
+	}
+	if token != "" && !definition.ValidCredential(token) {
+		g.mu.Unlock()
+		fail("Enter a valid API credential without line breaks, up to 16 KiB.")
 		return
 	}
 	connection := upstream.Connection{ID: upload.ID, Account: upload.Account, JavaScript: definition, ManagedJavaScript: true, SecretRef: secretRef, BearerToken: token}

@@ -195,6 +195,37 @@ func TestJavaScriptUploadReviewAndReplacement(t *testing.T) {
 	}
 }
 
+func TestJavaScriptReplacementValidatesRetainedCredential(t *testing.T) {
+	g, s, _ := fixture(t)
+	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, cookie := adminUI(t, g, m)
+	bundle := `{"ID":"custom","Origin":"https://api.example.com","Auth":{"Form":"ApiKey"},"Source":"export function read(){return {}}","Tools":[{"Name":"read","Handler":"read","InputSchema":{"type":"object"},"OutputSchema":{"type":"object"}}]}`
+	if w := javascriptUploadRequest(t, h, cookie, "/integrations/javascript", bundle, "form\x00credential", ""); w.Code != 303 {
+		t.Fatalf("form credential upload: %d", w.Code)
+	}
+	first := g.javascriptArtifact("custom")
+	for _, auth := range []string{"", `"Auth":{"Header":"X-Api-Key"},`} {
+		replacement := strings.Replace(bundle, `"Auth":{"Form":"ApiKey"},`, auth, 1)
+		w := javascriptUploadRequest(t, h, cookie, "/integrations/javascript/custom", replacement, "", first)
+		if w.Code != 400 || !strings.Contains(w.Body.String(), "Enter a valid API credential") || strings.Contains(w.Body.String(), "form\x00credential") {
+			t.Fatalf("invalid retained credential not safely rejected: %d", w.Code)
+		}
+		if g.javascriptArtifact("custom") != first {
+			t.Fatal("rejected replacement changed the working adapter")
+		}
+	}
+	if w := javascriptUploadRequest(t, h, cookie, "/integrations/javascript/custom", bundle, "", first); w.Code != 303 {
+		t.Fatalf("valid form credential retention rejected: %d", w.Code)
+	}
+	replacement := strings.Replace(bundle, `"Auth":{"Form":"ApiKey"},`, "", 1)
+	if w := javascriptUploadRequest(t, h, cookie, "/integrations/javascript/custom", replacement, "valid-header-key", g.javascriptArtifact("custom")); w.Code != 303 {
+		t.Fatalf("explicit compatible replacement credential rejected: %d", w.Code)
+	}
+}
+
 func TestJavaScriptUploadRejectsAuthorityAndHostPaths(t *testing.T) {
 	g, s, _ := fixture(t)
 	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
