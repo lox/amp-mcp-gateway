@@ -153,7 +153,6 @@ func TestJavaScriptHTTPNeverRedirectsOrReplays(t *testing.T) {
 }
 
 func TestJavaScriptFormAuthParamGrantsAndTextResponses(t *testing.T) {
-	t.Setenv("JS_FORM_SECRET", "fake-form-secret")
 	for _, tt := range []struct {
 		name, request string
 		auth          *jsintegration.Auth
@@ -271,7 +270,8 @@ func TestJavaScriptFormAuthParamGrantsAndTextResponses(t *testing.T) {
 					HTTP:         []jsintegration.Grant{{Method: "POST", Path: "/rpc", Params: map[string]string{"Action": "read"}}},
 				}},
 			}
-			m, err := New("http://localhost", []Connection{{ID: "rpc", TokenEnv: "JS_FORM_SECRET", JavaScript: definition}}, s)
+			connection := Connection{ID: "rpc", SecretRef: "api_key", BearerToken: "fake-form-secret", JavaScript: definition}
+			m, err := New("http://localhost", []Connection{connection}, s)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -297,7 +297,7 @@ func TestJavaScriptFormAuthParamGrantsAndTextResponses(t *testing.T) {
 				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tt.responseBody)), Request: r}, nil
 			})
 			defer func() { javascriptTransport = old }()
-			result, err := m.Call(WithOperation(t.Context(), o.ID, definition.Binding("fake-form-secret")), "rpc", "run", map[string]any{"length": len(tt.responseBody)})
+			result, err := m.Call(WithOperation(t.Context(), o.ID, connection.JavaScriptBinding()), "rpc", "run", map[string]any{"length": len(tt.responseBody)})
 			if tt.uncertain {
 				if err == nil || result != nil {
 					t.Fatalf("expected uncertain failure after dispatch, got result=%+v err=%v", result, err)

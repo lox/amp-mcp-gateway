@@ -167,7 +167,14 @@ func validPolicy(policy string) bool {
 	return policy == "deny" || policy == "require_approval" || policy == "allow"
 }
 
-func (cfg Config) privateConnection(id string) bool { return cfg.PrivateConnections[id] }
+func (cfg Config) privateConnection(id string) bool {
+	for _, c := range cfg.Connections {
+		if c.ID == id && c.JavaScript != nil && c.SecretRef != "" && cfg.PrivateConnections[c.SecretRef] {
+			return true
+		}
+	}
+	return cfg.PrivateConnections[id]
+}
 
 func (cfg Config) disabledConnection(id string) bool { return cfg.DisabledConnections[id] }
 
@@ -217,7 +224,20 @@ func (g *Gateway) commitCatalogue(ctx context.Context, c catalogue, m *upstream.
 	next := g.cfg
 	next.Connections, next.Integrations, next.Tools = c.Connections, c.Integrations, c.Tools
 	next.ToolDefaults, next.PrivateConnections, next.DisabledConnections = c.ToolDefaults, c.PrivateConnections, c.DisabledConnections
-	manager, err := upstream.New(next.BaseURL, next.Connections, g.store)
+	// Invalidate dependent reviews even across rotate/revert and remove/recreate.
+	// Clone definitions before changing generations: failed saves leave live code intact.
+	for i, connection := range c.Connections {
+		ref := connection.SecretRef
+		if connection.JavaScript == nil || ref == "" {
+			continue
+		}
+		if g.cfg.secret(ref) != next.secret(ref) || g.cfg.PrivateConnections[ref] != next.PrivateConnections[ref] || g.cfg.DisabledConnections[ref] != next.DisabledConnections[ref] {
+			definition := *connection.JavaScript
+			definition.Generation = rand.Text()
+			c.Connections[i].JavaScript = &definition
+		}
+	}
+	manager, err := upstream.New(next.BaseURL, next.UpstreamConnections(), g.store)
 	if err != nil {
 		return errors.New("invalid connection configuration")
 	}
@@ -562,6 +582,9 @@ func (g *Gateway) connectionView(id string) map[string]any {
 				manifest, _ := json.Marshal(def)
 				connection["JavaScript"] = true
 				connection["ManagedJavaScript"] = c.ManagedJavaScript
+				connection["SecretRef"] = c.SecretRef
+				resolved := g.cfg.resolveJavaScriptSecret(c)
+				connection["SecretUnavailable"] = c.SecretRef != "" && resolved.BearerToken == ""
 				connection["URL"] = c.JavaScript.Origin
 				connection["Source"] = c.JavaScript.Source
 				connection["Manifest"] = prettyJSON(manifest)

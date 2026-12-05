@@ -360,8 +360,10 @@ For a read-only trial, upload the [Namecheap XML API adapter](../examples/namech
      examples/namecheap.json > namecheap-upload.json
    ```
 
-3. Upload `namecheap-upload.json` under **Integrations → JavaScript** and enter
-   the Namecheap `ApiKey` in the credential field. `Auth: {"Form": "ApiKey"}`
+3. Save the Namecheap `ApiKey` under **Secrets**, then select it when uploading
+   `namecheap-upload.json` under **Integrations → JavaScript**. See
+   [stored-secret authorization](javascript.md#stored-secret-authorization).
+   `Auth: {"Form": "ApiKey"}`
    injects `ApiKey` into `POST /xml.response` form bodies; the guest and journaled
    request do not receive that credential. This is not response redaction: a
    provider that echoes credentials can still expose them in its response.

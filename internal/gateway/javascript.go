@@ -17,6 +17,41 @@ import (
 	"ampcode.com/lox/amp-mcp-gateway/internal/upstream"
 )
 
+func (cfg Config) secret(id string) Integration {
+	for _, integration := range cfg.Integrations {
+		if integration.ID == id && integration.Provider == secretProvider {
+			return integration
+		}
+	}
+	return Integration{}
+}
+
+// Resolve only into the runtime manager's copy, never the persisted catalogue.
+func (cfg Config) resolveJavaScriptSecret(c upstream.Connection) upstream.Connection {
+	if c.JavaScript != nil && c.SecretRef != "" {
+		c.BearerToken = ""
+		secret := cfg.secret(c.SecretRef)
+		policy := secret.Policy
+		if policy == "" {
+			policy = cfg.defaultPolicy(secret.ID)
+		}
+		if policy != "deny" && !cfg.DisabledConnections[c.SecretRef] && len(secret.Credential) <= 16<<10 && !strings.ContainsAny(secret.Credential, "\r\n") {
+			c.BearerToken = secret.Credential
+		}
+	}
+	return c
+}
+
+// UpstreamConnections returns runtime-only connection copies with referenced
+// secrets resolved. Never persist or render the returned credentials.
+func (cfg Config) UpstreamConnections() []upstream.Connection {
+	connections := slices.Clone(cfg.Connections)
+	for i, c := range connections {
+		connections[i] = cfg.resolveJavaScriptSecret(c)
+	}
+	return connections
+}
+
 // LoadJavaScript retains startup source bytes before the saved review catalogue
 // is loaded. Static installations belong only to the configured primary owner.
 func LoadJavaScript(cfg *Config) error {
@@ -131,6 +166,13 @@ type javascriptUpload struct {
 
 func (g *Gateway) javascriptUploadPage(w http.ResponseWriter, r *http.Request, message string) {
 	data := map[string]any{"Section": "integrations", "JavaScriptUpload": true, "Error": message}
+	g.mu.RLock()
+	secrets := []map[string]string{}
+	for _, secret := range g.secretIntegrations() {
+		secrets = append(secrets, map[string]string{"ID": secret.ID, "Name": secret.Account})
+	}
+	g.mu.RUnlock()
+	data["Secrets"] = secrets
 	if id := r.PathValue("id"); id != "" {
 		connection := g.connectionView(id)
 		if connection == nil || connection["ManagedJavaScript"] != true {
@@ -188,6 +230,11 @@ func (g *Gateway) uploadJavaScript(w http.ResponseWriter, r *http.Request, m *up
 		return
 	}
 	token := strings.TrimSpace(r.PostForm.Get("token"))
+	secretRef := strings.TrimSpace(r.PostForm.Get("secret_ref"))
+	if secretRef != "" && (token != "" || !connectionID.MatchString(secretRef)) {
+		fail("Select a stored secret or enter a separate credential, not both.")
+		return
+	}
 	if len(token) > 16<<10 || strings.ContainsAny(token, "\r\n") {
 		fail("Enter a bearer token without line breaks, up to 16 KiB.")
 		return
@@ -197,25 +244,33 @@ func (g *Gateway) uploadJavaScript(w http.ResponseWriter, r *http.Request, m *up
 	next := g.catalogue()
 	index := slices.IndexFunc(next.Connections, func(c upstream.Connection) bool { return c.ID == upload.ID })
 	if id != "" {
-		if id != upload.ID || index < 0 || !next.Connections[index].ManagedJavaScript || next.Connections[index].JavaScriptBinding() != r.PostForm.Get("revision") {
+		if id != upload.ID || index < 0 || !next.Connections[index].ManagedJavaScript || g.javascriptArtifact(id) != r.PostForm.Get("revision") {
 			g.mu.Unlock()
 			http.Error(w, "Integration changed or bundle ID does not match. Reopen the replacement form.", http.StatusConflict)
 			return
 		}
-		if token == "" {
+		if token == "" && secretRef == "" {
 			token = next.Connections[index].BearerToken
+			secretRef = next.Connections[index].SecretRef
 		}
 	} else if index >= 0 || slices.ContainsFunc(next.Integrations, func(i Integration) bool { return i.ID == upload.ID }) {
 		g.mu.Unlock()
 		fail("That connection name is already in use.")
 		return
 	}
-	if token == "" {
+	connection := upstream.Connection{ID: upload.ID, Account: upload.Account, JavaScript: definition, ManagedJavaScript: true, SecretRef: secretRef, BearerToken: token}
+	if secretRef != "" {
+		if g.cfg.resolveJavaScriptSecret(connection).BearerToken == "" {
+			g.mu.Unlock()
+			fail("Select an available secret with an API credential of at most 16 KiB and no line breaks.")
+			return
+		}
+	}
+	if token == "" && secretRef == "" {
 		g.mu.Unlock()
-		fail("Enter a bearer token. It is stored encrypted and never shown again.")
+		fail("Select a stored secret or enter a separate credential.")
 		return
 	}
-	connection := upstream.Connection{ID: upload.ID, Account: upload.Account, JavaScript: definition, ManagedJavaScript: true, BearerToken: token}
 	if index < 0 {
 		next.Connections = append(next.Connections, connection)
 	} else {
@@ -235,7 +290,7 @@ func (g *Gateway) uploadJavaScript(w http.ResponseWriter, r *http.Request, m *up
 func (g *Gateway) javascriptArtifact(connection string) string {
 	for _, c := range g.cfg.Connections {
 		if c.ID == connection && c.JavaScript != nil {
-			return c.JavaScriptBinding()
+			return g.cfg.resolveJavaScriptSecret(c).JavaScriptBinding()
 		}
 	}
 	return ""

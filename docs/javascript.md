@@ -8,8 +8,8 @@ an arbitrary npm/MCP runner. Composition and agent-supplied code are not impleme
 
 ## Upload an adapter
 
-Open **Integrations → JavaScript → Add JavaScript integration**. Choose one JSON file and enter its
-credential separately. The file contains only `ID`, optional `Account` label, `Origin`,
+Open **Integrations → JavaScript → Add JavaScript integration**. Choose one JSON file and select a
+stored secret (or enter a separate credential). The file contains only `ID`, optional `Account` label, `Origin`,
 optional `Auth`, `Source` and `Tools` (see the form's inline example). `Tools` use the manifest
 format below. Uploads reject unknown fields, including paths, credentials,
 generation IDs and policy settings. Limits are 1 MiB for the file and 256 KiB
@@ -30,10 +30,12 @@ For the GitHub example, use a disposable repository:
      examples/github-issues.json > github-issues-upload.json
    ```
 
-2. Upload that file and enter a repository-scoped bearer token. Never embed the
-   token in source or the JSON file. Source and token are stored encrypted in
-   the owner's existing database; no gateway restart is required. Other owners
-   have separate catalogues and credentials.
+2. Add a repository-scoped bearer token under **Secrets**, then select it when
+   uploading the file. Never embed a token or secret reference in source or the
+   JSON bundle: the browser binds the secret separately. The adapter stores only
+   its `SecretRef`; the credential remains encrypted in the owner's secret store.
+   A separate inline credential is still supported for existing workflows.
+   No gateway restart is required. Other owners have separate catalogues and credentials.
 3. On **Tools & permissions**, click **Refresh tools**. Inspect source, schemas,
    exact HTTP grants and artifact digest. New tools require approval even if the
    connection default allows future tools; existing blocks remain blocked.
@@ -47,7 +49,8 @@ The installed adapter appears in **Integrations → JavaScript**, with links to
 manage its bundle and review its connection's tools. It also appears in the normal
 **Connections** list. To update, choose **Manage** under Integrations (or follow
 **Settings → Manage integration** from its connection). Upload the same ID;
-leave the token blank to retain it, or enter a new token to rotate it. Every
+keep the selected secret, select another, or clear the selection and enter a
+separate credential. Leaving both fields blank retains the current binding. Every
 replacement pauses old tools until you refresh tools and save a fresh review,
 even for identical source or a reversion. Saving cancels queued requests and
 standing approvals; running operations must finish first. Stale replacement forms
@@ -57,6 +60,28 @@ Discovery and connection tests do not execute the bundle or contact the API.
 The example is exercised against a fake provider; live GitHub consent and writes
 have not been validated. There is no browser editor, agent installation API,
 version-history/rollback UI, OAuth, npm or composition.
+
+### Stored-secret authorization
+
+Selecting a secret and reviewing the tools delegates its use only through the
+adapter's declared HTTP capabilities. It does not grant raw-secret redemption to
+the agent or expose the value to JavaScript. The secret's `require_approval` /
+`allow` policy controls raw redemption; adapter calls use their own tool policies.
+A secret's `deny` policy or disabled state blocks adapter use too. Any private-thread
+restriction on the secret also restricts the adapter.
+
+Changing a referenced secret's value, policy or restrictions invalidates dependent
+tool reviews, queued operations and standing approvals. Restoring an earlier value
+or removing/recreating the secret does not restore old consent. Refresh tools and
+save a new review before running again. Missing, denied, disabled or unsuitable
+secrets leave the integration manageable but unable to run, even if its tools are
+reviewed again. API credentials must be at most 16 KiB with no line breaks; the
+Secrets store can hold larger or multiline values for other purposes.
+
+References are supported for owner-uploaded adapters. Operator-installed adapters
+continue to use their startup credentials. Secret values are resolved only into
+the runtime manager's connection copy, never copied into the persisted adapter.
+The existing broker injects them after journaling sanitized request intent.
 
 ### Operator-installed alternative
 

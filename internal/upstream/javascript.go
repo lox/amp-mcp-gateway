@@ -87,7 +87,7 @@ func (m *Manager) runJavaScript(ctx context.Context, c *managedConnection, name 
 		return nil, errors.New("invalid JavaScript credential")
 	}
 	op, _ := ctx.Value(operationContext{}).(operationContext)
-	binding := definition.Binding(token)
+	binding := c.config.JavaScriptBinding()
 	if binding != op.binding {
 		return nil, errors.New("JavaScript authority changed")
 	}
@@ -121,7 +121,7 @@ func (m *Manager) runJavaScript(ctx context.Context, c *managedConnection, name 
 	calls, total := 0, 0
 	output, err := engine.Run(ctx, definition.Source, tool.Handler, input, func(ctx context.Context, raw json.RawMessage) (json.RawMessage, error) {
 		current, ok := m.connection(c.config.ID)
-		if !ok || current != c || definition.Binding(c.config.bearerToken()) != binding {
+		if !ok || current != c || c.config.JavaScriptBinding() != binding {
 			return nil, errors.New("JavaScript authority changed")
 		}
 		var request httpRequest

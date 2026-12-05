@@ -18,7 +18,7 @@ import (
 	"ampcode.com/lox/amp-mcp-gateway/internal/upstream"
 )
 
-func javascriptUploadRequest(t *testing.T, h http.Handler, cookie *http.Cookie, path, bundle, token, revision string) *httptest.ResponseRecorder {
+func javascriptUploadRequest(t *testing.T, h http.Handler, cookie *http.Cookie, path, bundle, token, revision string, fields ...map[string]string) *httptest.ResponseRecorder {
 	t.Helper()
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
@@ -32,6 +32,13 @@ func javascriptUploadRequest(t *testing.T, h http.Handler, cookie *http.Cookie, 
 	for key, value := range map[string]string{"token": token, "revision": revision} {
 		if err := writer.WriteField(key, value); err != nil {
 			t.Fatal(err)
+		}
+	}
+	for _, extra := range fields {
+		for key, value := range extra {
+			if err := writer.WriteField(key, value); err != nil {
+				t.Fatal(err)
+			}
 		}
 	}
 	if err := writer.Close(); err != nil {
@@ -199,6 +206,7 @@ func TestJavaScriptUploadRejectsAuthorityAndHostPaths(t *testing.T) {
 		strings.Replace(valid, `"ID":"custom"`, `"ID":"custom","SourceFile":"/etc/passwd"`, 1),
 		strings.Replace(valid, `"ID":"custom"`, `"ID":"custom","Generation":"chosen"`, 1),
 		strings.Replace(valid, `"ID":"custom"`, `"ID":"custom","BearerToken":"embedded"`, 1),
+		strings.Replace(valid, `"ID":"custom"`, `"ID":"custom","SecretRef":"chosen-by-bundle"`, 1),
 		strings.Replace(valid, `"Handler":"read"`, `"Handler":"read","Policy":"allow"`, 1),
 		strings.Replace(valid, `"GET"`, `"CONNECT"`, 1),
 		strings.Replace(valid, `/items`, `/../private`, 1),
@@ -222,6 +230,171 @@ func TestJavaScriptUploadRejectsAuthorityAndHostPaths(t *testing.T) {
 	raw := strings.Replace(valid, `"custom"`, `"notes"`, 1)
 	if w := javascriptUploadRequest(t, h, cookie, "/integrations/javascript", raw, "fake", ""); w.Code != 400 {
 		t.Fatalf("duplicate upload: %d", w.Code)
+	}
+}
+
+func TestJavaScriptSecretReferenceLifecycle(t *testing.T) {
+	for _, scenario := range []struct {
+		name      string
+		steps     []url.Values // nil removes the secret; other steps save it.
+		available bool
+	}{
+		{"rotate", []url.Values{{"value": {"rotated-api-key"}}}, true},
+		{"rotate and revert", []url.Values{{"value": {"rotated-api-key"}}, {"value": {"original-api-key"}}}, true},
+		{"deny", []url.Values{{"policy": {"deny"}}}, false},
+		{"deny and restore", []url.Values{{"policy": {"deny"}}, {"policy": {"require_approval"}}}, true},
+		{"remove", []url.Values{nil}, false},
+		{"remove and recreate", []url.Values{nil, {"value": {"original-api-key"}}}, true},
+		{"unsuitable credential", []url.Values{{"value": {"line\nbreak"}}}, false},
+	} {
+		t.Run(scenario.name, func(t *testing.T) {
+			t.Setenv("TYPESAFE_API_KEY", "")
+			g, s, _ := fixture(t)
+			m, err := upstream.New(g.cfg.BaseURL, g.cfg.UpstreamConnections(), s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, cookie := adminUI(t, g, m)
+			save := func(changes url.Values) {
+				t.Helper()
+				values := url.Values{"id": {"api_key"}, "name": {"API credential"}, "policy": {"require_approval"}}
+				for k, v := range changes {
+					values[k] = v
+				}
+				if w := formRequest(h, cookie, "POST", "/secrets", values); w.Code != 303 {
+					t.Fatalf("save secret: %d", w.Code)
+				}
+			}
+			save(url.Values{"value": {"original-api-key"}})
+			bundle := `{"ID":"custom","Origin":"https://api.example.com","Source":"export function read(){return {}}","Tools":[{"Name":"read","Handler":"read","InputSchema":{"type":"object"},"OutputSchema":{"type":"object"},"HTTP":[{"Method":"GET","Path":"/items"}]}]}`
+			for _, invalid := range []struct{ ref, token string }{{"missing", ""}, {"notes", ""}, {"api_key", "ambiguous-token"}} {
+				w := javascriptUploadRequest(t, h, cookie, "/integrations/javascript", bundle, invalid.token, "", map[string]string{"secret_ref": invalid.ref})
+				if w.Code != 400 || strings.Contains(w.Body.String(), "original-api-key") {
+					t.Fatal("invalid or ambiguous secret binding accepted, or value leaked")
+				}
+			}
+			if w := javascriptUploadRequest(t, h, cookie, "/integrations/javascript", bundle, "", "", map[string]string{"secret_ref": "api_key"}); w.Code != 303 {
+				t.Fatalf("bind secret: %d %s", w.Code, w.Body.String())
+			}
+			if raw, err := s.LoadCatalogue(t.Context()); err != nil || bytes.Contains(raw, []byte("original-api-key")) {
+				t.Fatal("referenced secret copied into persisted catalogue", err)
+			}
+			for _, path := range []string{"/integrations/javascript/custom", "/connections/custom/tools", "/connections/custom/settings"} {
+				w := formRequest(h, cookie, "GET", path, nil)
+				if w.Code != 200 || !strings.Contains(w.Body.String(), "api_key") || strings.Contains(w.Body.String(), "original-api-key") {
+					t.Fatalf("missing reference or exposed value on %s", path)
+				}
+			}
+			review := func() {
+				t.Helper()
+				w := formRequest(h, cookie, "POST", "/connections/custom/discover", url.Values{"skip_jev": {"1"}})
+				match := regexp.MustCompile(`name="ticket" value="([^"]+)"`).FindStringSubmatch(w.Body.String())
+				if w.Code != 200 || len(match) != 2 {
+					t.Fatal("missing tool review")
+				}
+				if w := formRequest(h, cookie, "POST", "/connections/custom/tools", url.Values{"ticket": {match[1]}, "default_policy": {"allow"}, "policy_0": {"allow"}}); w.Code != 303 {
+					t.Fatal("could not save referenced tool review")
+				}
+			}
+			review()
+			var call callInput
+			if err := json.Unmarshal([]byte(`{"request_id":"secret-bound-call","calls":[{"tool_id":"custom.read","arguments":{}}]}`), &call); err != nil {
+				t.Fatal(err)
+			}
+			if o, err := g.submit(t.Context(), call); err != nil || o.Status != "ready" {
+				t.Fatal("explicit adapter delegation unexpectedly requires raw-secret redemption", err)
+			}
+			// An executing call prevents rotation, so a broker cannot send with a
+			// credential that changed after the parent operation was claimed.
+			claimed, err := s.Claim(t.Context())
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := g.javascriptArtifact("custom")
+			w := formRequest(h, cookie, "POST", "/secrets", url.Values{"id": {"api_key"}, "name": {"API credential"}, "policy": {"require_approval"}, "value": {"must-not-commit"}})
+			if w.Code != 400 || g.javascriptArtifact("custom") != before {
+				t.Fatal("failed rotation changed the active adapter")
+			}
+			if err := s.Finish(t.Context(), claimed, "succeeded", nil); err != nil {
+				t.Fatal(err)
+			}
+			call.RequestID = "secret-queued-call"
+			if _, err := g.submit(t.Context(), call); err != nil {
+				t.Fatal(err)
+			}
+			for _, step := range scenario.steps {
+				if step == nil {
+					if w := formRequest(h, cookie, "POST", "/secrets/api_key/remove", nil); w.Code != 303 {
+						t.Fatal("could not remove referenced secret")
+					}
+				} else {
+					save(step)
+				}
+			}
+			if o, err := s.Get(t.Context(), call.RequestID); err != nil || o.Status != "denied" {
+				t.Fatal("secret change retained queued authority", err)
+			}
+			call.RequestID = "secret-after-change"
+			if _, err := g.submit(t.Context(), call); err == nil {
+				t.Fatal("secret change or reversion resurrected consent")
+			}
+			restored := g.cfg
+			restored.Connections = nil
+			if err := LoadCatalogue(t.Context(), &restored, s); err != nil {
+				t.Fatal(err)
+			}
+			restarted, err := New(restored, s, m)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := restarted.submit(t.Context(), call); err == nil {
+				t.Fatal("restart resurrected old secret consent")
+			}
+			if page := formRequest(h, cookie, "GET", "/connections/custom/tools", nil); page.Code != 200 || strings.Contains(page.Body.String(), "original-api-key") {
+				t.Fatal("secret change broke the management page or leaked a value")
+			}
+			review()
+			_, err = g.submit(t.Context(), call)
+			if (err == nil) != scenario.available {
+				t.Fatalf("fresh review availability=%t, want %t", err == nil, scenario.available)
+			}
+		})
+	}
+}
+
+func TestJavaScriptSecretRestrictions(t *testing.T) {
+	g, s, backend := fixture(t)
+	definition := &jsintegration.Definition{Origin: "https://api.example.com", Source: `export function read(){return {}}`, Generation: "fixture-generation", Tools: []jsintegration.Tool{{Name: "read", Handler: "read", InputSchema: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}}}}
+	cfg := g.cfg
+	cfg.Connections = []upstream.Connection{{ID: "custom", JavaScript: definition, ManagedJavaScript: true, SecretRef: "api_key"}}
+	cfg.Integrations = []Integration{{ID: "api_key", Provider: secretProvider, Account: "Private credential", Credential: "fixture-api-key", Policy: "require_approval"}}
+	cfg.PrivateConnections = map[string]bool{"api_key": true}
+	cfg.Tools = []Tool{{ID: "custom.read", Connection: "custom", Name: "read", InputSchema: definition.Tools[0].InputSchema, Policy: "allow", Artifact: cfg.UpstreamConnections()[0].JavaScriptBinding()}}
+	g, err := New(cfg, s, backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var call callInput
+	if err := json.Unmarshal([]byte(`{"request_id":"private-secret-call","calls":[{"tool_id":"custom.read","arguments":{}}]}`), &call); err != nil {
+		t.Fatal(err)
+	}
+	identity := demoIdentity(cfg.AmpUserID)
+	identity.ThreadVisibility = "thread_workspace_shared"
+	if _, err := g.submit(withAmpIdentity(t.Context(), identity), call); err == nil {
+		t.Fatal("adapter bypassed its secret's private-thread restriction")
+	}
+	identity.ThreadVisibility = "private"
+	if o, err := g.submit(withAmpIdentity(t.Context(), identity), call); err != nil || !o.Private || o.Status != "ready" {
+		t.Fatal("private-thread delegation was not preserved", err)
+	}
+	cfg.DisabledConnections = map[string]bool{"api_key": true}
+	g, err = New(cfg, s, backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	call.RequestID = "disabled-secret-call"
+	if _, err := g.submit(withAmpIdentity(t.Context(), identity), call); err == nil {
+		t.Fatal("adapter bypassed its disabled secret")
 	}
 }
 

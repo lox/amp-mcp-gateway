@@ -101,6 +101,11 @@ func New(cfg Config, s *store.Store, b Backend) (*Gateway, error) {
 	if cfg.PendingApprovalMinutes < 0 || time.Duration(cfg.PendingApprovalMinutes)*time.Minute > maxApprovalLifetime {
 		return nil, errors.New("PendingApprovalMinutes must be between 0 (24 hours) and 10080 (7 days)")
 	}
+	for _, connection := range cfg.Connections {
+		if connection.SecretRef != "" && (connection.JavaScript == nil || !connection.ManagedJavaScript || !connectionID.MatchString(connection.SecretRef) || connection.BearerToken != "" || connection.TokenEnv != "") {
+			return nil, errors.New("secret references require an owner-uploaded JavaScript installation without a separate credential")
+		}
+	}
 	cfg.Integrations = slices.Clone(cfg.Integrations)
 	cfg.Tools = slices.Clone(cfg.Tools)
 	cfg.ToolDefaults = maps.Clone(cfg.ToolDefaults)
@@ -190,9 +195,12 @@ func New(cfg Config, s *store.Store, b Backend) (*Gateway, error) {
 				return nil, errors.New("invalid native integration tool")
 			}
 		}
-		if connection != nil && connection.JavaScript != nil && t.Artifact != connection.JavaScriptBinding() {
-			continue
-		} // Candidate code is unavailable until its metadata is reviewed.
+		if connection != nil && connection.JavaScript != nil {
+			resolved := cfg.resolveJavaScriptSecret(*connection)
+			if t.Artifact != resolved.JavaScriptBinding() || (connection.SecretRef != "" && resolved.BearerToken == "") {
+				continue
+			} // Candidate code is unavailable until its metadata and credential are reviewed.
+		}
 		compiler := jsonschema.NewCompiler()
 		// Upstream schemas are untrusted: only references within this document are allowed.
 		compiler.UseLoader(jsonschema.SchemeURLLoader{})

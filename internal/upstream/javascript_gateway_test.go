@@ -156,6 +156,7 @@ export async function createIssue(args,ctx) {
 		return string(b)
 	}
 	post("/login", url.Values{"password": {"demo-only"}})
+	post("/secrets", url.Values{"id": {"provider_key"}, "name": {"Disposable API credential"}, "value": {"fake-provider-token"}, "policy": {"require_approval"}})
 	var upload bytes.Buffer
 	multipartWriter := multipart.NewWriter(&upload)
 	part, err := multipartWriter.CreateFormFile("bundle", "issues.json")
@@ -165,7 +166,7 @@ export async function createIssue(args,ctx) {
 	if err := json.NewEncoder(part).Encode(map[string]any{"ID": "issues", "Account": "Disposable test repository", "Origin": definition.Origin, "Source": definition.Source, "Tools": definition.Tools}); err != nil {
 		t.Fatal(err)
 	}
-	if err := multipartWriter.WriteField("token", "fake-provider-token"); err != nil {
+	if err := multipartWriter.WriteField("secret_ref", "provider_key"); err != nil {
 		t.Fatal(err)
 	}
 	if err := multipartWriter.Close(); err != nil {
@@ -296,10 +297,10 @@ export async function createIssue(args,ctx) {
 	if err := gateway.LoadCatalogue(t.Context(), &cfg, s); err != nil {
 		t.Fatal(err)
 	}
-	if len(cfg.Connections) != 1 || !cfg.Connections[0].ManagedJavaScript || cfg.Connections[0].BearerToken != "fake-provider-token" {
-		t.Fatal("uploaded bundle or credential lost after restart")
+	if len(cfg.Connections) != 1 || !cfg.Connections[0].ManagedJavaScript || cfg.Connections[0].SecretRef != "provider_key" || cfg.Connections[0].BearerToken != "" {
+		t.Fatal("uploaded bundle lost its reference or copied the secret into the catalogue")
 	}
-	restored, err := upstream.New(cfg.BaseURL, cfg.Connections, s)
+	restored, err := upstream.New(cfg.BaseURL, cfg.UpstreamConnections(), s)
 	if err != nil {
 		t.Fatal(err)
 	}

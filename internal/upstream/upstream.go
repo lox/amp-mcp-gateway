@@ -39,6 +39,9 @@ type Connection struct {
 	JavaScript *jsintegration.Definition `json:",omitempty"`
 	// ManagedJavaScript identifies owner-uploaded bundles, retained independently of startup files.
 	ManagedJavaScript bool `json:",omitempty"`
+	// SecretRef binds JavaScript authentication to an owner-managed secret.
+	// Only the gateway resolves it into BearerToken in the runtime manager's copy.
+	SecretRef string `json:",omitempty"`
 	// Browser-managed configuration is encrypted at rest; never render these secrets.
 	BearerToken string `json:",omitempty"`
 	NoAuth      bool   `json:",omitempty"`
@@ -56,6 +59,10 @@ func (c Connection) bearerToken() string {
 func (c Connection) JavaScriptBinding() string {
 	if c.JavaScript == nil {
 		return ""
+	}
+	if c.SecretRef != "" {
+		binding, _ := json.Marshal([]string{c.SecretRef, c.bearerToken()})
+		return c.JavaScript.Binding(string(binding))
 	}
 	return c.JavaScript.Binding(c.bearerToken())
 }
@@ -123,7 +130,13 @@ func New(baseURL string, connections []Connection, store TokenStore) (*Manager, 
 			return nil, errors.New("invalid managed JavaScript installation")
 		}
 		if c.JavaScript != nil {
-			if c.Browser || c.URL != "" || (c.TokenEnv == "") == (c.BearerToken == "") || c.OAuth != nil || c.NoAuth || c.PublicOnly {
+			credential := (c.TokenEnv == "") != (c.BearerToken == "")
+			if c.SecretRef != "" {
+				// A missing or blocked reference has an empty resolved credential;
+				// retain its metadata for management but fail before execution.
+				credential = c.TokenEnv == "" && len(c.SecretRef) <= 60 && strings.Trim(c.SecretRef, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") == ""
+			}
+			if c.Browser || c.URL != "" || !credential || c.OAuth != nil || c.NoAuth || c.PublicOnly {
 				return nil, errors.New("JavaScript connections require only JavaScript configuration and one bearer credential")
 			}
 			// Clone at the ownership boundary; no caller can mutate the installed artifact.
@@ -144,6 +157,9 @@ func New(baseURL string, connections []Connection, store TokenStore) (*Manager, 
 			c.JavaScript = &definition
 			m.conns[c.ID] = &managedConnection{config: c}
 			continue
+		}
+		if c.SecretRef != "" {
+			return nil, errors.New("secret references are only supported for JavaScript connections")
 		}
 		if c.Browser {
 			return nil, fmt.Errorf("connection %q uses the removed native browser integration", c.ID)

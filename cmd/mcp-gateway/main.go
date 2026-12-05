@@ -262,7 +262,7 @@ func newAccount(ctx context.Context, config accountConfig, authCfg browserauth.C
 			return nil, fmt.Errorf("retire browser integration: %w", err)
 		}
 	}
-	m, err := upstream.New(cfg.BaseURL, cfg.Connections, s)
+	m, err := upstream.New(cfg.BaseURL, cfg.UpstreamConnections(), s)
 	if err != nil {
 		return nil, err
 	}
