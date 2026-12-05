@@ -15,6 +15,7 @@ import (
 	"testing"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/jsintegration"
+	"ampcode.com/lox/amp-mcp-gateway/internal/store"
 	"ampcode.com/lox/amp-mcp-gateway/internal/upstream"
 )
 
@@ -246,6 +247,7 @@ func TestJavaScriptSecretReferenceLifecycle(t *testing.T) {
 		{"remove", []url.Values{nil}, false},
 		{"remove and recreate", []url.Values{nil, {"value": {"original-api-key"}}}, true},
 		{"unsuitable credential", []url.Values{{"value": {"line\nbreak"}}}, false},
+		{"invalid header credential", []url.Values{{"value": {"control\x00character"}}}, false},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
 			t.Setenv("TYPESAFE_API_KEY", "")
@@ -297,6 +299,11 @@ func TestJavaScriptSecretReferenceLifecycle(t *testing.T) {
 				}
 			}
 			review()
+			artifact := g.javascriptArtifact("custom")
+			save(url.Values{"name": {"Renamed API credential"}})
+			if g.javascriptArtifact("custom") != artifact {
+				t.Fatal("label-only edit invalidated the adapter review")
+			}
 			var call callInput
 			if err := json.Unmarshal([]byte(`{"request_id":"secret-bound-call","calls":[{"tool_id":"custom.read","arguments":{}}]}`), &call); err != nil {
 				t.Fatal(err)
@@ -395,6 +402,80 @@ func TestJavaScriptSecretRestrictions(t *testing.T) {
 	call.RequestID = "disabled-secret-call"
 	if _, err := g.submit(withAmpIdentity(t.Context(), identity), call); err == nil {
 		t.Fatal("adapter bypassed its disabled secret")
+	}
+}
+
+func TestJavaScriptInheritedPrivacy(t *testing.T) {
+	for _, edit := range []string{"browser", "proposal"} {
+		t.Run(edit, func(t *testing.T) {
+			g, s, backend := fixture(t)
+			bundle := `{"ID":"custom","Origin":"https://api.example.com","Source":"export function read(){return {}}","Tools":[{"Name":"read","Handler":"read","InputSchema":{"type":"object"},"OutputSchema":{"type":"object"}}]}`
+			var upload javascriptUpload
+			if err := json.Unmarshal([]byte(bundle), &upload); err != nil {
+				t.Fatal(err)
+			}
+			definition := &jsintegration.Definition{Origin: upload.Origin, Source: upload.Source, Tools: upload.Tools, Generation: "initial"}
+			cfg := g.cfg
+			cfg.Connections = []upstream.Connection{{ID: "custom", JavaScript: definition, ManagedJavaScript: true, BearerToken: "old-inline-key"}}
+			cfg.Integrations = []Integration{{ID: "api_key", Provider: secretProvider, Account: "Private credential", Credential: "private-api-key", Policy: "require_approval"}}
+			cfg.PrivateConnections = map[string]bool{"api_key": true}
+			cfg.Tools = nil
+			g, err := New(cfg, s, backend)
+			if err != nil {
+				t.Fatal(err)
+			}
+			m, err := upstream.New(cfg.BaseURL, cfg.UpstreamConnections(), s)
+			if err != nil {
+				t.Fatal(err)
+			}
+			h, cookie := adminUI(t, g, m)
+			if _, err := s.Submit(t.Context(), store.Operation{ID: "historical", Connection: "custom", Status: "succeeded", Result: json.RawMessage(`{"value":"earlier-result"}`)}); err != nil {
+				t.Fatal(err)
+			}
+			if w := javascriptUploadRequest(t, h, cookie, "/integrations/javascript/custom", bundle, "", g.javascriptArtifact("custom"), map[string]string{"secret_ref": "api_key"}); w.Code != 303 {
+				t.Fatalf("private rebinding: %d %s", w.Code, w.Body.String())
+			}
+			if o, err := s.Get(t.Context(), "historical"); err != nil || !o.Private {
+				t.Fatal("inherited privacy did not durably protect earlier results", err)
+			}
+			if edit == "browser" {
+				w := formRequest(h, cookie, "GET", "/connections/custom/tools", nil)
+				match := regexp.MustCompile(`name="ticket" value="([^"]+)"`).FindStringSubmatch(w.Body.String())
+				if len(match) != 2 || strings.Contains(w.Body.String(), `name="private_connection" value="true" checked`) || !strings.Contains(w.Body.String(), "The stored secret requires private solo threads") {
+					t.Fatal("inherited privacy presented as an explicit editable setting")
+				}
+				if w := formRequest(h, cookie, "POST", "/connections/custom/tools", url.Values{"ticket": {match[1]}, "default_policy": {"deny"}}); w.Code != 303 {
+					t.Fatalf("policy save: %d %s", w.Code, w.Body.String())
+				}
+			} else {
+				proposal, err := g.proposePolicies(t.Context(), policyInput{Changes: []policyChange{{Connection: "custom", Default: "deny"}}})
+				if err != nil {
+					t.Fatal(err)
+				}
+				u, _ := url.Parse(proposal.ReviewURL)
+				if w := formRequest(h, cookie, "GET", u.Path, nil); !strings.Contains(w.Body.String(), "The stored secret requires private solo threads") {
+					t.Fatal("proposal omitted inherited restriction")
+				}
+				if w := formRequest(h, cookie, "POST", u.Path+"/apply", nil); w.Code != 303 {
+					t.Fatalf("proposal apply: %d %s", w.Code, w.Body.String())
+				}
+			}
+			var restored Config
+			if err := LoadCatalogue(t.Context(), &restored, s); err != nil || restored.PrivateConnections["custom"] {
+				t.Fatal("policy-only edit persisted inherited privacy as an explicit setting", err)
+			}
+			if w := javascriptUploadRequest(t, h, cookie, "/integrations/javascript/custom", bundle, "nonprivate-key", g.javascriptArtifact("custom")); w.Code != 303 {
+				t.Fatalf("public rebinding: %d %s", w.Code, w.Body.String())
+			}
+			shared := demoIdentity(cfg.AmpUserID)
+			shared.ThreadVisibility = "thread_workspace_shared"
+			if _, err := g.getOperation(withAmpIdentity(t.Context(), shared), "historical"); err == nil {
+				t.Fatal("rebinding exposed historically protected results")
+			}
+			if o, err := g.getOperation(withAmpIdentity(t.Context(), demoIdentity(cfg.AmpUserID)), "historical"); err != nil || !strings.Contains(string(o.Result), "earlier-result") {
+				t.Fatal("private owner lost historical result", err)
+			}
+		})
 	}
 }
 

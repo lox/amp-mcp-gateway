@@ -83,7 +83,7 @@ func (m *Manager) runJavaScript(ctx context.Context, c *managedConnection, name 
 		return nil, errors.New("unknown JavaScript tool")
 	}
 	token := c.config.bearerToken()
-	if token == "" || len(token) > 16<<10 || strings.ContainsAny(token, "\r\n") {
+	if !definition.ValidCredential(token) {
 		return nil, errors.New("invalid JavaScript credential")
 	}
 	op, _ := ctx.Value(operationContext{}).(operationContext)

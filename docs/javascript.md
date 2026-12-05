@@ -68,7 +68,9 @@ adapter's declared HTTP capabilities. It does not grant raw-secret redemption to
 the agent or expose the value to JavaScript. The secret's `require_approval` /
 `allow` policy controls raw redemption; adapter calls use their own tool policies.
 A secret's `deny` policy or disabled state blocks adapter use too. Any private-thread
-restriction on the secret also restricts the adapter.
+restriction on the secret also restricts the adapter, independently of its editable
+thread setting. Existing results become permanently private when the adapter inherits
+that restriction; rebinding or removing the adapter does not expose its history.
 
 Changing a referenced secret's value, policy or restrictions invalidates dependent
 tool reviews, queued operations and standing approvals. Restoring an earlier value
@@ -76,7 +78,9 @@ or removing/recreating the secret does not restore old consent. Refresh tools an
 save a new review before running again. Missing, denied, disabled or unsuitable
 secrets leave the integration manageable but unable to run, even if its tools are
 reviewed again. API credentials must be at most 16 KiB with no line breaks; the
-Secrets store can hold larger or multiline values for other purposes.
+Secrets store can hold larger or multiline values for other purposes. Header-bound
+credentials must also be valid HTTP header values; form credentials are URL-encoded
+instead. Renaming a secret does not invalidate adapter reviews.
 
 References are supported for owner-uploaded adapters. Operator-installed adapters
 continue to use their startup credentials. Secret values are resolved only into

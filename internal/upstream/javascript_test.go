@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -155,6 +156,7 @@ func TestJavaScriptHTTPNeverRedirectsOrReplays(t *testing.T) {
 func TestJavaScriptFormAuthParamGrantsAndTextResponses(t *testing.T) {
 	for _, tt := range []struct {
 		name, request string
+		credential    string
 		auth          *jsintegration.Auth
 		responseBody  string
 		allowed       bool
@@ -171,6 +173,20 @@ func TestJavaScriptFormAuthParamGrantsAndTextResponses(t *testing.T) {
 			name:         "header auth",
 			request:      `{"method":"POST","path":"/rpc","form":{"Action":"read"},"responseType":"text"}`,
 			auth:         &jsintegration.Auth{Header: "X-Api-Key"},
+			responseBody: `<Result Value="42" />`,
+			allowed:      true,
+		},
+		{
+			name:       "invalid header credential fails before journaling",
+			request:    `{"method":"POST","path":"/rpc","form":{"Action":"read"},"responseType":"text"}`,
+			auth:       &jsintegration.Auth{Header: "X-Api-Key"},
+			credential: "control\x00character",
+		},
+		{
+			name:         "form credential is not a header",
+			request:      `{"method":"POST","path":"/rpc","form":{"Action":"read"},"responseType":"text"}`,
+			auth:         &jsintegration.Auth{Form: "ApiKey"},
+			credential:   "control\x00character",
 			responseBody: `<Result Value="42" />`,
 			allowed:      true,
 		},
@@ -270,7 +286,11 @@ func TestJavaScriptFormAuthParamGrantsAndTextResponses(t *testing.T) {
 					HTTP:         []jsintegration.Grant{{Method: "POST", Path: "/rpc", Params: map[string]string{"Action": "read"}}},
 				}},
 			}
-			connection := Connection{ID: "rpc", SecretRef: "api_key", BearerToken: "fake-form-secret", JavaScript: definition}
+			credential := tt.credential
+			if credential == "" {
+				credential = "fake-form-secret"
+			}
+			connection := Connection{ID: "rpc", SecretRef: "api_key", BearerToken: credential, JavaScript: definition}
 			m, err := New("http://localhost", []Connection{connection}, s)
 			if err != nil {
 				t.Fatal(err)
@@ -287,11 +307,11 @@ func TestJavaScriptFormAuthParamGrantsAndTextResponses(t *testing.T) {
 				}
 				b, _ := io.ReadAll(r.Body)
 				if tt.auth.Form != "" {
-					if !strings.Contains(string(b), "ApiKey=fake-form-secret") || strings.Contains(r.URL.RawQuery, "fake-form-secret") {
+					if !strings.Contains(string(b), "ApiKey="+url.QueryEscape(credential)) || strings.Contains(r.URL.RawQuery, credential) {
 						t.Errorf("missing or misplaced form credential: url=%s body=%s", r.URL, b)
 					}
 				}
-				if tt.auth.Header != "" && r.Header.Get("X-Api-Key") != "fake-form-secret" {
+				if tt.auth.Header != "" && r.Header.Get("X-Api-Key") != credential {
 					t.Errorf("missing custom auth header: %v", r.Header)
 				}
 				return &http.Response{StatusCode: 200, Header: make(http.Header), Body: io.NopCloser(strings.NewReader(tt.responseBody)), Request: r}, nil
@@ -320,7 +340,7 @@ func TestJavaScriptFormAuthParamGrantsAndTextResponses(t *testing.T) {
 				t.Fatalf("calls=%d journal=%d expected=%d", calls, len(attempts), expected)
 			}
 			if tt.allowed {
-				if strings.Contains(string(attempts[0].Request), "fake-form-secret") || strings.Contains(strings.ToLower(string(attempts[0].Request)), "apikey") || strings.Contains(strings.ToLower(string(attempts[0].Request)), "x-api-key") {
+				if strings.Contains(string(attempts[0].Request), credential) || strings.Contains(strings.ToLower(string(attempts[0].Request)), "apikey") || strings.Contains(strings.ToLower(string(attempts[0].Request)), "x-api-key") {
 					t.Fatalf("secret leaked into journal: %s", attempts[0].Request)
 				}
 				if !tt.uncertain {

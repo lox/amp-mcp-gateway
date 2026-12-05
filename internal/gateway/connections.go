@@ -231,7 +231,8 @@ func (g *Gateway) commitCatalogue(ctx context.Context, c catalogue, m *upstream.
 		if connection.JavaScript == nil || ref == "" {
 			continue
 		}
-		if g.cfg.secret(ref) != next.secret(ref) || g.cfg.PrivateConnections[ref] != next.PrivateConnections[ref] || g.cfg.DisabledConnections[ref] != next.DisabledConnections[ref] {
+		before, after := g.cfg.secret(ref), next.secret(ref)
+		if before.ID != after.ID || before.Credential != after.Credential || before.Policy != after.Policy || g.cfg.PrivateConnections[ref] != next.PrivateConnections[ref] || g.cfg.DisabledConnections[ref] != next.DisabledConnections[ref] {
 			definition := *connection.JavaScript
 			definition.Generation = rand.Text()
 			c.Connections[i].JavaScript = &definition
@@ -251,7 +252,16 @@ func (g *Gateway) commitCatalogue(ctx context.Context, c catalogue, m *upstream.
 	}
 	switch {
 	case change == nil:
-		err = g.store.SaveCatalogueProtectingWithSecrets(ctx, raw, c.PrivateConnections, secrets, events...)
+		// Protect history durably without persisting inherited restrictions as
+		// editable connection settings: rebinding must not expose older results.
+		private := make(map[string]bool, len(c.PrivateConnections))
+		maps.Copy(private, c.PrivateConnections)
+		for _, connection := range next.Connections {
+			if next.privateConnection(connection.ID) {
+				private[connection.ID] = true
+			}
+		}
+		err = g.store.SaveCatalogueProtectingWithSecrets(ctx, raw, private, secrets, events...)
 		if err == nil {
 			m.Install(manager)
 		}
@@ -583,6 +593,7 @@ func (g *Gateway) connectionView(id string) map[string]any {
 				connection["JavaScript"] = true
 				connection["ManagedJavaScript"] = c.ManagedJavaScript
 				connection["SecretRef"] = c.SecretRef
+				connection["InheritedPrivate"] = c.SecretRef != "" && g.cfg.PrivateConnections[c.SecretRef]
 				resolved := g.cfg.resolveJavaScriptSecret(c)
 				connection["SecretUnavailable"] = c.SecretRef != "" && resolved.BearerToken == ""
 				connection["URL"] = c.JavaScript.Origin
@@ -760,7 +771,7 @@ func (g *Gateway) connectionTools(w http.ResponseWriter, r *http.Request, m *ups
 			tools = append(tools, t)
 		}
 	}
-	ticket, err := g.newDraft(toolDraft{Connection: id, Tools: tools, Private: g.cfg.privateConnection(id)})
+	ticket, err := g.newDraft(toolDraft{Connection: id, Tools: tools, Private: g.cfg.PrivateConnections[id]})
 	g.mu.Unlock()
 	message := ""
 	if err != nil {

@@ -16,6 +16,7 @@ import (
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/jsruntime"
 	"github.com/santhosh-tekuri/jsonschema/v6"
+	"golang.org/x/net/http/httpguts"
 )
 
 // Definition is a static source bundle and its HTTP authority. Origin is not an MCP URL.
@@ -56,6 +57,14 @@ var (
 	headerName = regexp.MustCompile(`^[A-Za-z0-9-]{1,64}$`)
 	paramName  = regexp.MustCompile(`^[A-Za-z0-9_.-]{1,64}$`)
 )
+
+// ValidCredential checks broker credentials before they can create a journaled attempt.
+func (d *Definition) ValidCredential(value string) bool {
+	if value == "" || len(value) > 16<<10 || strings.ContainsAny(value, "\r\n") {
+		return false
+	}
+	return (d.Auth != nil && d.Auth.Form != "") || httpguts.ValidHeaderFieldValue(value)
+}
 
 // Load reads a bounded bundle once. Runtime execution never reads SourceFile.
 func (d *Definition) Load() error {

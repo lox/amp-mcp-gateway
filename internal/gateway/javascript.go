@@ -35,7 +35,7 @@ func (cfg Config) resolveJavaScriptSecret(c upstream.Connection) upstream.Connec
 		if policy == "" {
 			policy = cfg.defaultPolicy(secret.ID)
 		}
-		if policy != "deny" && !cfg.DisabledConnections[c.SecretRef] && len(secret.Credential) <= 16<<10 && !strings.ContainsAny(secret.Credential, "\r\n") {
+		if policy != "deny" && !cfg.DisabledConnections[c.SecretRef] && c.JavaScript.ValidCredential(secret.Credential) {
 			c.BearerToken = secret.Credential
 		}
 	}
@@ -235,8 +235,8 @@ func (g *Gateway) uploadJavaScript(w http.ResponseWriter, r *http.Request, m *up
 		fail("Select a stored secret or enter a separate credential, not both.")
 		return
 	}
-	if len(token) > 16<<10 || strings.ContainsAny(token, "\r\n") {
-		fail("Enter a bearer token without line breaks, up to 16 KiB.")
+	if token != "" && !definition.ValidCredential(token) {
+		fail("Enter a valid API credential without line breaks, up to 16 KiB.")
 		return
 	}
 	id := r.PathValue("id")
