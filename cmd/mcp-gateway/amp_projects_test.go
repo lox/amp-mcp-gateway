@@ -52,12 +52,12 @@ func TestAccountProjectNamesRefresh(t *testing.T) {
 						return
 					}
 					_, _ = w.Write([]byte(`{"access_token":"new","refresh_token":"refresh-new","token_type":"Bearer","expires_in":3600}`))
-				case "/workspace/projects":
+				case "/projects/project":
 					reads.Add(1)
 					if r.Header.Get("Authorization") != "Bearer new" {
 						t.Error("lookup did not use refreshed token")
 					}
-					_, _ = w.Write([]byte(`{"projects":[{"id":"project","namespace":"team","name":"Gateway","owner":{"id":"workspace","name":"Team","type":"workspace"}}]}`))
+					_, _ = w.Write([]byte(`{"id":"project","namespace":"team","name":"Gateway","owner":{"id":"workspace","name":"Team","type":"workspace"}}`))
 				default:
 					http.NotFound(w, r)
 				}
@@ -71,12 +71,12 @@ func TestAccountProjectNamesRefresh(t *testing.T) {
 			var wg sync.WaitGroup
 			for range 8 {
 				wg.Go(func() {
-					names := a.projectNames(t.Context(), auth)
+					names := a.ampNames(t.Context(), auth, []string{"project"}, nil)
 					want := "team/Gateway"
 					if failure {
 						want = ""
 					}
-					if names.Project("workspace", "project") != want {
+					if names.Project("project") != want {
 						t.Error("unexpected project label")
 					}
 				})
@@ -88,7 +88,7 @@ func TestAccountProjectNamesRefresh(t *testing.T) {
 			// A fresh runtime must use the persisted rotation, or refuse to retry
 			// an ambiguous refresh even after the in-memory failure cache expires.
 			restarted := &accountRuntime{store: s}
-			restarted.projectNames(t.Context(), auth)
+			restarted.ampNames(t.Context(), auth, []string{"project"}, nil)
 			if refreshes.Load() != 1 {
 				t.Fatal("restart replayed refresh")
 			}
@@ -97,7 +97,7 @@ func TestAccountProjectNamesRefresh(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer other.Close()
-			if names := (&accountRuntime{store: other}).projectNames(t.Context(), auth); names.Project("workspace", "project") != "" {
+			if names := (&accountRuntime{store: other}).ampNames(t.Context(), auth, []string{"project"}, nil); names.Project("project") != "" {
 				t.Fatal("project cache crossed account boundary")
 			}
 		})

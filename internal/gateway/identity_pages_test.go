@@ -23,8 +23,14 @@ import (
 func TestIdentityNamesOnApprovalAndAuditPages(t *testing.T) {
 	g, s, _ := fixture(t)
 	g.cfg.AmpUserID = "user-alice"
-	names := browserauth.ProjectNames{WorkspaceID: "workspace-one", WorkspaceName: "Example team", Projects: map[string]string{"project-one": "team/gateway"}}
-	g.ProjectNames = func(context.Context) browserauth.ProjectNames { return names }
+	fresh := func() browserauth.AmpNames {
+		return browserauth.AmpNames{
+			Projects: map[string]browserauth.ProjectLabel{"project-one": {Name: "team/gateway", WorkspaceID: "workspace-one", WorkspaceName: "Example team"}},
+			Threads:  map[string]string{"T-01a0b6d8-e50f-7723-941c-60bca63723ba": "Fix <login> redirect"},
+		}
+	}
+	names := fresh()
+	g.AmpNames = func(context.Context, []string, []string) browserauth.AmpNames { return names }
 	identity := ampIdentity{Subject: "amp:user-alice", UserID: "user-alice", WorkspaceID: "workspace-one", ProjectID: "project-one", ThreadID: "T-01a0b6d8-e50f-7723-941c-60bca63723ba"}
 	for _, id := range []string{"review-names", "standing-source"} {
 		if _, err := g.submit(withAmpIdentity(t.Context(), identity), input(id, id)); err != nil {
@@ -47,11 +53,14 @@ func TestIdentityNamesOnApprovalAndAuditPages(t *testing.T) {
 	if approved.Code != 303 {
 		t.Fatal("could not save project approval")
 	}
-	// The approval card names the project and keeps full IDs on hover; the
-	// workspace name only appears with project-scoped standing approvals.
+	// The approval card names the project and thread, escapes the
+	// agent-renamable title, and keeps full IDs on hover; the workspace name
+	// only appears with project-scoped standing approvals.
 	for path, wants := range map[string][]string{
-		"/operations/review-names": {`title="Project project-one">team/gateway</span>`, "Project project-one · Workspace workspace-one"},
+		"/operations/review-names": {`title="Project project-one">team/gateway</span>`, "Project project-one · Workspace workspace-one", "Fix &lt;login&gt; redirect ↗</a>"},
 		"/approval-grants":         {"team/gateway", "project-one", "Example team", "workspace-one"},
+		// The finished request names its thread; trust buttons name the project.
+		"/operations/standing-source": {"Fix &lt;login&gt; redirect ↗</a> · Amp identity verified", "<strong>team/gateway</strong>"},
 	} {
 		w := formRequest(h, cookie, "GET", path, nil)
 		for _, want := range wants {
@@ -60,16 +69,32 @@ func TestIdentityNamesOnApprovalAndAuditPages(t *testing.T) {
 			}
 		}
 	}
+	if body := formRequest(h, cookie, "GET", "/operations/review-names", nil).Body.String(); !strings.Contains(body, `value="project-tool">Approve &amp; trust write for team/gateway</button>`) {
+		t.Fatal("project trust button does not name the project")
+	}
+	proposal, err := g.proposePolicies(withAmpIdentity(t.Context(), identity), policyInput{Changes: []policyChange{{Connection: "notes", Tools: map[string]string{"notes.write": "allow"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reviewPath := strings.TrimPrefix(proposal.ReviewURL, g.cfg.BaseURL)
+	if body := formRequest(h, cookie, "GET", reviewPath, nil).Body.String(); !strings.Contains(body, "<strong>team/gateway</strong> <code>project-one</code>") || !strings.Contains(body, "<strong>Fix &lt;login&gt; redirect</strong>") {
+		t.Fatal("policy proposal does not name its project and thread")
+	}
 	// Renames and failed lookups only change display, never the grant identity.
-	names.Projects["project-one"] = "team/<Renamed>"
+	names.Projects["project-one"] = browserauth.ProjectLabel{Name: "team/<Renamed>", WorkspaceID: "workspace-one", WorkspaceName: "Example team"}
 	if body := formRequest(h, cookie, "GET", "/approval-grants", nil).Body.String(); !strings.Contains(body, "team/&lt;Renamed&gt;") || strings.Contains(body, "team/<Renamed>") {
 		t.Fatal("renamed project was not escaped")
 	}
-	names.WorkspaceID = "different-workspace"
-	if body := formRequest(h, cookie, "GET", "/operations/review-names", nil).Body.String(); strings.Contains(body, "Renamed") || !strings.Contains(body, "project-one") {
-		t.Fatal("label matched the project ID but not its workspace")
+	names.Projects["project-one"] = browserauth.ProjectLabel{Name: "team/gateway", WorkspaceID: "different-workspace", WorkspaceName: "Other team"}
+	if body := formRequest(h, cookie, "GET", "/approval-grants", nil).Body.String(); strings.Contains(body, "Other team") || !strings.Contains(body, "workspace-one") {
+		t.Fatal("workspace name shown for a project owned by another workspace")
 	}
-	names = browserauth.ProjectNames{WorkspaceID: "workspace-one", WorkspaceName: "Example team", Projects: map[string]string{"project-one": "team/gateway"}}
+	// Failed or missing lookups fall back to the generic link.
+	names = browserauth.AmpNames{}
+	if body := formRequest(h, cookie, "GET", "/operations/review-names", nil).Body.String(); !strings.Contains(body, "Open thread ↗</a>") || strings.Contains(body, "team/gateway") {
+		t.Fatal("missing names did not fall back to Open thread")
+	}
+	names = fresh()
 	grants, err := s.ApprovalGrants(t.Context())
 	if err != nil || len(grants) != 1 || grants[0].AmpProjectID != "project-one" || grants[0].AmpWorkspaceID != "workspace-one" {
 		t.Fatal("display lookup changed grant identity")

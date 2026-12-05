@@ -257,6 +257,8 @@ func TestReviewHistoryAtAGlance(t *testing.T) {
 		{"failed usage is not zero", reviews.Job{Status: "failed", Threads: []reviews.Thread{{UsageError: "unavailable"}}}, []string{"Review failed", "Unavailable"}},
 		{"queued before thread creation", reviews.Job{Status: "queued"}, []string{"Pending", "Est. Pending"}},
 		{"running before thread creation", reviews.Job{Status: "running"}, []string{"Pending", "Est. Pending"}},
+		{"escalation added findings", reviews.Job{Status: "succeeded", Conclusion: "failure", Result: &reviews.Result{}, Escalation: &reviews.Escalation{Added: 2}}, []string{"2 from 2nd review"}},
+		{"escalation failure is visible", reviews.Job{Status: "succeeded", Conclusion: "failure", Result: &reviews.Result{}, Escalation: &reviews.Escalation{Error: "Amp mode mismatch"}}, []string{"2nd review failed"}},
 		{"retry before next thread", reviews.Job{Status: "running", Threads: []reviews.Thread{{Usage: &reviews.Usage{CostUSD: .25, ProviderEstimateUSD: new(1.5)}}}}, []string{"$0.2500 (partial)", "Est. $1.5000 (partial)"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

@@ -112,7 +112,7 @@
 {{range .ReviewJobs}}{{$stats := reviewStats .}}<details class="card review-job"><summary class="review-summary">
 <span class="review-identity"><strong>{{if .Context.Title}}{{.Context.Title}}{{else}}{{.Repository}}#{{.Number}}{{end}}</strong><span class="help">{{.Repository}}#{{.Number}}{{if ge (len .HeadSHA) 7}} · <code>{{slice .HeadSHA 0 7}}</code>{{end}}</span><time class="help" datetime="{{reviewTime .Created}}">{{reviewDate .Created}}</time></span>
 <span class="review-outcome"><span class="badge {{$stats.Class}}">{{$stats.Outcome}}</span><span class="help">{{.App}}</span></span>
-<span class="review-stat"><span class="help">Findings</span><span class="review-findings">{{if .Result}}{{range $stats.Findings}}<span class="review-severity {{.Severity}}">{{.Count}} {{.Severity}}</span>{{else}}0{{end}}{{else}}—{{end}}</span></span>
+<span class="review-stat"><span class="help">Findings</span><span class="review-findings">{{if .Result}}{{range $stats.Findings}}<span class="review-severity {{.Severity}}">{{.Count}} {{.Severity}}</span>{{else}}0{{end}}{{else}}—{{end}}</span>{{with reviewEscalation .Escalation}}<span class="help">{{.Short}}</span>{{end}}</span>
 <span class="review-stat"><span class="help">Elapsed</span><strong>{{$stats.Elapsed}}</strong>{{if $stats.Queued}}<span class="help">{{$stats.Queued}} queued</span>{{end}}</span>
 <span class="review-stat"><span class="help">Amp credits</span><strong>{{$stats.Credits}}</strong><span class="help">Est. {{$stats.Estimate}}</span></span>
 </summary>
@@ -121,6 +121,7 @@
 <p><a href="https://github.com/{{.Repository}}/pull/{{.Number}}">Open pull request ↗</a>{{if .CheckID}} · <a href="https://github.com/{{.Repository}}/runs/{{.CheckID}}">GitHub check ↗</a>{{end}}</p>
 <p class="help">Base <code>{{.BaseSHA}}</code><br>Head <code>{{.HeadSHA}}</code><br>{{with .Previous}}Re-review since <code>{{.HeadSHA}}</code><br>{{end}}Project {{.Project}} · {{.Phase}} · {{.PromptVersion}}</p>
 {{if .Error}}<p class="note">{{.Error}}</p>{{end}}
+{{with reviewEscalation .Escalation}}<p class="{{if .Failed}}note{{else}}help{{end}}">{{.Text}}</p>{{end}}
 {{if eq .Status "unknown"}}<p class="note">An external action may have completed. Automatic replay is stopped. New reviews for this account wait until recovery or acknowledgement. Inspect GitHub and Amp, and stop any old execution before resolving or re-running.</p>{{end}}
 {{range .Threads}}<p><a href="https://ampcode.com/threads/{{.ID}}">{{.ID}} ↗</a> · {{if .Archived}}Archived{{else}}Archive pending{{end}}</p><p class="help">{{if .Usage}}Amp credits: ${{printf "%.4f" .Usage.CostUSD}} · Provider estimate: {{reviewEstimate .Usage.ProviderEstimateUSD}}{{else if .UsageError}}{{.UsageError}}{{else}}Usage pending{{if .UsageAttempts}} · read failed {{.UsageAttempts}}×, retrying after <time datetime="{{iso .UsageRetryAt}}">{{iso .UsageRetryAt}}</time>{{end}}{{end}}{{with .Stream}} · stream reported {{.InputTokens}} input and {{.OutputTokens}} output tokens over {{.Turns}} turns{{end}}</p>{{end}}
 {{if .Result}}<p>{{.Result.Summary}}</p>{{range .Result.Findings}}<p><strong>{{.Severity}} · {{.Title}}</strong><br>{{.Path}}:{{.StartLine}}<br>{{.Message}}<br>Suggested fix: {{.Suggestion}}</p>{{end}}{{end}}

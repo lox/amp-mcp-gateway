@@ -187,7 +187,7 @@ func New(ctx context.Context, c Config) (*Auth, error) {
 		ClientSecret: c.ClientSecret,
 		Endpoint:     provider.Endpoint(),
 		RedirectURL:  a.endpoint("auth/amp/callback"),
-		Scopes:       []string{oidc.ScopeOpenID, "profile", "email", "offline_access", "amp.api:workspace.projects:view"},
+		Scopes:       []string{oidc.ScopeOpenID, "profile", "email", "offline_access", "amp.api:projects:read", "amp.api:threads.meta:read", "amp.api:threads.contents:read"},
 	}
 	a.verifier = provider.Verifier(&oidc.Config{ClientID: c.ClientID})
 	a.provider = provider
@@ -548,7 +548,7 @@ func (a *Auth) actor(ctx context.Context, accessToken string) (string, error) {
 	}
 	// /actor identifies the user but no longer returns workspace data. This
 	// explicit workspace endpoint verifies the token's workspace and membership
-	// using the projects:view scope already requested at login. An empty list is OK.
+	// using the projects:read scope already requested at login. An empty list is OK.
 	endpoint := strings.TrimSuffix(a.actorURL, "/actor") + "/workspaces/" + url.PathEscape(a.workspaceID) + "/projects?limit=1"
 	req, err = http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {

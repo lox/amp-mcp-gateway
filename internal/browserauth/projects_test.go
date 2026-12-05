@@ -1,7 +1,6 @@
 package browserauth
 
 import (
-	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"testing"
@@ -9,56 +8,49 @@ import (
 	"golang.org/x/oauth2"
 )
 
-func TestProjectNames(t *testing.T) {
-	requests := 0
+func TestAmpNameLookups(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		requests++
-		if r.URL.Path != "/api/v2/workspace/projects" || r.Header.Get("Authorization") != "Bearer fixture" || r.URL.Query().Get("limit") != "100" {
-			t.Error("incorrect project request")
+		if r.Header.Get("Authorization") != "Bearer fixture" {
+			t.Error("lookup did not send the delegated token")
 		}
 		w.Header().Set("Content-Type", "application/json")
-		if r.URL.Query().Get("cursor") == "" {
-			_, _ = w.Write([]byte(`{"nextCursor":"page&two","projects":[{"id":"p1","namespace":"team","name":"First","owner":{"type":"workspace","id":"workspace","name":"Our workspace"}},{"id":"foreign","namespace":"other","name":"Private","owner":{"type":"workspace","id":"other","name":"Other workspace"}}]}`))
-			return
+		switch r.URL.Path {
+		case "/api/v2/projects/personal":
+			_, _ = w.Write([]byte(`{"id":"personal","namespace":"lox","name":"selfhosted-ovh","owner":{"type":"user","id":"user-1"}}`))
+		case "/api/v2/projects/team":
+			_, _ = w.Write([]byte(`{"id":"team","namespace":"team","name":"gateway","owner":{"type":"workspace","id":"ws","name":"Team"}}`))
+		case "/api/v2/projects/swapped":
+			_, _ = w.Write([]byte(`{"id":"other","namespace":"x","name":"y","owner":{"type":"user","id":"u"}}`))
+		case "/api/v2/threads/T-1/metadata":
+			_, _ = w.Write([]byte(`{"id":"T-1","title":"Fix login"}`))
+		case "/api/v2/threads/T-broken/metadata":
+			http.Error(w, "sensitive provider error", http.StatusForbidden)
+		default:
+			http.NotFound(w, r)
 		}
-		if r.URL.Query().Get("cursor") != "page&two" {
-			t.Error("cursor not encoded")
-		}
-		_, _ = w.Write([]byte(`{"projects":[{"id":"p2","namespace":"team","name":"Second","owner":{"type":"workspace","id":"workspace","name":"Our workspace"}}]}`))
 	}))
 	defer server.Close()
-	a := &Auth{actorURL: server.URL + "/api/v2/actor", workspaceID: "workspace", client: server.Client()}
-	names, err := a.ProjectNames(t.Context(), &oauth2.Token{AccessToken: "fixture"})
-	if err != nil || requests != 2 || names.Project("workspace", "p2") != "team/Second" || names.Workspace("workspace") != "Our workspace" {
-		t.Fatalf("names = %#v, requests = %d, err = %v", names, requests, err)
+	a := &Auth{actorURL: server.URL + "/api/v2/actor", client: server.Client()}
+	token := &oauth2.Token{AccessToken: "fixture"}
+	if p, err := a.LookupProject(t.Context(), token, "personal"); err != nil || p != (ProjectLabel{Name: "lox/selfhosted-ovh"}) {
+		t.Fatalf("personal project = %#v, %v", p, err)
 	}
-	if names.Project("other", "p1") != "" || names.Project("workspace", "foreign") != "" || names.Workspace("other") != "" {
-		t.Fatal("names crossed workspace identity boundary")
+	if p, err := a.LookupProject(t.Context(), token, "team"); err != nil || p != (ProjectLabel{Name: "team/gateway", WorkspaceID: "ws", WorkspaceName: "Team"}) {
+		t.Fatalf("workspace project = %#v, %v", p, err)
 	}
-}
-
-func TestProjectNamesFailureDiscardsPartialResults(t *testing.T) {
-	for _, failure := range []string{"forbidden", "malformed", "repeated cursor"} {
-		t.Run(failure, func(t *testing.T) {
-			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Query().Get("cursor") != "" {
-					switch failure {
-					case "forbidden":
-						http.Error(w, "sensitive provider error", 403)
-						return
-					case "malformed":
-						_, _ = w.Write([]byte(`{"projects":`))
-						return
-					}
-				}
-				_ = json.NewEncoder(w).Encode(map[string]any{"nextCursor": "same", "projects": []any{map[string]any{"id": "p1", "namespace": "team", "name": "First", "owner": map[string]string{"type": "workspace", "id": "workspace", "name": "Workspace"}}}})
-			}))
-			defer server.Close()
-			a := &Auth{actorURL: server.URL + "/api/v2/actor", workspaceID: "workspace", client: server.Client()}
-			names, err := a.ProjectNames(t.Context(), &oauth2.Token{AccessToken: "fixture"})
-			if err == nil || names.Project("workspace", "p1") != "" {
-				t.Fatal("failed lookup retained partial names")
-			}
-		})
+	if _, err := a.LookupProject(t.Context(), token, "swapped"); err == nil {
+		t.Fatal("accepted a response for a different project ID")
+	}
+	if _, err := a.LookupProject(t.Context(), token, "missing"); !IsNotFound(err) {
+		t.Fatalf("missing project err = %v", err)
+	}
+	if title, err := a.LookupThreadTitle(t.Context(), token, "T-1"); err != nil || title != "Fix login" {
+		t.Fatalf("thread title = %q, %v", title, err)
+	}
+	if _, err := a.LookupThreadTitle(t.Context(), token, "T-outside"); !IsNotFound(err) {
+		t.Fatalf("outside thread err = %v", err)
+	}
+	if _, err := a.LookupThreadTitle(t.Context(), token, "T-broken"); err == nil || IsNotFound(err) {
+		t.Fatalf("forbidden thread err = %v", err)
 	}
 }

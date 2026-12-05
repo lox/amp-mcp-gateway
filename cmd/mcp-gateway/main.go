@@ -224,13 +224,12 @@ func run() error {
 }
 
 type accountRuntime struct {
-	handler    http.Handler
-	store      *store.Store
-	gateway    *gateway.Gateway
-	upstream   *upstream.Manager
-	tokenMu    sync.Mutex // OAuth writes and project cache, isolated per account.
-	names      browserauth.ProjectNames
-	namesUntil time.Time
+	handler  http.Handler
+	store    *store.Store
+	gateway  *gateway.Gateway
+	upstream *upstream.Manager
+	tokenMu  sync.Mutex           // OAuth writes and project cache, isolated per account.
+	names    map[string]nameEntry // Display-only Amp labels, isolated per account.
 }
 
 func newAccount(ctx context.Context, config accountConfig, authCfg browserauth.Config, consent http.Handler) (_ *accountRuntime, err error) {
@@ -308,7 +307,9 @@ func newAccount(ctx context.Context, config accountConfig, authCfg browserauth.C
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok") })
 	account := &accountRuntime{handler: securityHeaders(mux), store: s, gateway: g, upstream: m}
 	if cfg.AccountPage {
-		g.ProjectNames = func(ctx context.Context) browserauth.ProjectNames { return account.projectNames(ctx, auth) }
+		g.AmpNames = func(ctx context.Context, projects, threads []string) browserauth.AmpNames {
+			return account.ampNames(ctx, auth, projects, threads)
+		}
 	}
 	return account, nil
 }
