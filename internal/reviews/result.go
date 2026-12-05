@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"path"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -132,6 +133,47 @@ func finalize(result Result, changed map[string]map[int]bool, failOn string) (Re
 		out.Summary = fmt.Sprintf("_%d finding(s) omitted because they did not reference a changed line._", omitted)
 	}
 	return out, conclusion, omitted
+}
+
+// escalate reports whether a second reviewer should look at this PR: the
+// first review already found two or more high or critical issues on changed
+// lines. On the ReviewBench test set, those PRs held 10 of the 12
+// high-severity issues another model found and GPT-6.2 Sol missed.
+func escalate(finalized Result) bool {
+	n := 0
+	for _, f := range finalized.Findings {
+		if severityRank(f.Severity) >= severityRank("high") {
+			n++
+		}
+	}
+	return n >= 2
+}
+
+// merge adds the second reviewer's findings that do not overlap a first
+// finding's lines in the same file, most severe first, up to the 20-finding
+// limit every stored result must keep. It returns the number added.
+func merge(first, second Result) (Result, int) {
+	out := Result{Summary: first.Summary, Findings: slices.Clone(first.Findings)}
+	extra := slices.Clone(second.Findings)
+	slices.SortStableFunc(extra, func(a, b Finding) int { return severityRank(b.Severity) - severityRank(a.Severity) })
+	end := func(f Finding) int { return max(f.EndLine, f.StartLine) }
+	added := 0
+	for _, f := range extra {
+		if len(out.Findings) >= 20 {
+			break
+		}
+		if slices.ContainsFunc(out.Findings, func(o Finding) bool {
+			return o.Path == f.Path && o.StartLine <= end(f) && f.StartLine <= end(o)
+		}) {
+			continue
+		}
+		out.Findings = append(out.Findings, f)
+		added++
+	}
+	if note := fmt.Sprintf("\n\n_A second reviewer, run because this review found two or more high or critical issues, added %d finding(s)._", added); added > 0 && len(out.Summary)+len(note) <= 60000 {
+		out.Summary += note
+	}
+	return out, added
 }
 
 func prompt(j Job) string {

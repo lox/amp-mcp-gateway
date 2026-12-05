@@ -20,6 +20,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -39,10 +40,14 @@ type fakeAmp struct {
 	keys     []string
 	stopped  bool
 	usageErr error
+	modes    []string
 	mu       sync.Mutex
 }
 
-func (f *fakeAmp) Execute(ctx context.Context, key string, j Job, onThread func(string) error, onUsage func(string, StreamUsage)) (string, error) {
+func (f *fakeAmp) Execute(ctx context.Context, key, mode string, j Job, onThread func(string) error, onUsage func(string, StreamUsage)) (string, error) {
+	f.mu.Lock()
+	f.modes = append(f.modes, mode)
+	f.mu.Unlock()
 	if f.execute != nil {
 		return f.execute(ctx, key, j, onThread)
 	}
@@ -433,6 +438,78 @@ func TestSignedLifecycleAndReruns(t *testing.T) {
 				t.Fatal("plaintext private data in database")
 			}
 		}
+	}
+}
+
+func TestEscalationAddsSecondReviewerFindings(t *testing.T) {
+	const second = "T-00000000-0000-0000-0000-000000000456"
+	twoHighs := `{"summary":"Reviewed","findings":[{"severity":"high","title":"A","message":"m","suggestion":"s","path":"main.go","startLine":3},{"severity":"critical","title":"B","message":"m","suggestion":"s","path":"main.go","startLine":3,"endLine":3}]}`
+	// Changed lines are main.go 3 and 4. Line 3 repeats a first finding and
+	// line 2 is unchanged, so only the medium on line 4 is new; the critical
+	// on lines 3-4 overlaps a first finding.
+	extra := `{"summary":"Second","findings":[{"severity":"low","title":"Off diff","message":"m","suggestion":"s","path":"main.go","startLine":2},{"severity":"medium","title":"New","message":"m","suggestion":"s","path":"main.go","startLine":4},{"severity":"critical","title":"Same","message":"m","suggestion":"s","path":"main.go","startLine":3,"endLine":4}]}`
+	for _, tc := range []struct {
+		name, first   string
+		secondErr     error
+		wantModes     []string
+		wantFindings  []string
+		wantEscalated *Escalation
+	}{
+		{"one high does not escalate", "", nil, []string{reviewMode}, []string{"Wrong result"}, nil},
+		{"two highs merge new findings", twoHighs, nil, []string{reviewMode, escalationMode}, []string{"A", "B", "New"}, &Escalation{Threads: []string{second}, Added: 1}},
+		{"failed second review keeps the first", twoHighs, errAmbiguous, []string{reviewMode, escalationMode}, []string{"A", "B"}, &Escalation{Threads: []string{second}, Error: errAmbiguous.Error()}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f, gh := newGitHub(t)
+			amp := &fakeAmp{}
+			amp.execute = func(ctx context.Context, key string, j Job, onThread func(string) error) (string, error) {
+				if tc.first == "" {
+					return (&fakeAmp{}).Execute(ctx, key, reviewMode, j, onThread, func(string, StreamUsage) {})
+				}
+				if len(amp.modes) == 1 {
+					return tc.first, onThread(testThread)
+				}
+				if err := onThread(second); err != nil {
+					return "", err
+				}
+				return extra, tc.secondErr
+			}
+			s, _, _, _ := fixtureService(t, "user-one", amp, gh, semaphore.NewWeighted(4))
+			a := fixtureApp(t, "lox")
+			if err := s.Save(t.Context(), a); err != nil {
+				t.Fatal(err)
+			}
+			if got := deliver(t, s, a, fixturePull("lox/repo", 44), "delivery", "pull_request", "opened", nil); got != 202 {
+				t.Fatalf("intake %d", got)
+			}
+			if err := s.Step(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			j := history(t, s)[0]
+			titles := []string{}
+			for _, f := range j.Result.Findings {
+				titles = append(titles, f.Title)
+			}
+			if j.Status != "succeeded" || j.Conclusion != "failure" || !slices.Equal(amp.modes, tc.wantModes) || !slices.Equal(titles, tc.wantFindings) {
+				t.Fatalf("status %s conclusion %s modes %v findings %v", j.Status, j.Conclusion, amp.modes, titles)
+			}
+			if !reflect.DeepEqual(j.Escalation, tc.wantEscalated) {
+				t.Fatalf("escalation %+v", j.Escalation)
+			}
+			if added := strings.Contains(j.Result.Summary, "second reviewer"); added != (len(titles) == 3) {
+				t.Fatalf("summary %q", j.Result.Summary)
+			}
+			f.mu.Lock()
+			check := f.checks[j.CheckID]
+			f.mu.Unlock()
+			if check["details_url"] != "https://ampcode.com/threads/"+testThread || len(j.Threads) != len(tc.wantModes) {
+				t.Fatalf("check link %v threads %+v", check["details_url"], j.Threads)
+			}
+			// Archiving also stops a second reviewer that may still be running.
+			if slices.ContainsFunc(j.Threads, func(t Thread) bool { return !t.Archived }) {
+				t.Fatalf("unarchived threads %+v", j.Threads)
+			}
+		})
 	}
 }
 
@@ -1065,7 +1142,7 @@ func testMergedDuringReview(t *testing.T, reject int) {
 	amp.execute = func(ctx context.Context, key string, j Job, onThread func(string) error) (string, error) {
 		calls++
 		if calls > 1 {
-			return (&fakeAmp{}).Execute(ctx, key, j, onThread, func(string, StreamUsage) {})
+			return (&fakeAmp{}).Execute(ctx, key, reviewMode, j, onThread, func(string, StreamUsage) {})
 		}
 		// The PR merges mid-review and the CLI exits without a terminal result.
 		if err := onThread(testThread); err != nil {

@@ -104,8 +104,10 @@ type Job struct {
 	Started int64
 	// Previous is the PR's latest successful review when this job was queued,
 	// so the prompt can focus on what changed since. Reruns review in full.
-	Previous                          *Previous `json:",omitempty"`
-	Result                            *Result
+	Previous *Previous `json:",omitempty"`
+	Result   *Result
+	// Escalation is set when a second reviewer ran after the first.
+	Escalation                        *Escalation `json:",omitempty"`
 	Conclusion                        string
 	Omitted                           int
 	FailOn, Visibility, PromptVersion string
@@ -114,6 +116,20 @@ type Job struct {
 	ExecutionBinding    string
 	ExecutionCredential string
 	Revision            int64 `json:"-"`
+}
+
+// Amp agent modes registered by docs/reviews/pinned-models.js.
+const (
+	reviewMode     = "reviewbot-v1"
+	escalationMode = "reviewbot-v1-escalate"
+)
+
+// Escalation records whether the second reviewer found anything the first
+// did not, so the escalation rule can be judged on production reviews.
+type Escalation struct {
+	Threads []string `json:",omitempty"`
+	Added   int      `json:",omitempty"`
+	Error   string   `json:",omitempty"`
 }
 
 // Previous holds an earlier review's head and published findings.

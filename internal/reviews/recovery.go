@@ -76,7 +76,7 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 		// that would otherwise pause the account. Once the PR can no longer
 		// use this review and Amp shows every thread stopped, nothing can
 		// still spend credits or publish; close the check as cancelled.
-		if j.Phase != "starting_thread" && j.Phase != "reviewing" || len(j.Threads) == 0 {
+		if j.Phase != "starting_thread" && j.Phase != "reviewing" && j.Phase != "escalating" || len(j.Threads) == 0 {
 			return nil
 		}
 		if current, err := gh.current(ctx, *j); err != nil || current {

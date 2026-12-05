@@ -93,7 +93,9 @@ credentials are retained even when no installation currently selects them.
    version: it removes the evaluation judge and message-triggered shell setup hook.
    Keep evaluation tooling separate from production execution accounts. It registers
    `reviewbot-v1` with main model `openai/gpt-6.2-sol`, medium reasoning and the same
-   Oracle model at high reasoning. Plugin provisioning is a separate operator step;
+   Oracle model at high reasoning, and `reviewbot-v1-escalate` with
+   `deepseek/deepseek-v4.1-flash` at high reasoning (see
+   [Escalation](#escalation)). Plugin provisioning is a separate operator step;
    this feature never changes global plugins, so deploying a model change here does
    nothing until the updated file is reinstalled in that repository.
 5. Copy the account/App-specific webhook URL displayed after saving into the App
@@ -114,12 +116,24 @@ gateway.
 Reviews leave full test suites, builds and repository-wide checks to CI: the
 prompt allows only the narrowest test that settles a specific suspected defect.
 
+### Escalation
+
+When the first review has two or more high or critical findings on changed lines,
+the gateway runs a second, independent review in `reviewbot-v1-escalate` with the
+same prompt, within the same job timeout. It adds the second reviewer's findings
+that do not overlap a first finding's lines in the same file, up to 20 findings,
+and notes the addition in the summary. A failed or unparseable second review
+publishes the first review unchanged. The check links the first reviewer's
+thread. Each job records the second thread, how many findings it added and any
+error, so the rule can be judged on production reviews. The second model usually
+bills Amp credits, about $0.11 per escalated review in ReviewBench runs.
+
 The Docker image includes a pinned native Amp CLI; Node is only a build tool, not
 a review service runtime. For non-container deployment install the version pinned
 in `Dockerfile` on the service PATH. The Go executor uses the official CLI's
 `--execute --stream-json --orb-execute` protocol, as the old Amp SDK did. Each call
 has an isolated temporary HOME and a minimal environment. It rejects a stream
-whose mode is not `reviewbot-v1`; this verifies the mode key, **not cryptographic
+whose mode is not the one requested (`reviewbot-v1` or `reviewbot-v1-escalate`); this verifies the mode key, **not cryptographic
 attestation of its model definition**. Keep the execution account's plugin under
 operator control.
 
