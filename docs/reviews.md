@@ -92,9 +92,10 @@ credentials are retained even when no installation currently selects them.
    project). Replace the legacy all-purpose plugin with this production-only
    version: it removes the evaluation judge and message-triggered shell setup hook.
    Keep evaluation tooling separate from production execution accounts. It registers
-   `reviewbot-v1` with main model `openai/gpt-5.6-sol`, medium reasoning and the same
+   `reviewbot-v1` with main model `openai/gpt-6.2-sol`, medium reasoning and the same
    Oracle model at high reasoning. Plugin provisioning is a separate operator step;
-   this feature never changes global plugins.
+   this feature never changes global plugins, so deploying a model change here does
+   nothing until the updated file is reinstalled in that repository.
 5. Copy the account/App-specific webhook URL displayed after saving into the App
    settings. A signed ping verifies delivery even while paused, but does not
    authorise repositories. Select default severity threshold, private/workspace

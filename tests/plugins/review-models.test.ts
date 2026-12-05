@@ -11,9 +11,9 @@ test('production review plugin only registers its pinned review mode', () => {
   expect(modes.map(mode => mode.key)).toEqual(['reviewbot-v1'])
   expect(modes[0].agent).toEqual({
     extends: 'medium',
-    model: 'openai/gpt-5.6-sol',
+    model: 'openai/gpt-6.2-sol',
     reasoningEffort: 'medium',
-    oracle: { model: 'openai/gpt-5.6-sol', reasoningEffort: 'high' },
+    oracle: { model: 'openai/gpt-6.2-sol', reasoningEffort: 'high' },
     display: { label: 'reviewbot-v1' },
   })
 })

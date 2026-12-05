@@ -151,8 +151,8 @@ Report only material issues, not style preferences, speculation or pre-existing 
 
 Severity rates consequence, not frequency, discovery difficulty or fix size:
 critical: secret leaks, auth bypass, user data loss/corruption or product-wide failure.
-high: shipped code misbehaves for real users under realistic input/configuration, including wrong results, failures, hangs, crashes, growing leaks or broken releases; workarounds do not lower severity.
-medium: contained effects in tests/docs/developer tooling, unrealistic triggers, recoverable degradation or material maintenance burden.
+high: a defect a careful maintainer would refuse to merge over: shipped code misbehaves on a main path that ordinary users or the default configuration will hit, with wrong results, failures, hangs, crashes, growing leaks or broken releases; workarounds do not lower severity. Name the concrete trigger.
+medium: real but bounded defects: edge cases, uncommon inputs or configurations, error-path handling, contained effects in tests/docs/developer tooling, recoverable degradation or material maintenance burden. When unsure between high and medium, choose medium.
 low: minor correctness/clarity with no user-visible consequence.
 The lowest failing severity is %s; lower findings are advisory.
 
