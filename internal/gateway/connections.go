@@ -47,6 +47,7 @@ type persistedCatalogue struct {
 
 // LoadCatalogue restores saved connections and policies before startup validation.
 func LoadCatalogue(ctx context.Context, cfg *Config, s *store.Store) error {
+	startup := slices.Clone(cfg.Connections)
 	raw, err := s.LoadCatalogue(ctx)
 	if err != nil {
 		return err
@@ -56,7 +57,7 @@ func LoadCatalogue(ctx context.Context, cfg *Config, s *store.Store) error {
 		return err
 	}
 	if raw == nil && len(storedSecrets) == 0 {
-		return nil
+		return javascriptGenerations(ctx, cfg, nil, s)
 	}
 	var c catalogue
 	hadEmbeddedSecrets := false
@@ -130,7 +131,10 @@ func LoadCatalogue(ctx context.Context, cfg *Config, s *store.Store) error {
 	}
 	cfg.Connections, cfg.Integrations, cfg.Tools = c.Connections, c.Integrations, c.Tools
 	cfg.ToolDefaults, cfg.PrivateConnections, cfg.DisabledConnections = c.ToolDefaults, c.PrivateConnections, c.DisabledConnections
-	return nil
+	if err := reconcileJavaScript(cfg, startup); err != nil {
+		return err
+	}
+	return javascriptGenerations(ctx, cfg, c.Connections, s)
 }
 
 func recoveredSecretID(id string, used map[string]bool) string {
@@ -163,7 +167,14 @@ func validPolicy(policy string) bool {
 	return policy == "deny" || policy == "require_approval" || policy == "allow"
 }
 
-func (cfg Config) privateConnection(id string) bool { return cfg.PrivateConnections[id] }
+func (cfg Config) privateConnection(id string) bool {
+	for _, c := range cfg.Connections {
+		if c.ID == id && c.JavaScript != nil && c.SecretRef != "" && cfg.PrivateConnections[c.SecretRef] {
+			return true
+		}
+	}
+	return cfg.PrivateConnections[id]
+}
 
 func (cfg Config) disabledConnection(id string) bool { return cfg.DisabledConnections[id] }
 
@@ -213,7 +224,21 @@ func (g *Gateway) commitCatalogue(ctx context.Context, c catalogue, m *upstream.
 	next := g.cfg
 	next.Connections, next.Integrations, next.Tools = c.Connections, c.Integrations, c.Tools
 	next.ToolDefaults, next.PrivateConnections, next.DisabledConnections = c.ToolDefaults, c.PrivateConnections, c.DisabledConnections
-	manager, err := upstream.New(next.BaseURL, next.Connections, g.store)
+	// Invalidate dependent reviews even across rotate/revert and remove/recreate.
+	// Clone definitions before changing generations: failed saves leave live code intact.
+	for i, connection := range c.Connections {
+		ref := connection.SecretRef
+		if connection.JavaScript == nil || ref == "" {
+			continue
+		}
+		before, after := g.cfg.secret(ref), next.secret(ref)
+		if before.ID != after.ID || before.Credential != after.Credential || before.Policy != after.Policy || g.cfg.PrivateConnections[ref] != next.PrivateConnections[ref] || g.cfg.DisabledConnections[ref] != next.DisabledConnections[ref] {
+			definition := *connection.JavaScript
+			definition.Generation = rand.Text()
+			c.Connections[i].JavaScript = &definition
+		}
+	}
+	manager, err := upstream.New(next.BaseURL, next.UpstreamConnections(), g.store)
 	if err != nil {
 		return errors.New("invalid connection configuration")
 	}
@@ -227,7 +252,16 @@ func (g *Gateway) commitCatalogue(ctx context.Context, c catalogue, m *upstream.
 	}
 	switch {
 	case change == nil:
-		err = g.store.SaveCatalogueProtectingWithSecrets(ctx, raw, c.PrivateConnections, secrets, events...)
+		// Protect history durably without persisting inherited restrictions as
+		// editable connection settings: rebinding must not expose older results.
+		private := make(map[string]bool, len(c.PrivateConnections))
+		maps.Copy(private, c.PrivateConnections)
+		for _, connection := range next.Connections {
+			if next.privateConnection(connection.ID) {
+				private[connection.ID] = true
+			}
+		}
+		err = g.store.SaveCatalogueProtectingWithSecrets(ctx, raw, private, secrets, events...)
 		if err == nil {
 			m.Install(manager)
 		}
@@ -523,6 +557,12 @@ func (g *Gateway) removeConnection(w http.ResponseWriter, r *http.Request, m *up
 		http.NotFound(w, r)
 		return
 	}
+	// Startup configuration reinstalls JavaScript connections, so removal here would not last.
+	if slices.ContainsFunc(g.cfg.Connections, func(c upstream.Connection) bool { return c.ID == id && c.JavaScript != nil && !c.ManagedJavaScript }) {
+		g.mu.Unlock()
+		http.Error(w, "JavaScript connections are installed by the operator. Disable it here, or uninstall it from the gateway configuration.", http.StatusConflict)
+		return
+	}
 	next := g.catalogue()
 	next.Connections = slices.DeleteFunc(next.Connections, func(c upstream.Connection) bool { return c.ID == id })
 	next.Tools = slices.DeleteFunc(next.Tools, func(t Tool) bool { return t.Connection == id })
@@ -546,6 +586,26 @@ func (g *Gateway) connectionView(id string) map[string]any {
 	for _, c := range g.cfg.Connections {
 		if c.ID == id {
 			connection = map[string]any{"ID": c.ID, "URL": c.URL, "Account": c.Account, "OAuth": c.OAuth != nil, "ReviewOAuth": c.OAuth != nil, "Disabled": g.cfg.disabledConnection(c.ID)}
+			if c.JavaScript != nil {
+				def := *c.JavaScript
+				def.Source, def.SourceFile, def.Generation = "", "", ""
+				manifest, _ := json.Marshal(def)
+				connection["JavaScript"] = true
+				connection["ManagedJavaScript"] = c.ManagedJavaScript
+				connection["SecretRef"] = c.SecretRef
+				connection["InheritedPrivate"] = c.SecretRef != "" && g.cfg.PrivateConnections[c.SecretRef]
+				resolved := g.cfg.resolveJavaScriptSecret(c)
+				connection["SecretUnavailable"] = c.SecretRef != "" && resolved.BearerToken == ""
+				connection["URL"] = c.JavaScript.Origin
+				connection["Source"] = c.JavaScript.Source
+				connection["Manifest"] = prettyJSON(manifest)
+				connection["Artifact"] = g.javascriptArtifact(id)
+				for _, tool := range g.cfg.Tools {
+					if tool.Connection == id && tool.Artifact != connection["Artifact"] {
+						connection["ReviewRequired"] = true
+					}
+				}
+			}
 			if c.OAuth != nil {
 				connection["AuthURL"], connection["TokenURL"], connection["Scopes"] = c.OAuth.AuthURL, c.OAuth.TokenURL, strings.Join(c.OAuth.Scopes, " ")
 			}
@@ -593,7 +653,9 @@ func (g *Gateway) connectionRows(ctx context.Context, m *upstream.Manager) ([]co
 	rows := []connectionRow{}
 	for _, c := range g.cfg.Connections {
 		row := connectionRow{ID: c.ID, Account: c.Account, Auth: "Bearer", Private: g.cfg.privateConnection(c.ID), Disabled: g.cfg.disabledConnection(c.ID)}
-		if c.OAuth != nil {
+		if c.JavaScript != nil {
+			row.Auth = "JavaScript"
+		} else if c.OAuth != nil {
 			row.Auth = "OAuth"
 		} else if c.NoAuth {
 			row.Auth = "No auth"
@@ -709,7 +771,7 @@ func (g *Gateway) connectionTools(w http.ResponseWriter, r *http.Request, m *ups
 			tools = append(tools, t)
 		}
 	}
-	ticket, err := g.newDraft(toolDraft{Connection: id, Tools: tools, Private: g.cfg.privateConnection(id)})
+	ticket, err := g.newDraft(toolDraft{Connection: id, Tools: tools, Private: g.cfg.PrivateConnections[id]})
 	g.mu.Unlock()
 	message := ""
 	if err != nil {
@@ -780,17 +842,23 @@ func (g *Gateway) discoverTools(w http.ResponseWriter, r *http.Request, m *upstr
 	}
 	draft := toolDraft{Connection: id, Tools: tools, Default: previous.Default, Private: previous.Private, Changes: map[string]string{}}
 	for i := range tools {
+		tools[i].Artifact = g.javascriptArtifact(id)
+		if tools[i].Artifact != "" && g.cfg.defaultPolicy(id) != "deny" {
+			tools[i].Policy = "require_approval"
+		}
+	}
+	for i := range tools {
 		draft.Changes[tools[i].ID] = "New"
 		for _, old := range g.cfg.Tools {
 			if old.Connection == id && old.Name == tools[i].Name {
 				delete(draft.Changes, tools[i].ID)
 				tools[i].ID = old.ID
-				if digest(old.InputSchema) == digest(tools[i].InputSchema) && old.Description == tools[i].Description {
+				if digest(old.InputSchema) == digest(tools[i].InputSchema) && old.Description == tools[i].Description && old.Artifact == tools[i].Artifact {
 					tools[i].Policy = old.Policy
 				} else {
 					draft.Changes[old.ID] = "Changed"
 					tools[i].Policy = "require_approval"
-					if g.tools[old.ID].Policy == "deny" {
+					if old.Policy == "deny" || (old.Policy == "" && g.cfg.defaultPolicy(id) == "deny") {
 						tools[i].Policy = "deny"
 					}
 				}
@@ -808,7 +876,7 @@ func (g *Gateway) discoverTools(w http.ResponseWriter, r *http.Request, m *upstr
 			if old.Name != tools[i].Name {
 				continue
 			}
-			if digest(old.InputSchema) == digest(tools[i].InputSchema) && old.Description == tools[i].Description {
+			if digest(old.InputSchema) == digest(tools[i].InputSchema) && old.Description == tools[i].Description && old.Artifact == tools[i].Artifact {
 				tools[i].Policy = old.Policy
 			} else {
 				tools[i].Policy = "require_approval"

@@ -73,7 +73,7 @@ func (g *Gateway) proposePolicies(ctx context.Context, in policyInput) (policyRe
 		if native && change.Private != nil {
 			return policyResult{}, errors.New("private access is only supported for remote connections")
 		}
-		d := toolDraft{Connection: change.Connection, Default: g.cfg.defaultPolicy(change.Connection), Private: g.cfg.privateConnection(change.Connection)}
+		d := toolDraft{Connection: change.Connection, Default: g.cfg.defaultPolicy(change.Connection), Private: g.cfg.PrivateConnections[change.Connection]}
 		if change.Private != nil {
 			changed = changed || d.Private != *change.Private
 			d.Private = *change.Private
@@ -169,7 +169,13 @@ func (g *Gateway) reviewPolicies(w http.ResponseWriter, r *http.Request) {
 			}
 			rows = append(rows, map[string]string{"ID": t.ID, "Before": policyLabel(before.Policy), "After": policyLabel(t.Policy), "BeforeEffective": policyLabel(g.tools[t.ID].Policy), "AfterEffective": policyLabel(afterEffective)})
 		}
-		connections = append(connections, map[string]any{"ID": d.Connection, "Before": policyLabel(g.cfg.defaultPolicy(d.Connection)), "After": policyLabel(d.Default), "BeforePrivate": g.cfg.privateConnection(d.Connection), "AfterPrivate": d.Private, "Rows": rows})
+		inheritedPrivate := false
+		for _, connection := range g.cfg.Connections {
+			if connection.ID == d.Connection && connection.SecretRef != "" {
+				inheritedPrivate = g.cfg.PrivateConnections[connection.SecretRef]
+			}
+		}
+		connections = append(connections, map[string]any{"ID": d.Connection, "Before": policyLabel(g.cfg.defaultPolicy(d.Connection)), "After": policyLabel(d.Default), "BeforePrivate": g.cfg.PrivateConnections[d.Connection], "AfterPrivate": d.Private, "InheritedPrivate": inheritedPrivate, "Rows": rows})
 	}
 	g.render(w, r, map[string]any{"PolicyProposal": true, "Proposal": p, "Connections": connections, "Ticket": r.PathValue("ticket")})
 }

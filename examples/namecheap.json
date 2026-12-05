@@ -1,0 +1,37 @@
+{
+  "ID": "namecheap",
+  "Account": "Namecheap read-only trial",
+  "TokenEnv": "NAMECHEAP_API_KEY",
+  "JavaScript": {
+    "Origin": "https://api.namecheap.com",
+    "Auth": { "Form": "ApiKey" },
+    "SourceFile": "examples/namecheap.js",
+    "Tools": [
+      {
+        "Name": "domains_list",
+        "Handler": "domains_list",
+        "Description": "List a page of Namecheap domains without changing anything. Returns native XML and HTTP status: inspect ApiResponse Status and Errors even when HTTP status is 200. Use Paging to request further pages.",
+        "InputSchema": {
+          "type": "object",
+          "properties": {
+            "page": { "type": "integer", "minimum": 1, "maximum": 1000 },
+            "pageSize": { "type": "integer", "minimum": 10, "maximum": 100 }
+          },
+          "additionalProperties": false
+        },
+        "OutputSchema": {
+          "type": "object",
+          "properties": {
+            "status": { "type": "integer" },
+            "xml": { "type": "string" }
+          },
+          "required": ["status", "xml"],
+          "additionalProperties": false
+        },
+        "HTTP": [
+          { "Method": "POST", "Path": "/xml.response", "Params": { "Command": "namecheap.domains.getList" } }
+        ]
+      }
+    ]
+  }
+}
