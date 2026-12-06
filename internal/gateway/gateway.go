@@ -342,7 +342,7 @@ func (g *Gateway) mcpHandler() http.Handler {
 	capabilities.AddExtension(skillsExtension, nil)
 	s := mcp.NewServer(&mcp.Implementation{Name: "amp-mcp-gateway", Version: "0.1.0"}, &mcp.ServerOptions{Capabilities: capabilities})
 	g.registerSkills(s)
-	mcp.AddTool(s, &mcp.Tool{Name: "propose_integration", Description: "Propose a JavaScript API integration for owner browser review. Submit bundle (ID, optional Account, Origin, optional Auth, Source, Tools) and secret_ref (stored secret ID or unique display name), never a credential value. Returns review_url and expires_at; does not install or run code. An existing owner-managed ID proposes replacement, pinned to current configuration. Owner installation is followed by Tools & permissions review before calls are possible. Proposals expire in ten minutes or on any configuration change or restart."}, func(ctx context.Context, r *mcp.CallToolRequest, in integrationInput) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "propose_integration", Description: "Propose a JavaScript API integration for owner browser review. Submit bundle (ID, optional Account, Origin, optional Auth, Source, Tools) and secret_ref (stored secret ID or unique display name), never a credential value. Returns review_url and expires_at; does not install or run code. An existing owner-managed ID proposes replacement, pinned to current configuration. Owner installation is followed by Tools & permissions review before calls are possible. Proposals expire after 24 hours or on any configuration change or restart."}, func(ctx context.Context, r *mcp.CallToolRequest, in integrationInput) (*mcp.CallToolResult, any, error) {
 		decoder := json.NewDecoder(bytes.NewReader(r.Params.Arguments))
 		decoder.UseNumber()
 		decoder.DisallowUnknownFields()
@@ -352,7 +352,7 @@ func (g *Gateway) mcpHandler() http.Handler {
 		out, err := g.proposeIntegration(ctx, in)
 		return nil, out, err
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "propose_policy_changes", Description: "Prepare an immutable batch of provider privacy, default policy, and tool exception changes for human browser review. Providers include remote MCP connections and native integrations. Never applies policies. Use exact saved tool IDs; omitted settings stay unchanged. Policies: allow, require_approval, deny; tool exceptions also accept inherit. Set private to restrict a remote connection to the owner's private, non-multiplayer Amp threads. Review expires in ten minutes."}, func(ctx context.Context, r *mcp.CallToolRequest, in policyInput) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "propose_policy_changes", Description: "Prepare an immutable batch of provider privacy, default policy, and tool exception changes for human browser review. Providers include remote MCP connections and native integrations. Never applies policies. Use exact saved tool IDs; omitted settings stay unchanged. Policies: allow, require_approval, deny; tool exceptions also accept inherit. Set private to restrict a remote connection to the owner's private, non-multiplayer Amp threads. Review expires after 24 hours."}, func(ctx context.Context, r *mcp.CallToolRequest, in policyInput) (*mcp.CallToolResult, any, error) {
 		out, err := g.proposePolicies(ctx, in)
 		return nil, out, err
 	})
