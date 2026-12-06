@@ -3,7 +3,6 @@ package gateway
 import (
 	"net/http/httptest"
 	"net/url"
-	"path"
 	"strings"
 	"testing"
 	"time"
@@ -238,17 +237,13 @@ func TestPolicyProposalRunningAndQueuedOperations(t *testing.T) {
 func TestPolicyProposalCapacity(t *testing.T) {
 	g, _, _ := fixture(t)
 	in := policyInput{Changes: []policyChange{{Connection: "notes", Default: "allow"}}}
-	first, err := g.proposePolicies(t.Context(), in)
-	if err != nil {
-		t.Fatal(err)
-	}
 	for range 32 {
 		if _, err := g.proposePolicies(t.Context(), in); err != nil {
-			t.Fatal("full queue blocked a new proposal", err)
+			t.Fatal(err)
 		}
 	}
-	if _, ok := g.proposals[path.Base(first.ReviewURL)]; ok || len(g.proposals) != 32 {
-		t.Fatal("full queue kept the oldest proposal or grew", len(g.proposals))
+	if _, err := g.proposePolicies(t.Context(), in); err == nil {
+		t.Fatal("unbounded proposals")
 	}
 	for ticket, p := range g.proposals {
 		p.Expires = time.Now().Add(-time.Second)
