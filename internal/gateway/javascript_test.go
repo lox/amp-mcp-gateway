@@ -76,7 +76,7 @@ func TestJavaScriptManagement(t *testing.T) {
 	}
 	check("/integrations/javascript", "No JavaScript integrations installed yet", "Build with Amp", "Upload bundle manually")
 	path := proposeIntegrationPath(t, session, in)
-	check("/integrations/javascript", "Awaiting review", path, "Example API key", "api-key")
+	check("/integrations/javascript", "Awaiting review", path, "Example API key", "api-key", "after 24 hours")
 	if w := formRequest(h, cookie, "POST", path+"/install", nil); w.Code != 303 {
 		t.Fatalf("install: %d %s", w.Code, w.Body.String())
 	}
