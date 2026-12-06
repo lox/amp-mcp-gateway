@@ -1,11 +1,13 @@
 package reviews
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -79,9 +81,8 @@ func (s *Service) Webhook(w http.ResponseWriter, r *http.Request) {
 			App        struct{ ID int64 }
 		} `json:"check_run"`
 		Suite struct {
-			HeadSHA string `json:"head_sha"`
-			App     struct{ ID int64 }
-			Pulls   []struct{ Number int } `json:"pull_requests"`
+			ID  int64
+			App struct{ ID int64 }
 		} `json:"check_suite"`
 	}
 	if json.Unmarshal(body, &event) != nil {
@@ -138,20 +139,11 @@ func (s *Service) Webhook(w http.ResponseWriter, r *http.Request) {
 		}
 	case "check_suite":
 		// "Re-run all checks" reruns this App's suite rather than one check:
-		// rerun the latest review of each pull request at the suite's head.
+		// rerun the latest review of each pull request with a check in the
+		// suite. The suite's own checks name them, even for forks, whose
+		// suites list no pull requests.
 		if event.Action == "rerequested" && event.Suite.App.ID == a.AppID {
-			for _, p := range event.Suite.Pulls {
-				head := Job{RepositoryID: event.Repository.ID, Number: p.Number, HeadSHA: event.Suite.HeadSHA}.headKey()
-				record, getErr := s.store.LatestHeadReview(r.Context(), a.ID, head)
-				if getErr != nil {
-					continue
-				}
-				old, getErr := s.get(r.Context(), record.ID)
-				if getErr != nil {
-					continue
-				}
-				err = errors.Join(err, s.rerun(r.Context(), old.ID, delivery, false, old.CheckID, a.ID))
-			}
+			err = s.rerunSuite(r.Context(), a, event.Repository.FullName, event.Repository.ID, event.Suite.ID, delivery)
 		}
 	}
 	if err != nil && !errors.Is(err, store.ErrReviewConflict) {
@@ -159,4 +151,33 @@ func (s *Service) Webhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+func (s *Service) rerunSuite(ctx context.Context, a App, repository string, repositoryID, suite int64, delivery string) error {
+	gh, err := s.github.session(ctx, a, repository)
+	if err != nil {
+		return err
+	}
+	var response struct {
+		Checks []checkRun `json:"check_runs"`
+	}
+	if err := gh.request(ctx, "GET", fmt.Sprintf("/check-suites/%d/check-runs?filter=all&per_page=100", suite), nil, &response); err != nil {
+		return err
+	}
+	latest := map[int]Job{}
+	for _, check := range response.Checks {
+		j, err := s.get(ctx, check.ExternalID)
+		if err != nil || check.App.ID != a.AppID || j.App != a.ID || j.CheckID != check.ID || j.RepositoryID != repositoryID {
+			continue
+		}
+		if old, ok := latest[j.Number]; !ok || j.Created > old.Created {
+			latest[j.Number] = j
+		}
+	}
+	for number, j := range latest {
+		// One delivery can rerun several pull requests; each keeps its own
+		// idempotency key so a redelivery reruns none twice.
+		err = errors.Join(err, s.rerun(ctx, j.ID, fmt.Sprintf("%s/%d", delivery, number), false, j.CheckID, a.ID))
+	}
+	return err
 }

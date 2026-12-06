@@ -96,8 +96,9 @@ func (s *Service) Step(ctx context.Context) error {
 	s.activeID, s.activeCancel = j.ID, cancel
 	j.Status, j.Phase = "running", "preflight"
 	j.Attempts++
+	j.Attempted = time.Now().UnixNano()
 	if j.Started == 0 {
-		j.Started = time.Now().UnixNano()
+		j.Started = j.Attempted
 	}
 	err = s.update(ctx, &j)
 	s.mu.Unlock()
@@ -141,17 +142,26 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 		if j.Status == "succeeded" {
 			return
 		}
-		if ctx.Err() != nil && status != "unknown" {
-			status, message = "cancelled", "Review cancelled, superseded, timed out or configuration changed."
-			// A shutdown, such as a deploy, decides nothing about the review:
-			// recovery requeues undispatched work and publishes a review once
-			// its threads stop. Unless explicitly stopped, likewise keep a
-			// saved first review recoverable.
-			if errors.Is(context.Cause(ctx), context.Canceled) && j.Phase != "creating_check" {
-				status, message = "unknown", "Interrupted by a gateway restart; recovery finishes the review once its threads stop."
-			} else if j.Phase == "escalating" && j.Result != nil && !errors.Is(context.Cause(ctx), errStopped) {
-				status, message = "unknown", "Interrupted during the second review; recovery publishes the first review once its threads stop."
+		if ctx.Err() != nil {
+			shutdown, stopped := errors.Is(context.Cause(ctx), context.Canceled), errors.Is(context.Cause(ctx), errStopped)
+			// A timeout may still publish a saved first review; nothing else
+			// that a stop or timeout ended may publish later.
+			keepFirst := j.Phase == "escalating" && j.Result != nil && !stopped
+			if status != "unknown" {
+				status, message = "cancelled", "Review cancelled, superseded, timed out or configuration changed."
+				// A shutdown, such as a deploy, decides nothing about the review:
+				// recovery requeues undispatched work and publishes a review once
+				// its threads stop. Unless explicitly stopped, likewise keep a
+				// saved first review recoverable.
+				if shutdown && j.Phase != "creating_check" {
+					status, message = "unknown", "Interrupted by a gateway restart; recovery finishes the review once its threads stop."
+				} else if keepFirst {
+					status, message = "unknown", "Interrupted during the second review; recovery publishes the first review once its threads stop."
+				}
+			} else if !shutdown && !keepFirst {
+				message = "Stopped or timed out while Amp was running; recovery stops its thread and closes the check."
 			}
+			j.Stopped = !shutdown && !keepFirst
 		}
 		// If publishing might have succeeded, do not overwrite it or replay
 		// annotations. Leave a visible unknown outcome for recovery/operator.

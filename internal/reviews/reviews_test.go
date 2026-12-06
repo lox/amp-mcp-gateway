@@ -42,7 +42,7 @@ type fakeAmp struct {
 	stopped    bool
 	usageErr   error
 	projectErr error
-	launched   func(titles []string) ([]string, bool, error)
+	launched   func(titles []string) ([]listedThread, bool, error)
 	answer     string
 	modes      []string
 	mu         sync.Mutex
@@ -93,7 +93,7 @@ func (f *fakeAmp) Answer(context.Context, string, string) (string, error) {
 	return f.answer, nil
 }
 func (f *fakeAmp) Project(context.Context, string, string) error { return f.projectErr }
-func (f *fakeAmp) Launched(_ context.Context, _ string, titles []string, _ time.Time) ([]string, bool, error) {
+func (f *fakeAmp) Launched(_ context.Context, _ string, titles []string, _ time.Time) ([]listedThread, bool, error) {
 	if f.launched == nil {
 		return nil, false, nil
 	}
@@ -228,6 +228,12 @@ func newGitHub(t *testing.T) (*fakeGitHub, *GitHub) {
 				}
 			}
 			write(f.checks[id])
+		case parts[2] == "check-suites":
+			checks := []map[string]any{}
+			for _, c := range f.checks {
+				checks = append(checks, c)
+			}
+			write(map[string]any{"check_runs": checks})
 		case parts[2] == "commits":
 			checks := []map[string]any{}
 			if r.URL.Query().Get("filter") == "all" {
@@ -1016,17 +1022,22 @@ func TestLaunchWithoutThreadResolvesFromAmpThreadList(t *testing.T) {
 	settle := launchSettle
 	launchSettle = 0
 	t.Cleanup(func() { launchSettle = settle })
-	for _, found := range []bool{false, true} {
-		t.Run(fmt.Sprint("found-", found), func(t *testing.T) {
+	// found names the reviewer whose thread Amp lists: none, the first, or
+	// only an early second reviewer, which cannot stand in for the first.
+	for _, found := range []string{"none", "first", "second"} {
+		t.Run(found, func(t *testing.T) {
 			f, gh := newGitHub(t)
 			amp := &fakeAmp{}
 			// The CLI exits before its stream names a thread.
 			amp.execute = func(context.Context, string, Job, func(string) error) (string, error) { return "", errAmbiguous }
 			covered, titles := false, []string{}
-			amp.launched = func(listed []string) ([]string, bool, error) {
+			amp.launched = func(listed []string) ([]listedThread, bool, error) {
 				titles = listed
-				if found {
-					return []string{testThread}, covered, nil
+				switch found {
+				case "first":
+					return []listedThread{{ID: testThread, Title: listed[0]}}, covered, nil
+				case "second":
+					return []listedThread{{ID: testThread, Title: listed[1]}}, covered, nil
 				}
 				return nil, covered, nil
 			}
@@ -1048,15 +1059,18 @@ func TestLaunchWithoutThreadResolvesFromAmpThreadList(t *testing.T) {
 			}
 			// A listing that may not reach back to the launch cannot prove
 			// no thread exists, but a thread it does find counts.
-			if j := maintain(); j.Status != "unknown" || f.finished != 0 || found != (len(j.Threads) == 1) {
+			if j := maintain(); j.Status != "unknown" || f.finished != 0 || (found != "none") != (len(j.Threads) == 1) {
 				t.Fatalf("partial listing: %s, closes %d, threads %d", j.Status, f.finished, len(j.Threads))
 			}
 			covered = true
 			j := maintain()
-			if !slices.Contains(titles, "Review lox/repo#7 · "+j.ID[:8]) {
+			if want := "Review lox/repo#7 · " + j.ID[:8]; !slices.Equal(titles, []string{want, want + " · second"}) {
 				t.Fatalf("listed titles %q for job %s", titles, j.ID)
 			}
-			if found {
+			if found == "second" && (j.Escalation == nil || !slices.Equal(j.Escalation.Threads, []string{testThread})) {
+				t.Fatalf("second reviewer recorded as %+v", j.Escalation)
+			}
+			if found == "first" {
 				// The launch did start a thread: keep it for the usual recovery.
 				if j.Status != "unknown" || len(j.Threads) != 1 || j.Threads[0].ID != testThread || f.finished != 0 {
 					t.Fatalf("found thread not recorded: %s %+v, closes %d", j.Status, j.Threads, f.finished)
@@ -1066,7 +1080,9 @@ func TestLaunchWithoutThreadResolvesFromAmpThreadList(t *testing.T) {
 			if j.Status != "failed" || f.checks[j.CheckID]["conclusion"] != "failure" || f.finished != 1 {
 				t.Fatalf("status %s, conclusion %v, closes %d", j.Status, f.checks[j.CheckID]["conclusion"], f.finished)
 			}
-			maintain()
+			if got := maintain(); found == "second" && !got.Threads[0].Archived {
+				t.Fatal("orphaned second reviewer not archived")
+			}
 			if f.finished != 1 {
 				t.Fatal("check close resent")
 			}
@@ -1149,6 +1165,53 @@ func TestRestartMidReviewPublishesThreadAnswer(t *testing.T) {
 	}
 }
 
+func TestStoppedReviewNeverPublishesLateAnswer(t *testing.T) {
+	review, _ := (&fakeAmp{}).Execute(t.Context(), "", reviewMode, Job{}, func(string) error { return nil }, func(string, StreamUsage) {})
+	f, gh := newGitHub(t)
+	amp := &fakeAmp{}
+	var s *Service
+	amp.execute = func(ctx context.Context, _ string, j Job, onThread func(string) error) (string, error) {
+		if err := onThread(testThread); err != nil {
+			return "", err
+		}
+		// The owner cancels; the CLI detaches before a terminal result.
+		if err := s.Cancel(t.Context(), j.ID, false); err != nil {
+			return "", err
+		}
+		<-ctx.Done()
+		return "", errors.Join(errAmbiguous, ctx.Err())
+	}
+	s, _, _, _ = fixtureService(t, "user", amp, gh, semaphore.NewWeighted(4))
+	a := fixtureApp(t, "lox")
+	if err := s.Save(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, s, a, fixturePull("lox/repo", 44), "stop", "pull_request", "opened", nil)
+	if err := s.Step(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if j := history(t, s)[0]; j.Status != "unknown" || !j.Stopped || f.finished != 0 {
+		t.Fatalf("stopped review: %s, stopped %v, closes %d", j.Status, j.Stopped, f.finished)
+	}
+	// The detached thread is stopped at once rather than left to finish.
+	if err := s.Maintain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if j := history(t, s)[0]; !j.Threads[0].Archived || f.finished != 0 {
+		t.Fatalf("thread archived %v, closes %d", j.Threads[0].Archived, f.finished)
+	}
+	// It finished with a valid review anyway: close the check, publish nothing.
+	amp.stopped, amp.answer = true, review
+	if err := s.Maintain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	j := history(t, s)[0]
+	output, _ := f.checks[j.CheckID]["output"].(map[string]any)
+	if j.Status != "cancelled" || j.Result != nil || f.checks[j.CheckID]["conclusion"] != "cancelled" || output["annotations"] != nil {
+		t.Fatalf("late answer handled as %s, conclusion %v, output %v", j.Status, f.checks[j.CheckID]["conclusion"], output)
+	}
+}
+
 func TestRerunAllChecksRerunsLatestReview(t *testing.T) {
 	f, gh := newGitHub(t)
 	s, _, _, _ := fixtureService(t, "user", &fakeAmp{}, gh, semaphore.NewWeighted(4))
@@ -1163,7 +1226,8 @@ func TestRerunAllChecksRerunsLatestReview(t *testing.T) {
 	}
 	suite := func(app int64) func(map[string]any) {
 		return func(m map[string]any) {
-			m["check_suite"] = map[string]any{"head_sha": p.Head.SHA, "app": map[string]int64{"id": app}, "pull_requests": []map[string]int{{"number": p.Number}}}
+			// A fork's suite lists no pull requests.
+			m["check_suite"] = map[string]any{"id": 9, "head_sha": p.Head.SHA, "app": map[string]int64{"id": app}, "pull_requests": []any{}}
 		}
 	}
 	// Another App's suite is not this integration's to rerun.

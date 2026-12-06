@@ -35,17 +35,22 @@ type Executor interface {
 	Project(ctx context.Context, key, project string) error
 	// Launched lists threads with any of titles updated since. covered reports
 	// whether the listing reaches back to since, so no match proves none exists.
-	Launched(ctx context.Context, key string, titles []string, since time.Time) (ids []string, covered bool, err error)
+	Launched(ctx context.Context, key string, titles []string, since time.Time) (threads []listedThread, covered bool, err error)
 }
 
-// launchTitle names a job's threads uniquely, so recovery can find a thread
-// whose launch was interrupted before the stream named it.
-func launchTitle(j Job) string {
+// launchTitle names a job's threads uniquely, and each reviewer's apart, so
+// recovery can find a thread whose launch was interrupted before the stream
+// named it and know which reviewer it is.
+func launchTitle(j Job, mode string) string {
 	token := j.ID
 	if len(token) > 8 {
 		token = token[:8]
 	}
-	return "Review " + j.String() + " · " + token
+	title := "Review " + j.String() + " · " + token
+	if mode == escalationMode {
+		title += " · second"
+	}
+	return title
 }
 
 // CLI uses the same stream protocol as @ampcode/sdk, without a JS service.
@@ -109,7 +114,7 @@ func (c CLI) Execute(ctx context.Context, key, mode string, j Job, onThread func
 		}
 		args = append(args, "--execute", "--stream-json", "--orb-execute", "--mode", mode, "--no-archive-after-execute", "--log-file", "/dev/null")
 		if thread == "" {
-			args = append(args, "--project", j.Project, "--title", launchTitle(j), "--visibility", j.Visibility, "--label", "reviewbot")
+			args = append(args, "--project", j.Project, "--title", launchTitle(j, mode), "--visibility", j.Visibility, "--label", "reviewbot")
 		}
 		result, id, err := c.execute(ctx, key, mode, args, text, thread, onThread, onUsage)
 		if repaired && err != nil && ctx.Err() == nil {
@@ -315,11 +320,11 @@ func (c CLI) Project(ctx context.Context, key, project string) error {
 	return cmd.Run()
 }
 
-func (c CLI) Launched(ctx context.Context, key string, titles []string, since time.Time) ([]string, bool, error) {
+func (c CLI) Launched(ctx context.Context, key string, titles []string, since time.Time) ([]listedThread, bool, error) {
 	// The list is newest first. Page until a thread updated before since, or
 	// the end of the list, shows no newer thread is missing.
 	const limit, pages = 100, 10
-	var ids []string
+	var found []listedThread
 	var last time.Time
 	for page := 0; page < pages; page++ {
 		threads, err := c.threads(ctx, key, limit, page*limit)
@@ -332,35 +337,38 @@ func (c CLI) Launched(ctx context.Context, key string, titles []string, since ti
 			}
 			last = t.Updated
 			if t.Updated.Before(since) {
-				return c.recheck(ctx, key, titles, since, ids, page)
+				return c.recheck(ctx, key, titles, since, found, page)
 			}
-			if slices.Contains(titles, t.Title) && threadPattern.MatchString(t.ID) {
-				ids = append(ids, t.ID)
-			}
+			found = matchLaunched(found, t, titles, since)
 		}
 		if len(threads) < limit {
-			return c.recheck(ctx, key, titles, since, ids, page)
+			return c.recheck(ctx, key, titles, since, found, page)
 		}
 	}
-	return ids, false, nil
+	return found, false, nil
 }
 
-// recheck rereads the first page after a multi-page scan found nothing: a
-// thread updated during the scan moves to the top and could have been skipped.
-func (c CLI) recheck(ctx context.Context, key string, titles []string, since time.Time, ids []string, page int) ([]string, bool, error) {
-	if len(ids) > 0 || page == 0 {
-		return ids, true, nil
+// recheck rereads the first page after a multi-page scan: a thread updated
+// during the scan moves to the top and could have been skipped.
+func (c CLI) recheck(ctx context.Context, key string, titles []string, since time.Time, found []listedThread, page int) ([]listedThread, bool, error) {
+	if page == 0 {
+		return found, true, nil
 	}
 	threads, err := c.threads(ctx, key, 100, 0)
 	if err != nil {
 		return nil, false, err
 	}
 	for _, t := range threads {
-		if !t.Updated.Before(since) && slices.Contains(titles, t.Title) && threadPattern.MatchString(t.ID) {
-			ids = append(ids, t.ID)
-		}
+		found = matchLaunched(found, t, titles, since)
 	}
-	return ids, true, nil
+	return found, true, nil
+}
+
+func matchLaunched(found []listedThread, t listedThread, titles []string, since time.Time) []listedThread {
+	if t.Updated.Before(since) || !slices.Contains(titles, t.Title) || !threadPattern.MatchString(t.ID) || slices.ContainsFunc(found, func(f listedThread) bool { return f.ID == t.ID }) {
+		return found
+	}
+	return append(found, t)
 }
 
 type listedThread struct {

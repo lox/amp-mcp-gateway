@@ -20,11 +20,19 @@ type checkRun struct {
 // reach Amp before recovery lists threads. A variable only so tests can shorten it.
 var launchSettle = time.Minute
 
-// recoverLaunch resolves a launch that ended before the stream named a thread,
-// such as a CLI that exited on a bad project, key or network. Amp's thread
-// list decides it: a thread with the job's title is recorded for the usual
-// recovery; none, in a listing that reaches back past the launch, means no
-// review ran, so the job fails and the account resumes.
+// firstThread returns the index of the first reviewer's thread, or -1.
+func firstThread(j Job) int {
+	return slices.IndexFunc(j.Threads, func(t Thread) bool {
+		return j.Escalation == nil || !slices.Contains(j.Escalation.Threads, t.ID)
+	})
+}
+
+// recoverLaunch resolves a launch that ended before the stream named the first
+// reviewer's thread, such as a CLI that exited on a bad project, key or
+// network. Amp's thread list decides it: threads with the job's titles are
+// recorded by reviewer for the usual recovery; no first reviewer, in a listing
+// that reaches back past the launch, means no review ran, so the job fails and
+// the account resumes.
 func (s *Service) recoverLaunch(ctx context.Context, gh *githubSession, key string, j *Job, closed bool) error {
 	if j.Completed == 0 {
 		// A crash left no end time: start the settling wait from now.
@@ -34,27 +42,38 @@ func (s *Service) recoverLaunch(ctx context.Context, gh *githubSession, key stri
 	if time.Since(time.Unix(j.Completed, 0)) < launchSettle {
 		return nil
 	}
-	// Launches before job titles were unique used the bare title; treat any
-	// such thread active since the launch as possibly this job's.
-	titles := []string{launchTitle(*j), "Review " + j.String()}
-	ids, covered, err := s.amp.Launched(ctx, key, titles, time.Unix(0, j.Started))
+	first, second := launchTitle(*j, reviewMode), launchTitle(*j, escalationMode)
+	found, covered, err := s.amp.Launched(ctx, key, []string{first, second}, time.Unix(0, j.Started))
 	if err != nil {
 		return nil
 	}
-	if len(ids) > 0 {
-		for _, id := range ids {
-			j.Threads = append(j.Threads, Thread{ID: id})
+	added := false
+	for _, t := range found {
+		if slices.ContainsFunc(j.Threads, func(r Thread) bool { return r.ID == t.ID }) {
+			continue
 		}
-		return s.update(ctx, j)
+		if t.Title == second {
+			// Only an early second reviewer launches before the first is named.
+			if j.Escalation == nil {
+				j.Escalation = &Escalation{Early: true}
+			}
+			j.Escalation.Threads = append(j.Escalation.Threads, t.ID)
+		}
+		j.Threads, added = append(j.Threads, Thread{ID: t.ID}), true
 	}
-	if !covered {
+	if firstThread(*j) >= 0 || added || !covered {
+		if added {
+			return s.update(ctx, j)
+		}
 		return nil
 	}
 	message := "Amp did not start this review: no thread was created. Rerun it once the cause is fixed."
 	if !closed {
 		// Checkpoint first: a lost close is confirmed on a later pass, not resent.
-		j.Phase = "finishing"
-		if err := s.update(ctx, j); err != nil {
+		if err := s.checkpoint(ctx, j, "finishing"); err != nil {
+			if errors.Is(err, errUnauthorized) {
+				return nil // Paused or reconfigured: write nothing to GitHub.
+			}
 			return err
 		}
 		closing := *j
@@ -75,9 +94,7 @@ func (s *Service) recoverLaunch(ctx context.Context, gh *githubSession, key stri
 // a thread that ended without valid review JSON fails it. A thread export
 // that cannot be read leaves j for a later pass.
 func (s *Service) recoverAnswer(ctx context.Context, gh *githubSession, key string, j *Job) (bool, error) {
-	first := slices.IndexFunc(j.Threads, func(t Thread) bool {
-		return j.Escalation == nil || !slices.Contains(j.Escalation.Threads, t.ID)
-	})
+	first := firstThread(*j)
 	if first < 0 {
 		return true, nil
 	}
@@ -88,8 +105,10 @@ func (s *Service) recoverAnswer(ctx context.Context, gh *githubSession, key stri
 	result, err := ParseResult(text)
 	if err != nil {
 		// Checkpoint first: a lost close is confirmed on a later pass, not resent.
-		j.Phase = "finishing"
-		if err := s.update(ctx, j); err != nil {
+		if err := s.checkpoint(ctx, j, "finishing"); err != nil {
+			if errors.Is(err, errUnauthorized) {
+				return true, nil // Paused or reconfigured: write nothing to GitHub.
+			}
 			return true, err
 		}
 		message := "The review was interrupted, and its thread ended without a valid review. Rerun it."
@@ -151,7 +170,7 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 				break
 			}
 		}
-		if j.CheckID != 0 { // No Amp dispatch occurred before this checkpoint.
+		if j.CheckID != 0 && !j.Stopped { // No Amp dispatch occurred before this checkpoint.
 			j.Status = "queued"
 			if j.Attempts >= 3 {
 				j.Status = "unknown"
@@ -169,7 +188,7 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 	if check.ID != j.CheckID || check.ExternalID != j.ID || check.HeadSHA != j.HeadSHA || check.App.ID != a.AppID {
 		return nil
 	}
-	if j.Phase == "starting_thread" && len(j.Threads) == 0 {
+	if j.Phase == "starting_thread" && firstThread(*j) < 0 {
 		return s.recoverLaunch(ctx, gh, key, j, check.Status == "completed")
 	}
 	if check.Status != "completed" {
@@ -180,20 +199,24 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 		// A restart during escalation already saved the first review; once
 		// every thread has stopped, publish it alone. Any other restart, such
 		// as a deploy, leaves the review running remotely: once its threads
-		// stop, publish the first reviewer's answer.
-		if j.Phase != "starting_thread" && j.Phase != "reviewing" && j.Phase != "escalating" || len(j.Threads) == 0 {
+		// stop, publish the first reviewer's answer. An owner stop or timeout
+		// publishes nothing: stop its threads and close the check, including
+		// a check whose creation the stop left unknown.
+		dispatched := j.Phase == "starting_thread" || j.Phase == "reviewing" || j.Phase == "escalating"
+		if dispatched && len(j.Threads) == 0 || !dispatched && !(j.Stopped && j.Phase == "creating_check") {
 			return nil
 		}
 		current, err := gh.current(ctx, *j)
 		if err != nil {
 			return nil
 		}
-		publish := current && j.Phase == "escalating" && j.Result != nil
-		answer := current && !publish
+		publish := current && !j.Stopped && j.Phase == "escalating" && j.Result != nil
+		answer := current && !j.Stopped && !publish
 		// The CLI detaches on SIGTERM, leaving the remote thread working.
-		// Archiving it stops its executor: do so once the PR can no longer use
-		// the review, or when an answer is still pending past the job timeout.
-		expired := time.Since(time.Unix(0, j.Started)) > time.Duration(j.TimeoutMinutes)*time.Minute
+		// Archiving it stops its executor: do so once the review cannot be
+		// published, or when an answer is still pending past the attempt's
+		// job timeout.
+		expired := time.Since(time.Unix(0, max(j.Started, j.Attempted))) > time.Duration(j.TimeoutMinutes)*time.Minute
 		running, archived := false, false
 		for i := range j.Threads {
 			t := &j.Threads[i]
@@ -260,6 +283,9 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 			return err
 		}
 		status, message := "cancelled", "PR closed, draft or superseded during review; Amp thread confirmed stopped."
+		if j.Stopped {
+			message = "Review stopped or timed out; Amp thread confirmed stopped."
+		}
 		closing := *j
 		closing.Result = nil
 		if err := gh.finish(ctx, closing, "cancelled", message); err != nil {
