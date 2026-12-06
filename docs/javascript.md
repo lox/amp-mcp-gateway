@@ -25,7 +25,7 @@ save that review before any tool can be called. **Discard proposal** changes not
 An existing owner-managed bundle ID proposes a replacement, clearly marked on the
 review page; remote or operator-installed connections cannot be replaced. Approval
 replaces source and credential binding and pauses old tools until a fresh review.
-Proposals are immutable, expire after ten minutes, and are discarded on restart or
+Proposals are immutable, expire after 24 hours, and are discarded on restart or
 any saved catalogue change, including secret changes. At most 32 proposals per owner
 are retained, each limited to 1 MiB. Browser decisions apply the stored proposal,
 not form-supplied source or settings. Proposal and decision events are audited;

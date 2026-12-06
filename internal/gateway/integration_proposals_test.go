@@ -51,7 +51,7 @@ func proposeIntegrationPath(t *testing.T, session *mcp.ClientSession, in any) st
 		t.Fatal(err)
 	}
 	var out policyResult
-	if err := json.Unmarshal(raw, &out); err != nil || out.ReviewURL == "" || !out.Expires.After(time.Now()) {
+	if err := json.Unmarshal(raw, &out); err != nil || out.ReviewURL == "" || out.Expires.Before(time.Now().Add(23*time.Hour)) {
 		t.Fatalf("proposal result: %s %v", raw, err)
 	}
 	u, err := url.Parse(out.ReviewURL)

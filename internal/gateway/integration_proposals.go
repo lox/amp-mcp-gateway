@@ -62,7 +62,7 @@ func (g *Gateway) proposeIntegration(ctx context.Context, in integrationInput) (
 	if secret.ID == "" || !identity.allows(g.cfg.privateConnection(secret.ID)) {
 		return policyResult{}, errors.New("secret unavailable; ask the owner to confirm its ID in Secrets")
 	}
-	p := integrationProposal{Revision: digest(g.catalogue()), Expires: time.Now().Add(10 * time.Minute), Identity: identity, Bundle: in.Bundle, SecretRef: secret.ID}
+	p := integrationProposal{Revision: digest(g.catalogue()), Expires: time.Now().Add(proposalLifetime), Identity: identity, Bundle: in.Bundle, SecretRef: secret.ID}
 	replaceID := ""
 	for _, c := range g.cfg.Connections {
 		if c.ID == in.Bundle.ID {
@@ -84,7 +84,7 @@ func (g *Gateway) proposeIntegration(ctx context.Context, in integrationInput) (
 		}
 	}
 	if len(g.integrationProposals) >= 32 {
-		return policyResult{}, errors.New("too many integration proposals; wait ten minutes")
+		return policyResult{}, errors.New("too many pending integration proposals; they clear after 24 hours, on restart, or when the owner saves any configuration change")
 	}
 	ticket := rand.Text()
 	actor := "amp:" + identity.UserID + " · thread " + identity.ThreadID + " · proposal " + digest(ticket)
