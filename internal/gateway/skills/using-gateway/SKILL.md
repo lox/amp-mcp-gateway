@@ -10,7 +10,7 @@ The gateway exposes a reviewed catalogue, not every tool an upstream server migh
 - Search with a few literal terms. Every term must match the tool ID or description; this is not semantic search. Start with a service name, then narrow. An empty query returns the permitted catalogue and can be expensive.
 - Send exactly one call per `call_tools` request, with arguments matching the discovered schema. Choose a fresh 8–100 character `request_id` containing only letters, digits, `_` or `-` for each distinct intended operation.
 - Retain that ID before submission. If the response is lost, retrieve the same operation with `get_operation`; a new ID could execute the action twice.
-- `pending` means waiting for human browser approval, not success. Present the returned approval URL and poll `get_operation`. The agent cannot approve its own operation.
+- `pending` means waiting for human browser approval, not success. Present the returned approval URL. The agent cannot approve its own operation. Approval can take up to 24 hours, so do not poll for long: tell the user to send you the Continue prompt shown on the approval page once they decide, end your turn, and call `get_operation` when it arrives.
 - `unknown` means the action may have happened. Inspect the destination or ask the user before any retry. A successful HTTP response alone does not establish that the operation succeeded.
 
 Read [reference/operations.md](reference/operations.md) for request examples and operation states.

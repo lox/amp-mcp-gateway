@@ -20,7 +20,7 @@ Send this to `find_tools`, then use an exact returned `ID` and its current `Inpu
 
 Interpret the operation's `status`:
 
-- `pending`: approval is outstanding. Give the user `approval_url`; poll the same operation rather than resubmitting it.
+- `pending`: approval is outstanding. Give the user `approval_url` and never resubmit. Check briefly if the user is approving now; otherwise end your turn. After deciding, the approval page shows a Continue prompt like ``Gateway operation `note-create-001` is no longer waiting for approval. Call get_operation with that ID, then continue.`` for the user to send to this thread. Then call `get_operation` with that ID.
 - `ready` or `running`: queued or in flight. Continue checking the same operation.
 - `succeeded`: inspect the upstream result and report what it actually confirms.
 - `failed`, `denied` or `expired`: not success. Read the result/error and explain the issue before deciding what to do next.
