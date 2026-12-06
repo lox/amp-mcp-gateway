@@ -4,7 +4,32 @@ Owners can upload small JavaScript API adapters as ordinary gateway tools.
 They use the existing discovery, browser review, policies, standing grants, atomic
 operation claims and durable results. No MCP subprocess, container or Fly Machine
 is created per integration or call. This is source-only JavaScript, not Node.js or
-an arbitrary npm/MCP runner. Composition and agent-supplied code are not implemented.
+an arbitrary npm/MCP runner. Agents can propose source for owner review; composition
+and agent self-installation are not implemented.
+
+## Propose an adapter from Amp
+
+Call `propose_integration` with `bundle` (the upload format below) and `secret_ref`
+(a stored secret ID or unique display name). Exact IDs take precedence over names;
+ambiguous names are rejected. Never include a credential value. The owner must
+already have saved the secret in **Secrets**. Private secrets and private
+connections can only be proposed from a verified private solo thread.
+
+The tool returns `review_url` and `expires_at`, without installing or executing code.
+The owner opens the link to inspect the verified requester, resolved secret ID and
+label, broker injection field, HTTPS origin, source, schemas and exact HTTP grants
+(including pinned `Params`). **Install integration** saves only the secret reference
+and redirects to the existing **Tools & permissions** review. Refresh tools and
+save that review before any tool can be called. **Discard proposal** changes nothing.
+
+An existing owner-managed bundle ID proposes a replacement, clearly marked on the
+review page; remote or operator-installed connections cannot be replaced. Approval
+replaces source and credential binding and pauses old tools until a fresh review.
+Proposals are immutable, expire after ten minutes, and are discarded on restart or
+any saved catalogue change, including secret changes. At most 32 proposals per owner
+are retained, each limited to 1 MiB. Browser decisions apply the stored proposal,
+not form-supplied source or settings. Proposal and decision events are audited;
+code and credential values are not written into those events.
 
 ## Upload an adapter
 
@@ -58,7 +83,7 @@ are rejected. Disable and remove use the standard connection controls.
 
 Discovery and connection tests do not execute the bundle or contact the API.
 The example is exercised against a fake provider; live GitHub consent and writes
-have not been validated. There is no browser editor, agent installation API,
+have not been validated. There is no browser editor, agent self-installation,
 version-history/rollback UI, OAuth, npm or composition.
 
 ### Stored-secret authorization

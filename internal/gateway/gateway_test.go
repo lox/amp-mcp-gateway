@@ -367,7 +367,7 @@ func TestMCPProtocolAndApprovalUI(t *testing.T) {
 	}
 	defer session.Close()
 	tools, err := session.ListTools(t.Context(), nil)
-	if err != nil || len(tools.Tools) != 4 {
+	if err != nil || len(tools.Tools) != 5 {
 		t.Fatalf("tools %#v %v", tools, err)
 	}
 	proposal, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "propose_policy_changes", Arguments: policyInput{Changes: []policyChange{{Connection: "notes", Default: "deny"}}}})

@@ -121,7 +121,7 @@ account-specific names. No directory-read extension is advertised.
 
 An extension-aware Amp client can list these alongside its other skills, using
 its gateway connection label as the namespace. Clients without skills support
-continue using the same four tools; no new tool or alternate execution path is
+continue using the same tools; no new tool or alternate execution path is
 introduced. After upgrading the gateway, let the client's normal server catalogue
 sync run. If skills are absent, check the advertised capabilities and `skills/list`
 with the same connection and identity before assuming a client rollout problem.
@@ -360,7 +360,10 @@ For a read-only trial, upload the [Namecheap XML API adapter](../examples/namech
      examples/namecheap.json > namecheap-upload.json
    ```
 
-3. Save the Namecheap `ApiKey` under **Secrets**, then select it when uploading
+3. Save the Namecheap `ApiKey` under **Secrets**, then have Amp call
+   [`propose_integration`](javascript.md#propose-an-adapter-from-amp) with the packaged
+   JSON as `bundle` and the secret ID or unique label as `secret_ref`. Open the
+   returned link and review/install it. Alternatively, select the secret when uploading
    `namecheap-upload.json` under **Integrations → JavaScript**. See
    [stored-secret authorization](javascript.md#stored-secret-authorization).
    `Auth: {"Form": "ApiKey"}`
