@@ -2,6 +2,7 @@
 package upstream
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
@@ -145,7 +146,9 @@ func New(baseURL string, connections []Connection, store TokenStore) (*Manager, 
 				return nil, err
 			}
 			var definition jsintegration.Definition
-			if err := json.Unmarshal(b, &definition); err != nil {
+			decoder := json.NewDecoder(bytes.NewReader(b))
+			decoder.UseNumber() // Cloning must preserve the reviewed artifact's numeric bytes.
+			if err := decoder.Decode(&definition); err != nil {
 				return nil, err
 			}
 			if err := definition.Validate(); err != nil {
