@@ -1693,6 +1693,9 @@
   :where(html.dashboard) .split-button > button {
     @apply rounded-r-none;
   }
+  :where(html.dashboard) .trust-covers {
+    @apply font-normal text-muted;
+  }
   :where(html.dashboard) .split-menu summary {
     @apply flex items-center h-full px-3 cursor-pointer list-none rounded-r-[6px];
     border-left-color: #c3c9d2;

@@ -496,6 +496,34 @@ func (g *Gateway) getOperation(ctx context.Context, id string) (store.Operation,
 	return o, nil
 }
 
+// boundTool returns o's tool and JavaScript artifact binding, and whether o
+// still matches the live catalogue, policy and connection configuration it was
+// submitted under. Callers hold g.mu.
+func (g *Gateway) boundTool(o store.Operation) (Tool, string, bool) {
+	t, ok := g.tools[o.Tool]
+	// A binary without disabled connections can queue calls during a rollback.
+	ok = ok && !g.cfg.disabledConnection(t.Connection)
+	expectedBinding := ""
+	valid := false
+	_, native := g.integration(t.Connection)
+	if ok && t.Policy != "deny" && !native && t.Artifact == g.javascriptArtifact(t.Connection) {
+		expectedBinding = g.javascriptArtifact(t.Connection)
+		valid = g.bindingWith(t, expectedBinding) == o.Binding
+	} else if ok && t.Policy != "deny" && native {
+		valid = g.bindingWith(t, "") == o.Binding
+	}
+	if valid && o.ConnectionBinding != "" {
+		valid = g.connectionBindingWith(t.Connection, expectedBinding) == o.ConnectionBinding
+	}
+	return t, expectedBinding, valid
+}
+
+// currentOperation reports whether o could still dispatch. Callers hold g.mu.
+func (g *Gateway) currentOperation(o store.Operation) bool {
+	_, _, ok := g.boundTool(o)
+	return ok
+}
+
 // Run executes persisted requests serially until ctx is cancelled. It never retries dispatch.
 func (g *Gateway) Run(ctx context.Context) error {
 	timer := time.NewTimer(0) // Drain persisted ready work on startup.
@@ -521,21 +549,8 @@ func (g *Gateway) Run(ctx context.Context) error {
 			}
 			timer.Reset(0) // Continue draining after this operation, including denials.
 			g.mu.RLock()
-			t, ok := g.tools[o.Tool]
-			// A binary without disabled connections can queue calls during a rollback.
-			ok = ok && !g.cfg.disabledConnection(t.Connection)
-			expectedBinding := ""
-			valid := false
+			t, expectedBinding, valid := g.boundTool(o)
 			integration, native := g.integration(t.Connection)
-			if ok && t.Policy != "deny" && !native && t.Artifact == g.javascriptArtifact(t.Connection) {
-				expectedBinding = g.javascriptArtifact(t.Connection)
-				valid = g.bindingWith(t, expectedBinding) == o.Binding
-			} else if ok && t.Policy != "deny" && native {
-				valid = g.bindingWith(t, "") == o.Binding
-			}
-			if valid && o.ConnectionBinding != "" {
-				valid = g.connectionBindingWith(t.Connection, expectedBinding) == o.ConnectionBinding
-			}
 			g.mu.RUnlock()
 			if !valid {
 				if err := g.store.Finish(ctx, o, "denied", nil); err != nil {
@@ -584,6 +599,15 @@ func (g *Gateway) Run(ctx context.Context) error {
 	}
 }
 
+// trustOptions are the receipt card's "Approve & trust" choices. Approve once
+// covers only the request. Trusting the thread or project also saves a
+// standing approval, until revoked, for every tool on the connection or (with
+// the -tool variants) for this tool only.
+var trustOptions = map[string]store.ApprovalOptions{
+	"thread": {Breadth: "connection", Scope: "thread", Expiry: "never"}, "project": {Breadth: "connection", Scope: "project", Expiry: "never"},
+	"thread-tool": {Breadth: "tool", Scope: "thread", Expiry: "never"}, "project-tool": {Breadth: "tool", Scope: "project", Expiry: "never"},
+}
+
 // UI returns the owner-authenticated server-rendered review and audit interface.
 func (g *Gateway) UI(auth *browserauth.Auth, m *upstream.Manager) http.Handler {
 	mux := http.NewServeMux()
@@ -624,13 +648,6 @@ func (g *Gateway) UI(auth *browserauth.Auth, m *upstream.Manager) http.Handler {
 				http.Error(w, "Invalid approval.", 400)
 				return
 			}
-			// Approve covers only this request. Trusting the thread or project also
-			// saves a standing approval, until revoked, for every tool on the
-			// connection or (with the -tool variants) for this tool only.
-			trusts := map[string]store.ApprovalOptions{
-				"thread": {Breadth: "connection", Scope: "thread"}, "project": {Breadth: "connection", Scope: "project"},
-				"thread-tool": {Breadth: "tool", Scope: "thread"}, "project-tool": {Breadth: "tool", Scope: "project"},
-			}
 			switch trust := r.Form.Get("trust"); trust {
 			case "", "once":
 				err = g.store.Decide(r.Context(), r.PathValue("id"), actor, true)
@@ -641,9 +658,11 @@ func (g *Gateway) UI(auth *browserauth.Auth, m *upstream.Manager) http.Handler {
 					http.Error(w, "This approval page is out of date. Reload it and review again.", http.StatusBadRequest)
 					return
 				}
-				options := trusts[trust]
-				options.Expiry = "never"
-				err = g.store.ApproveWithOptions(r.Context(), r.PathValue("id"), actor, options)
+				// Approving the other pending requests the new trust covers uses the
+				// worker's dispatch check, so changed or blocked tools stay pending.
+				g.mu.RLock()
+				_, err = g.store.ApproveWithOptions(r.Context(), r.PathValue("id"), actor, trustOptions[trust], g.currentOperation)
+				g.mu.RUnlock()
 			default:
 				http.Error(w, "Invalid approval.", http.StatusBadRequest)
 				return
@@ -782,6 +801,17 @@ func (g *Gateway) operation(w http.ResponseWriter, r *http.Request) {
 		data["ToolName"] = strings.TrimPrefix(o.Tool, o.Connection+".")
 		data["Requested"] = time.Unix(o.Created, 0)
 		data["ExpiresIn"] = remaining(time.Until(time.Unix(o.Expires, 0)))
+		covers := map[string]int{}
+		g.mu.RLock()
+		for trust, options := range trustOptions {
+			// The count is advisory. Options the request's identity cannot
+			// support are not offered, and a failed read shows no count.
+			if n, err := g.store.PendingCoveredBy(r.Context(), o.ID, options, g.currentOperation); err == nil {
+				covers[trust] = n
+			}
+		}
+		g.mu.RUnlock()
+		data["TrustCovers"] = covers
 	}
 	data["ActorNames"] = g.actorNames(r)
 	w.Header().Set("Vary", "HX-Request")

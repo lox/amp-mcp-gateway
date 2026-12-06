@@ -1,11 +1,14 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strings"
 	"testing"
+	"time"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -115,7 +118,7 @@ func TestConnectionApprovalCatalogueBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.ApproveWithOptions(t.Context(), first.ID, "owner", store.ApprovalOptions{Breadth: "connection", Scope: "project", Expiry: "never"}); err != nil {
+	if _, err := s.ApproveWithOptions(t.Context(), first.ID, "owner", store.ApprovalOptions{Breadth: "connection", Scope: "project", Expiry: "never"}, nil); err != nil {
 		t.Fatal(err)
 	}
 	in := input("cross-tool", "different")
@@ -142,5 +145,70 @@ func TestConnectionApprovalCatalogueBinding(t *testing.T) {
 	await(t, s, queued.ID, "denied")
 	if b.calls.Load() != 0 {
 		t.Fatal("old catalogue consent dispatched")
+	}
+}
+
+func TestTrustApprovesCoveredPendingRequests(t *testing.T) {
+	g, s, b := fixture(t)
+	g.cfg.AmpUserID = "user-owner"
+	thread := ampIdentity{Subject: "amp:user-owner", UserID: "user-owner", ThreadID: "T-01a0b6d8-e50f-7723-941c-60bca63723ba", ProjectID: "project"}
+	ctx := withAmpIdentity(t.Context(), thread)
+	// Same tool binding, but submitted before the catalogue gained a tool, so
+	// its connection binding no longer matches and dispatch would deny it.
+	stale, err := g.submit(ctx, input("old-catalogue", "stale"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	second := g.cfg.Tools[0]
+	second.ID, second.Name = "notes.delete", "delete"
+	g.cfg.Tools = append(g.cfg.Tools, second)
+	if g, err = New(g.cfg, s, b); err != nil {
+		t.Fatal(err)
+	}
+	submit := func(ctx context.Context, id, tool string) store.Operation {
+		in := input(id, id)
+		if tool != "" {
+			in.Calls[0].ToolID = tool
+		}
+		o, err := g.submit(ctx, in)
+		if err != nil || o.Status != "pending" {
+			t.Fatalf("%s = %s: %v", id, o.Status, err)
+		}
+		return o
+	}
+	trigger := submit(ctx, "trust-trigger", "")
+	submit(ctx, "same-tool", "")
+	submit(ctx, "other-tool", second.ID)
+	other := thread
+	other.ThreadID = "T-01a0b6d8-e50f-7723-941c-60bca63723bb"
+	submit(withAmpIdentity(t.Context(), other), "other-thread", "")
+
+	h, cookie := adminUI(t, g, nil)
+	page := formRequest(h, cookie, "GET", "/operations/"+trigger.ID, nil).Body.String()
+	// Trusting the tool covers one sibling; the connection also covers the
+	// other tool. Neither covers the stale request or another thread.
+	for _, want := range []string{
+		`value="thread-tool">Approve &amp; trust write for this thread<span class="trust-covers" title="Also approves 1 other pending request this trust covers"> · +1 pending</span>`,
+		`value="thread">Approve &amp; trust all notes tools for this thread<span class="trust-covers" title="Also approves 2 other pending requests this trust covers"> · +2 pending</span>`,
+		`value="project">Approve &amp; trust all notes tools for this project<span class="trust-covers" title="Also approves 3 other pending requests this trust covers"> · +3 pending</span>`,
+	} {
+		if !strings.Contains(page, want) {
+			t.Fatalf("card missing %q", want)
+		}
+	}
+	if w := formRequest(h, cookie, "POST", "/operations/"+trigger.ID+"/approve", url.Values{"trust": {"thread-tool"}}); w.Code != 303 {
+		t.Fatalf("approve = %d: %s", w.Code, w.Body.String())
+	}
+	for id, want := range map[string]string{"trust-trigger": "ready", "same-tool": "ready", "other-tool": "pending", "other-thread": "pending", stale.ID: "pending"} {
+		if o, err := s.Get(t.Context(), id); err != nil || o.Status != want {
+			t.Errorf("%s = %s, want %s: %v", id, o.Status, want, err)
+		}
+	}
+	requests, _, err := s.Audit(t.Context(), store.AuditFilter{Query: "same-tool", Until: time.Now().Unix() + 1})
+	if err != nil || len(requests) != 1 {
+		t.Fatalf("audit = %+v %v", requests, err)
+	}
+	if got := auditEvent(requests[0], len(requests[0].Events)-1); got != "Approved by new standing thread approval" {
+		t.Fatalf("audit says %q", got)
 	}
 }
