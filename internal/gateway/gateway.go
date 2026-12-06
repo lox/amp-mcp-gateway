@@ -18,6 +18,7 @@ import (
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -676,6 +677,7 @@ func (g *Gateway) UI(auth *browserauth.Auth, m *upstream.Manager) http.Handler {
 		}
 		http.Redirect(w, r, "/operations/"+r.PathValue("id"), 303)
 	})
+	mux.HandleFunc("POST /approvals/bulk", g.bulkDecide)
 	mux.HandleFunc("POST /approval-grants/{id}/revoke", func(w http.ResponseWriter, r *http.Request) {
 		if err := g.store.RevokeApprovalGrant(r.Context(), r.PathValue("id"), browserActor(r)); err != nil {
 			http.Error(w, "Approval unavailable or already revoked.", 409)
@@ -686,12 +688,79 @@ func (g *Gateway) UI(auth *browserauth.Auth, m *upstream.Manager) http.Handler {
 	return auth.Require(http.NewCrossOriginProtection().Handler(mux))
 }
 
+// bulkDecide approves once or denies each selected request through the same
+// store decision as its own review card. Requests decided elsewhere or expired
+// in the meantime are skipped and counted.
+func (g *Gateway) bulkDecide(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid selection.", http.StatusBadRequest)
+		return
+	}
+	decision := r.PostForm.Get("decision")
+	if decision != "approve" && decision != "deny" {
+		http.Error(w, "Invalid decision.", http.StatusBadRequest)
+		return
+	}
+	ids := slices.Compact(slices.Sorted(slices.Values(r.PostForm["id"])))
+	if len(ids) == 0 || len(ids) > 100 {
+		http.Error(w, "Select between 1 and 100 requests.", http.StatusBadRequest)
+		return
+	}
+	actor := browserActor(r)
+	count, skipped := 0, 0
+	for _, id := range ids {
+		if err := g.store.Decide(r.Context(), id, actor, decision == "approve"); err != nil {
+			skipped++
+			continue
+		}
+		count++
+	}
+	decided := map[string]string{"approve": "approved", "deny": "denied"}[decision]
+	http.Redirect(w, r, fmt.Sprintf("/approvals?decided=%s&count=%d&skipped=%d", decided, count, skipped), http.StatusSeeOther)
+}
+
+// selectGroup is a quick selection of pending requests sharing a connection or thread.
+type selectGroup struct {
+	Kind, Value string
+	Count       int
+}
+
+// selectGroups lists connections and threads that more than one, but not
+// every, pending request shares, in first-seen order.
+func selectGroups(pending []store.OperationSummary) []selectGroup {
+	var groups []selectGroup
+	index := map[[2]string]int{}
+	for _, o := range pending {
+		for _, key := range [][2]string{{"connection", o.Connection}, {"thread", o.AmpThreadID}} {
+			if key[1] == "" {
+				continue
+			}
+			if i, ok := index[key]; ok {
+				groups[i].Count++
+				continue
+			}
+			index[key] = len(groups)
+			groups = append(groups, selectGroup{Kind: key[0], Value: key[1], Count: 1})
+		}
+	}
+	return slices.DeleteFunc(groups, func(g selectGroup) bool { return g.Count < 2 || g.Count == len(pending) })
+}
+
 func (g *Gateway) dashboard(w http.ResponseWriter, r *http.Request, m *upstream.Manager) {
 	data := map[string]any{"Section": strings.TrimPrefix(r.URL.Path, "/")}
 	var err error
 	switch r.URL.Path {
 	case "/approvals":
-		data["Operations"], err = g.store.ListStatus(r.Context(), "pending")
+		var pending []store.OperationSummary
+		pending, err = g.store.ListStatus(r.Context(), "pending")
+		data["Operations"], data["SelectGroups"] = pending, selectGroups(pending)
+		q := r.URL.Query()
+		if decided := q.Get("decided"); decided == "approved" || decided == "denied" {
+			count, _ := strconv.Atoi(q.Get("count"))
+			skipped, _ := strconv.Atoi(q.Get("skipped"))
+			data["Bulk"] = map[string]any{"Decided": decided, "Count": count, "Skipped": skipped}
+		}
 	case "/approval-grants":
 		data["ApprovalGrants"], err = g.store.ApprovalGrants(r.Context())
 	case "/connections":
@@ -719,6 +788,7 @@ func (g *Gateway) dashboard(w http.ResponseWriter, r *http.Request, m *upstream.
 		w.Header().Set("Vary", "HX-Request")
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Header.Get("HX-Request") == "true" {
+			data["AmpNames"] = g.ampNames(r, data)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			if err := page.ExecuteTemplate(w, "operations-list", data); err != nil {
 				slog.Error("render live list", "error", err)
@@ -843,8 +913,20 @@ func (g *Gateway) render(w http.ResponseWriter, r *http.Request, data map[string
 	data["AccountPage"] = g.cfg.AccountPage
 	data["User"] = browserauth.User(r.Context())
 	data["ActorNames"] = g.actorNames(r)
-	data["AmpNames"] = browserauth.AmpNames{}
+	data["AmpNames"] = g.ampNames(r, data)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := page.Execute(w, data); err != nil {
+		slog.Error("render page", "error", err)
+	}
+}
+
+// ampNames labels the verified project and thread IDs that data shows.
+func (g *Gateway) ampNames(r *http.Request, data map[string]any) browserauth.AmpNames {
 	var projects, threads []string
+	operations, _ := data["Operations"].([]store.OperationSummary)
+	for _, o := range operations {
+		projects, threads = append(projects, o.AmpProjectID), append(threads, o.AmpThreadID)
+	}
 	if op, _ := data["Operation"].(store.Operation); op.AmpThreadID != "" {
 		projects, threads = append(projects, op.AmpProjectID), append(threads, op.AmpThreadID)
 	}
@@ -860,10 +942,7 @@ func (g *Gateway) render(w http.ResponseWriter, r *http.Request, data map[string
 		}
 	}
 	if g.AmpNames != nil && len(projects)+len(threads) > 0 {
-		data["AmpNames"] = g.AmpNames(r.Context(), projects, threads)
+		return g.AmpNames(r.Context(), projects, threads)
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := page.Execute(w, data); err != nil {
-		slog.Error("render page", "error", err)
-	}
+	return browserauth.AmpNames{}
 }

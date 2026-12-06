@@ -843,6 +843,11 @@ before contacting the upstream, then records its outcome and audit event togethe
   human approver under the new standing approval, so revoking it before they are
   claimed denies them. The card warns when Amp reports a multiplayer thread or one that
   non-owners can influence.
+- The **Needs approval** list can approve once or deny several requests together:
+  select them one by one, all of them, or every request from one connection or
+  thread. Each request is decided separately, exactly as on its own card;
+  requests decided elsewhere or expired in the meantime are skipped and counted.
+  Bulk actions never save trust. Rows flag threads other people can influence.
 - The pending operation expires ten minutes after submission, including time spent
   queued. Restarting does not extend consent. Exact-call and tool-wide grants saved
   earlier remain valid and revocable: exact matching ignores object key order and

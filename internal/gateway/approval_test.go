@@ -212,3 +212,54 @@ func TestTrustApprovesCoveredPendingRequests(t *testing.T) {
 		t.Fatalf("audit says %q", got)
 	}
 }
+
+func TestBulkDecisions(t *testing.T) {
+	g, s, _ := fixture(t)
+	g.cfg.AmpUserID = "user-owner"
+	thread := ampIdentity{Subject: "amp:user-owner", UserID: "user-owner", ThreadID: "T-01a0b6d8-e50f-7723-941c-60bca63723ba", ProjectID: "project"}
+	other := thread
+	other.ThreadID = "T-01a0b6d8-e50f-7723-941c-60bca63723bb"
+	for id, identity := range map[string]ampIdentity{"bulk-one": thread, "bulk-two": thread, "bulk-other": other, "bulk-decided": other} {
+		if _, err := g.submit(withAmpIdentity(t.Context(), identity), input(id, id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Decide(t.Context(), "bulk-decided", "owner", false); err != nil {
+		t.Fatal(err)
+	}
+	h, cookie := adminUI(t, g, nil)
+	// Only the thread two requests share is a useful group: every request
+	// shares the connection, and the other thread has one pending request.
+	page := formRequest(h, cookie, "GET", "/approvals", nil).Body.String()
+	if !strings.Contains(page, `data-select="thread" data-value="`+thread.ThreadID+`">Thread `+thread.ThreadID+` (2)</button>`) ||
+		strings.Contains(page, `data-select="connection"`) || strings.Contains(page, `data-value="`+other.ThreadID+`"`) {
+		t.Fatalf("unexpected quick selections:\n%s", page)
+	}
+	for _, values := range []url.Values{{"decision": {"approve"}}, {"decision": {"trust"}, "id": {"bulk-one"}}} {
+		if w := formRequest(h, cookie, "POST", "/approvals/bulk", values); w.Code != 400 {
+			t.Fatalf("%v = %d", values, w.Code)
+		}
+	}
+	w := formRequest(h, cookie, "POST", "/approvals/bulk", url.Values{"decision": {"approve"}, "id": {"bulk-one", "bulk-two", "bulk-decided", "bulk-one"}})
+	if w.Code != 303 || w.Header().Get("Location") != "/approvals?decided=approved&count=2&skipped=1" {
+		t.Fatalf("bulk approve = %d %s", w.Code, w.Header().Get("Location"))
+	}
+	for id, want := range map[string]string{"bulk-one": "ready", "bulk-two": "ready", "bulk-other": "pending", "bulk-decided": "denied"} {
+		if o, err := s.Get(t.Context(), id); err != nil || o.Status != want {
+			t.Errorf("%s = %s, want %s: %v", id, o.Status, want, err)
+		}
+	}
+	if events, err := s.OperationEvents(t.Context(), "bulk-one"); err != nil || len(events) != 2 || events[0].Kind != "ready" || events[0].Actor == "" {
+		t.Fatalf("bulk approval not audited: %+v %v", events, err)
+	}
+	if body := formRequest(h, cookie, "GET", "/approvals?decided=approved&count=2&skipped=1", nil).Body.String(); !strings.Contains(body, "Approved 2 requests. 1 skipped: already decided or expired.") {
+		t.Fatal("bulk result not shown")
+	}
+	w = formRequest(h, cookie, "POST", "/approvals/bulk", url.Values{"decision": {"deny"}, "id": {"bulk-other"}})
+	if w.Code != 303 || w.Header().Get("Location") != "/approvals?decided=denied&count=1&skipped=0" {
+		t.Fatalf("bulk deny = %d %s", w.Code, w.Header().Get("Location"))
+	}
+	if o, _ := s.Get(t.Context(), "bulk-other"); o.Status != "denied" {
+		t.Fatalf("bulk-other = %s", o.Status)
+	}
+}

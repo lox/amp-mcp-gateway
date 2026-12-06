@@ -566,7 +566,7 @@ func (s *Store) Submit(ctx context.Context, o Operation) (Operation, error) {
 	if err = event(ctx, tx, o.ID, o.Status, actor); err != nil {
 		return o, err
 	}
-	if err := s.saveSummary(ctx, tx, OperationSummary{ID: o.ID, Tool: o.Tool, Account: o.Account, Connection: o.Connection, AmpUserID: o.AmpUserID, ApprovalScope: o.ApprovalScope, ApprovalGrantSource: o.ApprovalGrantSource}); err != nil {
+	if err := s.saveSummary(ctx, tx, summary(o)); err != nil {
 		return o, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -675,7 +675,7 @@ func (s *Store) approveByGrant(ctx context.Context, tx *sql.Tx, o Operation, g A
 	if n, err := r.RowsAffected(); err != nil || n != 1 {
 		return errors.Join(err, fmt.Errorf("operation %s no longer awaiting approval", o.ID))
 	}
-	if err := s.saveSummary(ctx, tx, OperationSummary{ID: o.ID, Tool: o.Tool, Account: o.Account, Connection: o.Connection, AmpUserID: o.AmpUserID, ApprovalScope: o.ApprovalScope, ApprovalGrantSource: o.ApprovalGrantSource}); err != nil {
+	if err := s.saveSummary(ctx, tx, summary(o)); err != nil {
 		return err
 	}
 	return event(ctx, tx, o.ID, "ready", actor)
