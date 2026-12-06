@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"encoding/json"
 	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"net/url"
@@ -63,8 +64,13 @@ func LoadCatalogue(ctx context.Context, cfg *Config, s *store.Store) error {
 	hadEmbeddedSecrets := false
 	if raw != nil {
 		var persisted persistedCatalogue
-		if err := json.Unmarshal(raw, &persisted); err != nil {
+		decoder := json.NewDecoder(bytes.NewReader(raw))
+		decoder.UseNumber() // Reloads must preserve reviewed JavaScript artifact bindings.
+		if err := decoder.Decode(&persisted); err != nil {
 			return err
+		}
+		if decoder.Decode(new(any)) != io.EOF {
+			return errors.New("invalid stored catalogue")
 		}
 		c = catalogue{
 			Connections: persisted.Connections, Integrations: append(persisted.Integrations, persisted.Secrets...),

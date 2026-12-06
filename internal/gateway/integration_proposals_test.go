@@ -22,6 +22,7 @@ func integrationFixture(t *testing.T) (*Gateway, http.Handler, *http.Cookie, *mc
 	if err != nil {
 		t.Fatal(err)
 	}
+	g.backend = m
 	h, cookie := adminUI(t, g, m)
 	mcpHandler, _ := g.DemoHandlers("proposal-test-token")
 	server := httptest.NewServer(mcpHandler)
@@ -58,6 +59,95 @@ func proposeIntegrationPath(t *testing.T, session *mcp.ClientSession, in any) st
 		t.Fatal(err)
 	}
 	return u.Path
+}
+
+func TestIntegrationProposalNumericSchemas(t *testing.T) {
+	for _, bound := range []struct{ keyword, number string }{
+		{"minimum", "1"},
+		{"minimum", "1.0"},
+		{"minimum", "1e0"},
+		{"minimum", "1.5"},
+		{"maximum", "9007199254740993"},
+	} {
+		for _, restart := range []bool{false, true} {
+			state := "installed"
+			if restart {
+				state = "reloaded"
+			}
+			t.Run(bound.number+"/"+state, func(t *testing.T) {
+				g, h, cookie, session, in := integrationFixture(t)
+				in.Bundle.Source = `export function list(args) { return {page: args.page}; }`
+				tool := &in.Bundle.Tools[0]
+				tool.HTTP = nil
+				tool.InputSchema = map[string]any{"type": "object", "properties": map[string]any{
+					"page": map[string]any{"type": "integer", bound.keyword: json.Number(bound.number)},
+				}, "required": []any{"page"}}
+				tool.OutputSchema = tool.InputSchema
+				path := proposeIntegrationPath(t, session, in)
+				if w := formRequest(h, cookie, "POST", path+"/install", nil); w.Code != 303 {
+					t.Fatalf("install: %d %s", w.Code, w.Body.String())
+				}
+				w := formRequest(h, cookie, "POST", "/connections/custom/discover", url.Values{"skip_jev": {"true"}})
+				match := regexp.MustCompile(`name="ticket" value="([^"]+)"`).FindStringSubmatch(w.Body.String())
+				if w.Code != 200 || len(match) != 2 {
+					t.Fatalf("discover: %d %s", w.Code, w.Body.String())
+				}
+				w = formRequest(h, cookie, "POST", "/connections/custom/tools", url.Values{"ticket": {match[1]}, "default_policy": {"allow"}, "policy_0": {"allow"}})
+				if w.Code != 303 {
+					t.Fatalf("review: %d %s", w.Code, w.Body.String())
+				}
+				if restart {
+					cfg := g.cfg
+					cfg.Connections = nil // Managed installations come from the saved catalogue, not startup files.
+					if err := LoadCatalogue(t.Context(), &cfg, g.store); err != nil {
+						t.Fatal(err)
+					}
+					manager, err := upstream.New(cfg.BaseURL, cfg.UpstreamConnections(), g.store)
+					if err != nil {
+						t.Fatal(err)
+					}
+					g, err = New(cfg, g.store, manager)
+					if err != nil {
+						t.Fatal(err)
+					}
+					handler, _ := g.DemoHandlers("proposal-test-token")
+					server := httptest.NewServer(handler)
+					t.Cleanup(server.Close)
+					client := mcp.NewClient(&mcp.Implementation{Name: "reloaded-proposal-client", Version: "1"}, nil)
+					session, err = client.Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: server.URL, HTTPClient: &http.Client{Transport: bearer{"proposal-test-token"}}, MaxRetries: -1, DisableStandaloneSSE: true}, nil)
+					if err != nil {
+						t.Fatal(err)
+					}
+					t.Cleanup(func() { session.Close() })
+				}
+				runWorker(t, g)
+				result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "call_tools", Arguments: map[string]any{
+					"request_id": "numeric-schema-call", "calls": []any{map[string]any{"tool_id": "custom.list", "arguments": map[string]any{"page": 2}}},
+				}})
+				if err != nil || result.IsError {
+					t.Fatalf("call: %v %v", result, err)
+				}
+				// The first invocation compiles Wasm, which is slower under the race detector.
+				deadline := time.Now().Add(30 * time.Second)
+				operation, err := g.store.Get(t.Context(), "numeric-schema-call")
+				for err == nil && (operation.Status == "ready" || operation.Status == "running") && time.Now().Before(deadline) {
+					time.Sleep(10 * time.Millisecond)
+					operation, err = g.store.Get(t.Context(), "numeric-schema-call")
+				}
+				if err != nil || operation.Status != "succeeded" {
+					t.Fatalf("execution: status=%s result=%s err=%v", operation.Status, operation.Result, err)
+				}
+				var output struct{ Content []struct{ Text string } }
+				if err := json.Unmarshal(operation.Result, &output); err != nil || len(output.Content) != 1 {
+					t.Fatalf("result: %s %v", operation.Result, err)
+				}
+				var value struct{ Page int }
+				if err := json.Unmarshal([]byte(output.Content[0].Text), &value); err != nil || value.Page != 2 {
+					t.Fatalf("handler result: %s %v", output.Content[0].Text, err)
+				}
+			})
+		}
+	}
 }
 
 func TestIntegrationProposalInstallAndReplace(t *testing.T) {
