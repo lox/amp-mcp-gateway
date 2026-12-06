@@ -253,7 +253,7 @@ func TestAccountRetiresNativeBrowserIntegration(t *testing.T) {
 				}
 			}
 			submit("browser-granted", "browser")
-			if err := s.ApproveWithOptions(t.Context(), "browser-granted", "amp:owner", store.ApprovalOptions{Breadth: "tool", Scope: "thread", Expiry: "never"}); err != nil {
+			if _, err := s.ApproveWithOptions(t.Context(), "browser-granted", "amp:owner", store.ApprovalOptions{Breadth: "tool", Scope: "thread", Expiry: "never"}, nil, ""); err != nil {
 				t.Fatal(err)
 			}
 			submit("browser-pending", "browser")

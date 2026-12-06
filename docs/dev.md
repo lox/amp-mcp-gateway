@@ -836,8 +836,20 @@ before contacting the upstream, then records its outcome and audit event togethe
   until revoked, limited to the verified owner's thread or project; project trust
   requires an Amp project claim. Connection-wide trust binds the full
   current tool catalogue and its configuration; it never covers added or blocked
-  tools. The card warns when Amp reports a multiplayer thread or one that
+  tools. Trust also approves, in the same transaction, the other unexpired
+  pending requests the new standing approval covers, and each trust option shows
+  how many. If the set of requests it would cover differs when the owner clicks
+  from the set the card showed, nothing is approved and a refreshed card asks
+  for another review. A request whose tool, policy or connection configuration changed
+  since submission stays pending. These requests are audited as approved by the
+  human approver under the new standing approval, so revoking it before they are
+  claimed denies them. The card warns when Amp reports a multiplayer thread or one that
   non-owners can influence.
+- The **Needs approval** list groups requests by Amp thread and can approve once
+  or deny several together: select them one by one, a whole thread, or all. Each request is decided separately, exactly as on its own card;
+  requests decided elsewhere or expired in the meantime are skipped and counted,
+  and a storage failure stops the batch and reports how many were recorded.
+  Bulk actions never save trust. Threads other people can influence are flagged.
 - The pending operation expires ten minutes after submission, including time spent
   queued. Restarting does not extend consent. Exact-call and tool-wide grants saved
   earlier remain valid and revocable: exact matching ignores object key order and

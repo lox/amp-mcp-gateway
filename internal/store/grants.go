@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"slices"
 	"time"
 )
 
@@ -125,33 +126,100 @@ func (s *Store) activeGrant(ctx context.Context, tx *sql.Tx, id string) (*Approv
 	return &g, nil
 }
 
-func (s *Store) saveGrant(ctx context.Context, tx *sql.Tx, o Operation, options ApprovalOptions) error {
+func (s *Store) saveGrant(ctx context.Context, tx *sql.Tx, o Operation, options ApprovalOptions) (ApprovalGrant, error) {
 	g, err := approvalGrant(o, options)
 	if err != nil {
-		return err
+		return g, err
 	}
 	g.Created = time.Now().Unix()
 	raw, err := json.Marshal(g)
 	if err != nil {
-		return err
+		return g, err
 	}
 	_, err = tx.ExecContext(ctx, `INSERT INTO approval_grants(id,active,created,payload) VALUES(?,1,?,?)
 ON CONFLICT(id) DO UPDATE SET active=1,created=excluded.created,payload=excluded.payload`, g.ID, g.Created, s.seal("approval-grant:"+g.ID, raw))
-	return err
+	return g, err
+}
+
+type querier interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+// coveredPending returns the other unexpired pending requests that grant g
+// would have allowed at submission. Grant identity already binds owner, Amp
+// scope, connection, tool and the catalogue binding recorded at submission;
+// current must also confirm each request still matches the live catalogue and
+// configuration, so a changed or blocked tool stays pending.
+func (s *Store) coveredPending(ctx context.Context, q querier, g ApprovalGrant, current func(Operation) bool) ([]Operation, error) {
+	if current == nil {
+		return nil, nil
+	}
+	rows, err := q.QueryContext(ctx, "SELECT id,status,payload FROM operations WHERE status='pending' AND expires>? AND id<>? ORDER BY created,id", time.Now().Unix(), g.OperationID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var covered []Operation
+	for rows.Next() {
+		o, err := s.decode(rows)
+		if err != nil {
+			return nil, err
+		}
+		if slices.Contains(approvalGrantIDs(o), g.ID) && current(o) {
+			covered = append(covered, o)
+		}
+	}
+	return covered, rows.Err()
+}
+
+// coverageDigest identifies exactly which requests a new grant would also approve.
+func coverageDigest(covered []Operation) string {
+	ids := make([]string, len(covered))
+	for i, o := range covered {
+		ids[i] = o.ID
+	}
+	slices.Sort(ids)
+	raw, _ := json.Marshal(ids)
+	h := sha256.Sum256(raw)
+	return hex.EncodeToString(h[:])
+}
+
+// PendingCoveredBy counts the other pending requests that approving id with
+// options would also approve, and returns the digest ApproveWithOptions
+// requires to approve exactly those. A nil current covers none.
+func (s *Store) PendingCoveredBy(ctx context.Context, id string, options ApprovalOptions, current func(Operation) bool) (int, string, error) {
+	o, err := s.Get(ctx, id)
+	if err != nil {
+		return 0, "", err
+	}
+	g, err := approvalGrant(o, options)
+	if err != nil {
+		return 0, "", err
+	}
+	covered, err := s.coveredPending(ctx, s.db, g, current)
+	return len(covered), coverageDigest(covered), err
 }
 
 // Approve authorizes a pending operation once and optionally grants its exact
 // tool and binding to the verified Amp thread or project in the same transaction.
+// It approves no other pending requests.
 func (s *Store) Approve(ctx context.Context, id, actor, scope string) error {
 	if scope == "once" {
 		return s.Decide(ctx, id, actor, true)
 	}
-	return s.decide(ctx, id, actor, true, &ApprovalOptions{Breadth: "tool", Scope: scope, Expiry: "1h"})
+	_, err := s.decide(ctx, id, actor, true, &ApprovalOptions{Breadth: "tool", Scope: scope, Expiry: "1h"}, nil, "")
+	return err
 }
 
-// ApproveWithOptions atomically approves an operation and stores reusable consent.
-func (s *Store) ApproveWithOptions(ctx context.Context, id, actor string, options ApprovalOptions) error {
-	return s.decide(ctx, id, actor, true, &options)
+// ApproveWithOptions atomically approves an operation, stores reusable consent
+// and approves the other pending requests that consent covers and current
+// confirms. It returns how many other requests it approved; a nil current
+// approves none. Each is attributed to the new consent, so revoking it before
+// a claim denies them like requests the grant allowed at submission. shown is
+// the PendingCoveredBy digest the reviewer saw; when the covered set differs,
+// nothing changes and it returns ErrCoverageChanged. A nil current ignores shown.
+func (s *Store) ApproveWithOptions(ctx context.Context, id, actor string, options ApprovalOptions, current func(Operation) bool, shown string) (int, error) {
+	return s.decide(ctx, id, actor, true, &options, current, shown)
 }
 
 func (s *Store) decodeGrant(row scanner) (ApprovalGrant, error) {

@@ -566,7 +566,7 @@ func (s *Store) Submit(ctx context.Context, o Operation) (Operation, error) {
 	if err = event(ctx, tx, o.ID, o.Status, actor); err != nil {
 		return o, err
 	}
-	if err := s.saveSummary(ctx, tx, OperationSummary{ID: o.ID, Tool: o.Tool, Account: o.Account, Connection: o.Connection, AmpUserID: o.AmpUserID, ApprovalScope: o.ApprovalScope, ApprovalGrantSource: o.ApprovalGrantSource}); err != nil {
+	if err := s.saveSummary(ctx, tx, summary(o)); err != nil {
 		return o, err
 	}
 	if err := tx.Commit(); err != nil {
@@ -594,54 +594,101 @@ func event(ctx context.Context, tx *sql.Tx, id, kind, actor string) error {
 	return err
 }
 
+// ErrNotPending reports a decision on a request that was already decided or expired.
+var ErrNotPending = errors.New("operation no longer awaiting approval or expired")
+
+// ErrCoverageChanged reports that a new standing approval would approve other
+// pending requests than the reviewer was shown.
+var ErrCoverageChanged = errors.New("pending requests covered by this approval changed since review")
+
 // Decide consumes an unexpired one-off approval or denial.
 func (s *Store) Decide(ctx context.Context, id, actor string, approve bool) error {
-	return s.decide(ctx, id, actor, approve, nil)
+	_, err := s.decide(ctx, id, actor, approve, nil, nil, "")
+	return err
 }
 
-func (s *Store) decide(ctx context.Context, id, actor string, approve bool, options *ApprovalOptions) error {
+func (s *Store) decide(ctx context.Context, id, actor string, approve bool, options *ApprovalOptions, current func(Operation) bool, shown string) (int, error) {
 	status := "denied"
 	if approve {
 		status = "ready"
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer tx.Rollback()
 	r, err := tx.ExecContext(ctx, "UPDATE operations SET status=? WHERE id=? AND status='pending' AND expires>?", status, id, time.Now().Unix())
 	if err != nil {
-		return err
+		return 0, err
 	}
 	n, err := r.RowsAffected()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	if n != 1 {
-		return errors.New("operation no longer awaiting approval or expired")
+		return 0, ErrNotPending
 	}
+	var covered []Operation
 	if approve && options != nil {
 		o, err := s.decode(tx.QueryRowContext(ctx, "SELECT id,status,payload FROM operations WHERE id=?", id))
 		if err != nil {
-			return err
+			return 0, err
 		}
-		if err := s.saveGrant(ctx, tx, o, *options); err != nil {
-			return err
+		grant, err := s.saveGrant(ctx, tx, o, *options)
+		if err != nil {
+			return 0, err
 		}
 		if err := event(ctx, tx, id, "approval-"+options.Scope, actor); err != nil {
-			return err
+			return 0, err
+		}
+		if covered, err = s.coveredPending(ctx, tx, grant, current); err != nil {
+			return 0, err
+		}
+		if current != nil && coverageDigest(covered) != shown {
+			return 0, ErrCoverageChanged
+		}
+		for _, c := range covered {
+			if err := s.approveByGrant(ctx, tx, c, grant, actor); err != nil {
+				return 0, err
+			}
 		}
 	}
 	if err = event(ctx, tx, id, status, actor); err != nil {
-		return err
+		return 0, err
 	}
 	if err := tx.Commit(); err != nil {
-		return err
+		return 0, err
 	}
 	if approve {
 		s.signalReady()
 	}
-	return nil
+	return len(covered), nil
+}
+
+// approveByGrant queues a pending request under a standing grant the actor
+// just created, recording the grant as its authority as Submit does.
+func (s *Store) approveByGrant(ctx context.Context, tx *sql.Tx, o Operation, g ApprovalGrant, actor string) error {
+	o.ApprovalScope, o.ApprovalGrant, o.ApprovalGrantSource = g.Scope, g.ID, g.OperationID
+	o.Status = "ready"
+	b, err := json.Marshal(o)
+	if err != nil {
+		return err
+	}
+	encrypted, err := s.sealOperation(ctx, tx, o.ID, b)
+	if err != nil {
+		return err
+	}
+	r, err := tx.ExecContext(ctx, "UPDATE operations SET status='ready',payload=? WHERE id=? AND status='pending'", encrypted, o.ID)
+	if err != nil {
+		return err
+	}
+	if n, err := r.RowsAffected(); err != nil || n != 1 {
+		return errors.Join(err, fmt.Errorf("operation %s no longer awaiting approval", o.ID))
+	}
+	if err := s.saveSummary(ctx, tx, summary(o)); err != nil {
+		return err
+	}
+	return event(ctx, tx, o.ID, "ready", actor)
 }
 
 // Claim atomically marks one unexpired operation running before any network dispatch.

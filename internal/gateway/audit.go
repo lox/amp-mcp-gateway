@@ -106,6 +106,10 @@ func auditEvent(request store.AuditRequest, i int) string {
 			return "Allowed by policy"
 		}
 		if events[i-1].Kind == "pending" {
+			// Granting trust on another request also approves pending requests it covers.
+			if scope := request.Operation.ApprovalScope; scope != "" {
+				return "Approved by new standing " + scope + " approval"
+			}
 			return "Approved once"
 		}
 		if strings.HasPrefix(events[i-1].Kind, "approval-") {
