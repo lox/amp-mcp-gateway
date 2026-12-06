@@ -571,6 +571,50 @@ func TestEscalationAddsSecondReviewerFindings(t *testing.T) {
 	}
 }
 
+func TestEscalationLimitStopsSecondReviewer(t *testing.T) {
+	const second = "T-00000000-0000-0000-0000-000000000456"
+	limit := escalationLimit
+	escalationLimit = 50 * time.Millisecond
+	t.Cleanup(func() { escalationLimit = limit })
+	f, gh := newGitHub(t)
+	f.bigFile = earlyEscalationLines
+	amp := &fakeAmp{}
+	archived := func() bool {
+		amp.mu.Lock()
+		defer amp.mu.Unlock()
+		return slices.ContainsFunc(amp.keys, func(k string) bool { return strings.HasSuffix(k, ":"+second) })
+	}
+	amp.byMode = func(ctx context.Context, mode string, onThread func(string) error) (string, error) {
+		if mode == escalationMode {
+			if err := onThread(second); err != nil {
+				return "", err
+			}
+			<-ctx.Done()
+			return "", errors.Join(errAmbiguous, ctx.Err())
+		}
+		// The first review is still running when the second hits its limit.
+		for deadline := time.Now().Add(5 * time.Second); !archived(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				return "", errors.New("second reviewer was not archived at its limit")
+			}
+		}
+		return `{"summary":"Reviewed","findings":[]}`, onThread(testThread)
+	}
+	s, _, _, _ := fixtureService(t, "user-one", amp, gh, semaphore.NewWeighted(4))
+	a := fixtureApp(t, "lox")
+	a.TimeoutMinutes = 30
+	if err := s.Save(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, s, a, fixturePull("lox/repo", 44), "delivery", "pull_request", "opened", nil)
+	if err := s.Step(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if j := history(t, s)[0]; j.Status != "succeeded" {
+		t.Fatalf("status %s: %s", j.Status, j.Error)
+	}
+}
+
 func TestRestartDuringEscalationPublishesFirstReview(t *testing.T) {
 	const second = "T-00000000-0000-0000-0000-000000000456"
 	f, gh := newGitHub(t)

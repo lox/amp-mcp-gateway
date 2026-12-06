@@ -303,7 +303,17 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 		secondCtx, cancel := context.WithDeadline(ctx, deadline)
 		cancelSecond, secondDone = cancel, make(chan outcome, 1)
 		go func(snapshot Job) {
-			text, err := s.amp.Execute(secondCtx, a.AmpKey, escalationMode, snapshot, onThread(true), onUsage)
+			var thread string
+			record := onThread(true)
+			text, err := s.amp.Execute(secondCtx, a.AmpKey, escalationMode, snapshot, func(id string) error { thread = id; return record(id) }, onUsage)
+			// Stopping the CLI leaves the remote thread running; archiving
+			// stops it now rather than after the first review publishes.
+			// Cleanup still archives it if this fails.
+			if errors.Is(secondCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil && thread != "" {
+				archiveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+				_ = s.amp.Archive(archiveCtx, a.AmpKey, thread)
+				cancel()
+			}
 			if slot {
 				s.slots.Release(1)
 			}

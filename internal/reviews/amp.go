@@ -81,7 +81,7 @@ func (c CLI) command(ctx context.Context, key string, args ...string) (*exec.Cmd
 // A completed review whose answer is not valid review JSON is asked once, in
 // the same thread, to resend it.
 func (c CLI) Execute(ctx context.Context, key, mode string, j Job, onThread func(string) error, onUsage func(string, StreamUsage)) (string, error) {
-	thread, next, repaired := "", "", false
+	thread, next, invalidAnswer, repaired := "", "", "", false
 	for attempt := 0; attempt < 3; attempt++ {
 		args := []string{}
 		text := prompt(j)
@@ -94,12 +94,17 @@ func (c CLI) Execute(ctx context.Context, key, mode string, j Job, onThread func
 			args = append(args, "--project", j.Project, "--title", "Review "+j.String(), "--visibility", j.Visibility, "--label", "reviewbot")
 		}
 		result, id, err := c.execute(ctx, key, mode, args, text, thread, onThread, onUsage)
+		if repaired && err != nil && ctx.Err() == nil {
+			// The review itself completed: a failed resend fails it as
+			// invalid JSON, as before, rather than leaving it unknown.
+			return invalidAnswer, nil
+		}
 		if err == nil {
 			_, invalid := ParseResult(result)
 			if invalid == nil || repaired || attempt == 2 {
 				return result, nil
 			}
-			repaired, thread = true, id
+			repaired, thread, invalidAnswer = true, id, result
 			next = "Your final answer was not valid review JSON (" + invalid.Error() + "). Do not review again. Return only the final review JSON in the required schema, with no other text."
 			continue
 		}

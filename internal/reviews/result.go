@@ -162,7 +162,7 @@ const escalationReserve = 3 * time.Minute
 // escalationLimit bounds the second reviewer's run. On the ReviewBench test
 // set every second-reviewer run that added a high-severity issue finished
 // within 5 minutes; the slowest useful production run took about 6.
-const escalationLimit = 7 * time.Minute
+var escalationLimit = 7 * time.Minute // A variable only so tests can shorten it.
 
 func changedLines(changed map[string]map[int]bool) int {
 	n := 0

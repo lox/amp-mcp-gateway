@@ -71,12 +71,16 @@ func TestCLIAsksOnceToResendInvalidJSON(t *testing.T) {
 	}{
 		{"resent answer is valid", valid, valid},
 		{"resent answer is still invalid", "Still prose", "Still prose"},
+		{"resend stream is lost", "", "Here is my review: " + valid},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
 			init, _ := json.Marshal(map[string]any{"type": "system", "subtype": "init", "agent_mode": "reviewbot-v1", "session_id": testThread})
 			first, _ := json.Marshal(map[string]any{"type": "result", "session_id": testThread, "result": "Here is my review: " + valid})
 			resent, _ := json.Marshal(map[string]any{"type": "result", "session_id": testThread, "result": tc.resent})
+			if tc.resent == "" {
+				resent = nil // The stream ends without a result.
+			}
 			// Each call logs its arguments and prompt; a continuation of the same thread gets the resent answer.
 			script := strings.NewReplacer("DIR", dir, "INIT", string(init), "THREAD", testThread, "RESENT", string(resent), "FIRST", string(first)).Replace(`#!/bin/sh
 set -eu
