@@ -467,6 +467,36 @@ func TestOperationPresentation(t *testing.T) {
 	}
 }
 
+func TestContinuePromptOnlyAfterApprovalWait(t *testing.T) {
+	g, s, _ := fixture(t)
+	render := func(id string) string {
+		r := httptest.NewRequest("GET", "/operations/"+id, nil)
+		r.SetPathValue("id", id)
+		w := httptest.NewRecorder()
+		g.operation(w, r)
+		return w.Body.String()
+	}
+	if _, err := g.submit(t.Context(), input("waited-op", "x")); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(render("waited-op"), "Continue in Amp") {
+		t.Fatal("continue prompt offered before a decision")
+	}
+	if err := s.Decide(t.Context(), "waited-op", "owner", false); err != nil {
+		t.Fatal(err)
+	}
+	if body := render("waited-op"); !strings.Contains(body, "Gateway operation `waited-op` is no longer waiting for approval. Call get_operation with that ID, then continue.") || !strings.Contains(body, "https://ampcode.com/threads/"+demoThreadID) {
+		t.Fatal("decided operation lacks its continue prompt")
+	}
+	// An operation that never waited for a human has no agent to resume.
+	if _, err := s.Submit(t.Context(), store.Operation{ID: "allowed-op", Status: "succeeded", AmpThreadID: demoThreadID}); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(render("allowed-op"), "Continue in Amp") {
+		t.Fatal("continue prompt offered for an operation that never waited")
+	}
+}
+
 func TestApprovalScopePresentation(t *testing.T) {
 	g, s, _ := fixture(t)
 	for _, tc := range []struct {

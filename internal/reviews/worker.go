@@ -294,14 +294,34 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 	// startSecond needs j.Escalation set and no concurrent writer to j. An
 	// early start holds its own host slot, released when it finishes.
 	startSecond := func(slot bool) {
-		// Stop the second reviewer early enough to publish the first review.
-		secondCtx, cancel := context.WithCancel(ctx)
-		if deadline, ok := ctx.Deadline(); ok {
-			secondCtx, cancel = context.WithDeadline(ctx, deadline.Add(-escalationReserve))
+		// Stop the second reviewer early enough to publish the first review,
+		// and within its own limit so it cannot hold the check open for long.
+		deadline := time.Now().Add(escalationLimit)
+		if jobDeadline, ok := ctx.Deadline(); ok && jobDeadline.Add(-escalationReserve).Before(deadline) {
+			deadline = jobDeadline.Add(-escalationReserve)
 		}
+		secondCtx, cancel := context.WithDeadline(ctx, deadline)
 		cancelSecond, secondDone = cancel, make(chan outcome, 1)
 		go func(snapshot Job) {
-			text, err := s.amp.Execute(secondCtx, a.AmpKey, escalationMode, snapshot, onThread(true), onUsage)
+			var thread string
+			record := onThread(true)
+			text, err := s.amp.Execute(secondCtx, a.AmpKey, escalationMode, snapshot, func(id string) error { thread = id; return record(id) }, onUsage)
+			// Stopping the CLI leaves the remote thread running; archiving
+			// stops it now rather than after the first review publishes.
+			// Cleanup still archives it if this fails.
+			if errors.Is(secondCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil && thread != "" {
+				archiveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+				if s.amp.Archive(archiveCtx, a.AmpKey, thread) == nil {
+					jm.Lock()
+					for i := range j.Threads {
+						if j.Threads[i].ID == thread {
+							j.Threads[i].Archived = true
+						}
+					}
+					jm.Unlock()
+				}
+				cancel()
+			}
 			if slot {
 				s.slots.Release(1)
 			}
@@ -330,8 +350,10 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 	}
 	snapshot := *j
 	// Start alongside the first reviewer only with a spare host slot;
-	// otherwise a large diff escalates after the first review as usual.
-	if changedLines(changed) >= earlyEscalationLines && timeToEscalate() && s.slots.TryAcquire(1) {
+	// otherwise a large diff escalates after the first review as usual. A
+	// re-review whose previous review would not have escalated rarely does.
+	previousEscalated := j.Previous == nil || escalate(Result{Findings: j.Previous.Findings})
+	if changedLines(changed) >= earlyEscalationLines && previousEscalated && timeToEscalate() && s.slots.TryAcquire(1) {
 		j.Escalation = &Escalation{Early: true}
 		startSecond(true)
 	}

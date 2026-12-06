@@ -159,6 +159,11 @@ const earlyEscalationLines = 1000
 // reviewer, the final GitHub freshness check with retries and publication.
 const escalationReserve = 3 * time.Minute
 
+// escalationLimit bounds the second reviewer's run. On the ReviewBench test
+// set every second-reviewer run that added a high-severity issue finished
+// within 5 minutes; the slowest useful production run took about 6.
+var escalationLimit = 7 * time.Minute // A variable only so tests can shorten it.
+
 func changedLines(changed map[string]map[int]bool) int {
 	n := 0
 	for _, lines := range changed {
