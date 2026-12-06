@@ -42,6 +42,7 @@ type fakeAmp struct {
 	stopped    bool
 	usageErr   error
 	projectErr error
+	launched   func(titles []string) ([]string, bool, error)
 	modes      []string
 	mu         sync.Mutex
 }
@@ -86,6 +87,12 @@ func (f *fakeAmp) Stopped(context.Context, string, string) (bool, error) {
 	return f.stopped, nil
 }
 func (f *fakeAmp) Project(context.Context, string, string) error { return f.projectErr }
+func (f *fakeAmp) Launched(_ context.Context, _ string, titles []string, _ time.Time) ([]string, bool, error) {
+	if f.launched == nil {
+		return nil, false, nil
+	}
+	return f.launched(titles)
+}
 
 type fakeGitHub struct {
 	mu                          sync.Mutex
@@ -996,6 +1003,78 @@ func TestMissingAmpProjectFailsWithoutBlockingAccount(t *testing.T) {
 	}
 	if j := history(t, s)[0]; j.Status != "succeeded" || len(amp.modes) == 0 {
 		t.Fatalf("rerun %s after %d launches, want succeeded", j.Status, len(amp.modes))
+	}
+}
+
+func TestLaunchWithoutThreadResolvesFromAmpThreadList(t *testing.T) {
+	settle := launchSettle
+	launchSettle = 0
+	t.Cleanup(func() { launchSettle = settle })
+	for _, found := range []bool{false, true} {
+		t.Run(fmt.Sprint("found-", found), func(t *testing.T) {
+			f, gh := newGitHub(t)
+			amp := &fakeAmp{}
+			// The CLI exits before its stream names a thread.
+			amp.execute = func(context.Context, string, Job, func(string) error) (string, error) { return "", errAmbiguous }
+			covered, titles := false, []string{}
+			amp.launched = func(listed []string) ([]string, bool, error) {
+				titles = listed
+				if found {
+					return []string{testThread}, covered, nil
+				}
+				return nil, covered, nil
+			}
+			s, _, _, _ := fixtureService(t, "user", amp, gh, semaphore.NewWeighted(4))
+			a := fixtureApp(t, "lox")
+			if err := s.Save(t.Context(), a); err != nil {
+				t.Fatal(err)
+			}
+			deliver(t, s, a, fixturePull("lox/repo", 44), "lost", "pull_request", "opened", nil)
+			if err := s.Step(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			maintain := func() Job {
+				t.Helper()
+				if err := s.Maintain(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				return history(t, s)[0]
+			}
+			// A listing that may not reach back to the launch proves nothing.
+			if j := maintain(); j.Status != "unknown" || f.finished != 0 || len(j.Threads) != 0 {
+				t.Fatalf("resolved from a partial listing: %s, closes %d, threads %d", j.Status, f.finished, len(j.Threads))
+			}
+			covered = true
+			j := maintain()
+			if !slices.Contains(titles, "Review lox/repo#7 · "+j.ID[:8]) {
+				t.Fatalf("listed titles %q for job %s", titles, j.ID)
+			}
+			if found {
+				// The launch did start a thread: keep it for the usual recovery.
+				if j.Status != "unknown" || len(j.Threads) != 1 || j.Threads[0].ID != testThread || f.finished != 0 {
+					t.Fatalf("found thread not recorded: %s %+v, closes %d", j.Status, j.Threads, f.finished)
+				}
+				return
+			}
+			if j.Status != "failed" || f.checks[j.CheckID]["conclusion"] != "failure" || f.finished != 1 {
+				t.Fatalf("status %s, conclusion %v, closes %d", j.Status, f.checks[j.CheckID]["conclusion"], f.finished)
+			}
+			maintain()
+			if f.finished != 1 {
+				t.Fatal("check close resent")
+			}
+			// Nothing waits on the owner: a plain rerun runs.
+			amp.execute = nil
+			if err := s.Rerun(t.Context(), j.ID, "rerun", false); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Step(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := history(t, s)[0]; got.Status != "succeeded" {
+				t.Fatalf("rerun %s, want succeeded", got.Status)
+			}
+		})
 	}
 }
 

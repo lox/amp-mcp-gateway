@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -30,6 +31,19 @@ type Executor interface {
 	Stopped(context.Context, string, string) (bool, error)
 	// Project confirms the execution key can launch threads in the project.
 	Project(ctx context.Context, key, project string) error
+	// Launched lists threads with any of titles updated since. covered reports
+	// whether the listing reaches back to since, so no match proves none exists.
+	Launched(ctx context.Context, key string, titles []string, since time.Time) (ids []string, covered bool, err error)
+}
+
+// launchTitle names a job's threads uniquely, so recovery can find a thread
+// whose launch was interrupted before the stream named it.
+func launchTitle(j Job) string {
+	token := j.ID
+	if len(token) > 8 {
+		token = token[:8]
+	}
+	return "Review " + j.String() + " · " + token
 }
 
 // CLI uses the same stream protocol as @ampcode/sdk, without a JS service.
@@ -93,7 +107,7 @@ func (c CLI) Execute(ctx context.Context, key, mode string, j Job, onThread func
 		}
 		args = append(args, "--execute", "--stream-json", "--orb-execute", "--mode", mode, "--no-archive-after-execute", "--log-file", "/dev/null")
 		if thread == "" {
-			args = append(args, "--project", j.Project, "--title", "Review "+j.String(), "--visibility", j.Visibility, "--label", "reviewbot")
+			args = append(args, "--project", j.Project, "--title", launchTitle(j), "--visibility", j.Visibility, "--label", "reviewbot")
 		}
 		result, id, err := c.execute(ctx, key, mode, args, text, thread, onThread, onUsage)
 		if repaired && err != nil && ctx.Err() == nil {
@@ -297,6 +311,43 @@ func (c CLI) Project(ctx context.Context, key, project string) error {
 	defer cleanup()
 	cmd.Stdout = io.Discard
 	return cmd.Run()
+}
+
+func (c CLI) Launched(ctx context.Context, key string, titles []string, since time.Time) ([]string, bool, error) {
+	const limit = 100
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd, cleanup, err := c.command(ctx, key, "threads", "list", "--json", "--include-archived", "--limit", strconv.Itoa(limit), "--log-file", "/dev/null")
+	if err != nil {
+		return nil, false, err
+	}
+	defer cleanup()
+	output := &boundedBuffer{limit: 4 << 20}
+	cmd.Stdout = output
+	if cmd.Run() != nil {
+		return nil, false, errors.New("Amp thread list unavailable")
+	}
+	var threads []struct {
+		ID, Title string
+		Updated   time.Time
+	}
+	if err := json.Unmarshal(output.Bytes(), &threads); err != nil {
+		return nil, false, errors.New("invalid Amp thread list")
+	}
+	// The list is newest first. A short list holds every thread; otherwise
+	// one updated before since shows no newer thread fell past the limit.
+	var ids []string
+	covered := len(threads) < limit
+	for i, t := range threads {
+		if i > 0 && t.Updated.After(threads[i-1].Updated) {
+			return nil, false, errors.New("Amp thread list is not newest first")
+		}
+		if !t.Updated.Before(since) && slices.Contains(titles, t.Title) && threadPattern.MatchString(t.ID) {
+			ids = append(ids, t.ID)
+		}
+		covered = covered || t.Updated.Before(since)
+	}
+	return ids, covered, nil
 }
 
 func (c CLI) Usage(ctx context.Context, key, id string) (*Usage, error) {

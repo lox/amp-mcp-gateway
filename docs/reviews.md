@@ -240,7 +240,12 @@ exact values; a dash means no reported usage, not zero. Refresh to update.
   PR is closed, draft or superseded, recovery archives each recorded thread that
   is still working, which stops its executor. When `amp threads export` then shows
   each thread idle, recovery closes its still-open check as cancelled (no findings)
-  and the account resumes, normally within two maintenance passes. Other persistently unknown jobs, including
+  and the account resumes, normally within two maintenance passes. A launch
+  that ended before Amp named its thread is looked up by its unique thread
+  title (`Review owner/repo#N · <job>`) in the execution account's thread list,
+  a minute later. A found thread is recorded and handled as above. When the
+  list reaches back past the launch and has no such thread, no review ran: the
+  job fails, its check closes as a failure and the account resumes. Other persistently unknown jobs, including
   those on still-open PRs, need the owner; their threads are not silently archived.
   Check creation recovery is bounded to 1,000 checks for the commit.
 - A failed finalization database write stops the worker and propagates through
