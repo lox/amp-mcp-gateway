@@ -159,9 +159,11 @@ func javascriptGenerations(ctx context.Context, cfg *Config, previous []upstream
 // javascriptUpload deliberately excludes file paths, credentials, policy and generation.
 // Never decode a browser bundle into upstream.Connection or call Definition.Load.
 type javascriptUpload struct {
-	ID, Account, Origin, Source string
-	Auth                        *jsintegration.Auth
-	Tools                       []jsintegration.Tool
+	ID             string
+	Account        string `json:",omitempty"`
+	Origin, Source string
+	Auth           *jsintegration.Auth `json:",omitempty"`
+	Tools          []jsintegration.Tool
 }
 
 func (g *Gateway) javascriptUploadPage(w http.ResponseWriter, r *http.Request, message string) {
@@ -216,76 +218,75 @@ func (g *Gateway) uploadJavaScript(w http.ResponseWriter, r *http.Request, m *up
 		fail("Invalid bundle. Use only ID, Account, Origin, Auth, Source and Tools; credentials belong in the separate token field.")
 		return
 	}
-	if !connectionID.MatchString(upload.ID) || len(upload.Account) > 200 {
-		fail("Use a connection ID of 1–60 letters, numbers, dashes or underscores, and an account label up to 200 characters.")
+	token := strings.TrimSpace(r.PostForm.Get("token"))
+	secretRef := strings.TrimSpace(r.PostForm.Get("secret_ref"))
+	id := r.PathValue("id")
+	g.mu.Lock()
+	next, err := g.javascriptCandidate(upload, token, secretRef, id, r.PostForm.Get("revision"))
+	if err == nil {
+		// Old tools retain saved blocks, but their artifact pins no longer match.
+		err = g.saveCatalogue(r.Context(), next, m)
+	}
+	g.mu.Unlock()
+	if errors.Is(err, errJavaScriptChanged) {
+		http.Error(w, err.Error(), http.StatusConflict)
 		return
+	}
+	if err != nil {
+		fail(err.Error())
+		return
+	}
+	http.Redirect(w, r, "/connections/"+upload.ID+"/tools", http.StatusSeeOther)
+}
+
+var errJavaScriptChanged = errors.New("integration changed or bundle ID does not match; reopen the replacement form or create a new proposal")
+
+// Caller holds g.mu. Uploads and agent proposals share validation and installation semantics.
+func (g *Gateway) javascriptCandidate(upload javascriptUpload, token, secretRef, id, revision string) (catalogue, error) {
+	if !connectionID.MatchString(upload.ID) || len(upload.Account) > 200 {
+		return catalogue{}, errors.New("use a connection ID of 1–60 letters, numbers, dashes or underscores, and an account label up to 200 characters")
 	}
 	definition := &jsintegration.Definition{Origin: upload.Origin, Auth: upload.Auth, Source: upload.Source, Tools: upload.Tools, Generation: rand.Text()}
 	if err := definition.Validate(); err != nil {
-		fail("Invalid JavaScript definition. Check source size, HTTPS origin, tool schemas and exact HTTP grants.")
-		return
+		return catalogue{}, errors.New("invalid JavaScript definition; check source size, HTTPS origin, tool schemas and exact HTTP grants")
 	}
 	if err := upstream.ValidatePublicURL(upload.Origin); err != nil {
-		fail("Use a public HTTPS API origin.")
-		return
+		return catalogue{}, errors.New("use a public HTTPS API origin")
 	}
-	token := strings.TrimSpace(r.PostForm.Get("token"))
-	secretRef := strings.TrimSpace(r.PostForm.Get("secret_ref"))
 	if secretRef != "" && (token != "" || !connectionID.MatchString(secretRef)) {
-		fail("Select a stored secret or enter a separate credential, not both.")
-		return
+		return catalogue{}, errors.New("select a stored secret or enter a separate credential, not both")
 	}
-	id := r.PathValue("id")
-	g.mu.Lock()
 	next := g.catalogue()
 	index := slices.IndexFunc(next.Connections, func(c upstream.Connection) bool { return c.ID == upload.ID })
 	if id != "" {
-		if id != upload.ID || index < 0 || !next.Connections[index].ManagedJavaScript || g.javascriptArtifact(id) != r.PostForm.Get("revision") {
-			g.mu.Unlock()
-			http.Error(w, "Integration changed or bundle ID does not match. Reopen the replacement form.", http.StatusConflict)
-			return
+		if id != upload.ID || index < 0 || !next.Connections[index].ManagedJavaScript || g.javascriptArtifact(id) != revision {
+			return catalogue{}, errJavaScriptChanged
 		}
 		if token == "" && secretRef == "" {
 			token = next.Connections[index].BearerToken
 			secretRef = next.Connections[index].SecretRef
 		}
 	} else if index >= 0 || slices.ContainsFunc(next.Integrations, func(i Integration) bool { return i.ID == upload.ID }) {
-		g.mu.Unlock()
-		fail("That connection name is already in use.")
-		return
+		return catalogue{}, errors.New("that connection name is already in use")
 	}
 	if token != "" && !definition.ValidCredential(token) {
-		g.mu.Unlock()
-		fail("Enter a valid API credential without line breaks, up to 16 KiB.")
-		return
+		return catalogue{}, errors.New("Enter a valid API credential without line breaks, up to 16 KiB.")
 	}
 	connection := upstream.Connection{ID: upload.ID, Account: upload.Account, JavaScript: definition, ManagedJavaScript: true, SecretRef: secretRef, BearerToken: token}
 	if secretRef != "" {
 		if g.cfg.resolveJavaScriptSecret(connection).BearerToken == "" {
-			g.mu.Unlock()
-			fail("Select an available secret with an API credential of at most 16 KiB and no line breaks.")
-			return
+			return catalogue{}, errors.New("select an available secret with a valid API credential of at most 16 KiB and no line breaks")
 		}
 	}
 	if token == "" && secretRef == "" {
-		g.mu.Unlock()
-		fail("Select a stored secret or enter a separate credential.")
-		return
+		return catalogue{}, errors.New("select a stored secret or enter a separate credential")
 	}
 	if index < 0 {
 		next.Connections = append(next.Connections, connection)
 	} else {
 		next.Connections[index] = connection
 	}
-	// Old tools keep their saved blocks, but their artifact pins no longer match.
-	// Saving also cancels queued authority and rejects changes during execution.
-	err = g.saveCatalogue(r.Context(), next, m)
-	g.mu.Unlock()
-	if err != nil {
-		fail(err.Error())
-		return
-	}
-	http.Redirect(w, r, "/connections/"+upload.ID+"/tools", http.StatusSeeOther)
+	return next, nil
 }
 
 func (g *Gateway) javascriptArtifact(connection string) string {

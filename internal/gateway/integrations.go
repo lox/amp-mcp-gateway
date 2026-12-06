@@ -85,6 +85,8 @@ func (g *Gateway) integration(id string) (Integration, bool) {
 
 func (g *Gateway) registerIntegrations(mux *http.ServeMux, m *upstream.Manager) {
 	mux.HandleFunc("GET /integrations/javascript", func(w http.ResponseWriter, r *http.Request) { g.javascriptUploadPage(w, r, "") })
+	mux.HandleFunc("GET /integration-proposals/{ticket}", g.reviewIntegration)
+	mux.HandleFunc("POST /integration-proposals/{ticket}/{decision}", func(w http.ResponseWriter, r *http.Request) { g.decideIntegration(w, r, m) })
 	mux.HandleFunc("POST /integrations/javascript", func(w http.ResponseWriter, r *http.Request) { g.uploadJavaScript(w, r, m) })
 	mux.HandleFunc("GET /integrations/javascript/{id}", func(w http.ResponseWriter, r *http.Request) { g.javascriptUploadPage(w, r, "") })
 	mux.HandleFunc("POST /integrations/javascript/{id}", func(w http.ResponseWriter, r *http.Request) { g.uploadJavaScript(w, r, m) })

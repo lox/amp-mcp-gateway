@@ -16,7 +16,7 @@ coverage. Planned features below are proposals, not shipped capabilities or date
 
 - Go, the official MCP Go SDK, standard HTTP handlers and server-rendered HTML.
 - One Streamable HTTP MCP endpoint: `find_tools`, `call_tools`, `get_operation`,
-  and `propose_policy_changes` for human-only application of policy batches.
+  `propose_policy_changes` and `propose_integration` for human-reviewed changes.
 - Search an explicitly reviewed catalogue; do not expose newly discovered tools silently.
 - One owner per isolated linked account, one shared HTTPS origin, one process and
   one SQLite volume. Each user has a separate database. Persist intent before dispatch.
@@ -37,12 +37,12 @@ coverage. Planned features below are proposals, not shipped capabilities or date
   and its data-handling requirements are acceptable.
 
 JavaScript adapters now provide another governed execution path without an
-upstream MCP process. The first slice covers owner-uploaded and operator-installed
+upstream MCP process. The first slice covers agent-proposed, owner-uploaded and operator-installed
 read/write bundles, bounded Wasm execution, brokered HTTP and encrypted subrequest journals.
 See the [adapter contract](javascript.md) for setup, authority, limits and rollback
 requirements. Local fake-provider validation is complete; live-provider and
-production-memory validation remain. Agent-supplied code and composition are not
-part of this slice.
+production-memory validation remain. Agents can propose source but cannot install
+or activate it themselves. Composition is not part of this slice.
 
 ## Delivery slices
 

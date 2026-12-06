@@ -108,6 +108,18 @@ document.getElementById('secret-form').addEventListener('submit', event => {
 }</pre></details></div>
 <p class="note">Uploading does not execute code or call the API. {{if .Installation}}Replacement pauses the old tools until you refresh tools and save a new review.{{else}}No tools are available until you refresh tools and save a review. New tools require approval by default.{{end}} Saving cancels queued requests and standing approvals; running calls must finish first.</p>
 <div class="actions"><button class="primary">{{if .Installation}}Replace bundle{{else}}Upload bundle{{end}}</button><a class="button" href="/integrations">Cancel</a></div></form></div>
+{{else if .IntegrationProposal}}
+<div class="permissions"><a href="/integrations">← Integrations</a><h1>Review integration proposal</h1>
+<p class="note">An agent proposed this JavaScript integration. Nothing has been installed or executed. Review the destination, credential binding, HTTP grants and source before installing.</p>
+{{with .IntegrationDraft}}<p>Verified Amp user: <code>{{.Identity.UserID}}</code><br>Thread: <a href="https://ampcode.com/threads/{{.Identity.ThreadID}}">{{.Identity.ThreadID}}</a></p>
+<p class="help">Expires {{.Expires.UTC.Format "15:04:05 UTC"}}. Any catalogue change invalidates this proposal. A restart also discards it.</p>
+<section class="card"><h2>{{if .Replace}}Replace{{else}}Install{{end}} {{.Bundle.ID}}</h2><dl><dt>Account label (unverified)</dt><dd>{{.Bundle.Account}}</dd><dt>API origin</dt><dd><code>{{.Bundle.Origin}}</code></dd><dt>Stored secret</dt><dd>{{$.SecretName}} (<code>{{.SecretRef}}</code>)</dd><dt>Broker injection</dt><dd>{{if .Bundle.Auth}}{{if .Bundle.Auth.Form}}Form field <code>{{.Bundle.Auth.Form}}</code>{{else}}Header <code>{{.Bundle.Auth.Header}}</code>{{end}}{{else}}Authorization: Bearer{{end}}</dd></dl>
+<p class="help">This delegates secret use only through the capabilities reviewed below, not raw-secret access. JavaScript never receives the credential. Tool permissions govern calls.</p>{{if $.SecretPrivate}}<p class="note">The stored secret restricts this integration to private solo threads.</p>{{end}}
+{{if .Replace}}<p class="note">This replaces the current owner-managed bundle and credential binding. Its tools pause until you refresh tools and save a fresh review, even for identical source.</p>{{end}}</section>
+<section class="card"><h2>Tools, schemas &amp; HTTP grants</h2><p class="help">Exact method/path pairs and pinned Params define the HTTP authority. Other parameters and bodies remain adapter-controlled. Provider descriptions are not safety classifications.</p><pre>{{$.Manifest}}</pre></section>
+<section class="card"><h2>JavaScript source</h2><pre>{{.Bundle.Source}}</pre></section>{{end}}
+<p class="note">Installing does not execute code or call the API. Tools remain unavailable until you refresh tools and save Tools &amp; permissions. Installing cancels queued requests and standing approvals; running operations must finish first.</p>
+<div class="actions"><form method="post" action="/integration-proposals/{{.Ticket}}/install"><button class="primary">{{if .IntegrationDraft.Replace}}Replace integration{{else}}Install integration{{end}}</button></form><form method="post" action="/integration-proposals/{{.Ticket}}/discard"><button>Discard proposal</button></form></div></div>
 {{else if .AddConnection}}
 <div class="setup"><a href="/connections">← Connections</a><h1>Add MCP</h1><p class="sub">Connect a remote server, then choose which tools agents can use.</p>
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}

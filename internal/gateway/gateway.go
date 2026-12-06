@@ -80,17 +80,18 @@ type Gateway struct {
 	// pages. Set before serving.
 	AmpNames func(ctx context.Context, projects, threads []string) browserauth.AmpNames
 	// Reviews is an account-scoped native integration, set before serving.
-	Reviews      *reviews.Service
-	mu           sync.RWMutex // catalogue publication, submission and discovery snapshots
-	cfg          Config
-	store        *store.Store
-	backend      Backend
-	tools        map[string]Tool
-	schemas      map[string]*jsonschema.Schema
-	bindings     map[string]string
-	drafts       map[string]toolDraft
-	proposals    map[string]policyProposal
-	policyClient policy.Client
+	Reviews              *reviews.Service
+	mu                   sync.RWMutex // catalogue publication, submission and discovery snapshots
+	cfg                  Config
+	store                *store.Store
+	backend              Backend
+	tools                map[string]Tool
+	schemas              map[string]*jsonschema.Schema
+	bindings             map[string]string
+	drafts               map[string]toolDraft
+	proposals            map[string]policyProposal
+	integrationProposals map[string]integrationProposal
+	policyClient         policy.Client
 }
 
 // New validates and compiles the pinned tool catalogue.
@@ -339,6 +340,16 @@ func (g *Gateway) mcpHandler() http.Handler {
 	capabilities.AddExtension(skillsExtension, nil)
 	s := mcp.NewServer(&mcp.Implementation{Name: "amp-mcp-gateway", Version: "0.1.0"}, &mcp.ServerOptions{Capabilities: capabilities})
 	g.registerSkills(s)
+	mcp.AddTool(s, &mcp.Tool{Name: "propose_integration", Description: "Propose a JavaScript API integration for owner browser review. Submit bundle (ID, optional Account, Origin, optional Auth, Source, Tools) and secret_ref (stored secret ID or unique display name), never a credential value. Returns review_url and expires_at; does not install or run code. An existing owner-managed ID proposes replacement, pinned to current configuration. Owner installation is followed by Tools & permissions review before calls are possible. Proposals expire in ten minutes or on any configuration change or restart."}, func(ctx context.Context, r *mcp.CallToolRequest, in integrationInput) (*mcp.CallToolResult, any, error) {
+		decoder := json.NewDecoder(bytes.NewReader(r.Params.Arguments))
+		decoder.UseNumber()
+		decoder.DisallowUnknownFields()
+		if err := decoder.Decode(&in); err != nil {
+			return nil, nil, errors.New("invalid proposal; use only bundle and secret_ref, with no paths, credentials, generation or policy fields")
+		}
+		out, err := g.proposeIntegration(ctx, in)
+		return nil, out, err
+	})
 	mcp.AddTool(s, &mcp.Tool{Name: "propose_policy_changes", Description: "Prepare an immutable batch of provider privacy, default policy, and tool exception changes for human browser review. Providers include remote MCP connections and native integrations. Never applies policies. Use exact saved tool IDs; omitted settings stay unchanged. Policies: allow, require_approval, deny; tool exceptions also accept inherit. Set private to restrict a remote connection to the owner's private, non-multiplayer Amp threads. Review expires in ten minutes."}, func(ctx context.Context, r *mcp.CallToolRequest, in policyInput) (*mcp.CallToolResult, any, error) {
 		out, err := g.proposePolicies(ctx, in)
 		return nil, out, err

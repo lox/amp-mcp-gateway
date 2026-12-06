@@ -282,6 +282,7 @@ func (g *Gateway) commitCatalogue(ctx context.Context, c catalogue, m *upstream.
 	g.cfg.ToolDefaults, g.cfg.PrivateConnections, g.cfg.DisabledConnections = compiled.cfg.ToolDefaults, compiled.cfg.PrivateConnections, compiled.cfg.DisabledConnections
 	g.tools, g.schemas, g.bindings = compiled.tools, compiled.schemas, compiled.bindings
 	clear(g.proposals) // A later identical catalogue must not resurrect old proposals.
+	clear(g.integrationProposals)
 	return nil
 }
 
