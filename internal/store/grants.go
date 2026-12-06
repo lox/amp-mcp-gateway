@@ -194,7 +194,7 @@ func (s *Store) Approve(ctx context.Context, id, actor, scope string) error {
 	if scope == "once" {
 		return s.Decide(ctx, id, actor, true)
 	}
-	_, err := s.decide(ctx, id, actor, true, &ApprovalOptions{Breadth: "tool", Scope: scope, Expiry: "1h"}, nil)
+	_, err := s.decide(ctx, id, actor, true, &ApprovalOptions{Breadth: "tool", Scope: scope, Expiry: "1h"}, nil, 0)
 	return err
 }
 
@@ -202,9 +202,11 @@ func (s *Store) Approve(ctx context.Context, id, actor, scope string) error {
 // and approves the other pending requests that consent covers and current
 // confirms. It returns how many other requests it approved; a nil current
 // approves none. Each is attributed to the new consent, so revoking it before
-// a claim denies them like requests the grant allowed at submission.
-func (s *Store) ApproveWithOptions(ctx context.Context, id, actor string, options ApprovalOptions, current func(Operation) bool) (int, error) {
-	return s.decide(ctx, id, actor, true, &options, current)
+// a claim denies them like requests the grant allowed at submission. shown is
+// how many the reviewer was told it would also approve; finding more changes
+// nothing and returns ErrCoverageChanged.
+func (s *Store) ApproveWithOptions(ctx context.Context, id, actor string, options ApprovalOptions, current func(Operation) bool, shown int) (int, error) {
+	return s.decide(ctx, id, actor, true, &options, current, shown)
 }
 
 func (s *Store) decodeGrant(row scanner) (ApprovalGrant, error) {

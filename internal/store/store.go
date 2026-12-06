@@ -594,13 +594,20 @@ func event(ctx context.Context, tx *sql.Tx, id, kind, actor string) error {
 	return err
 }
 
+// ErrNotPending reports a decision on a request that was already decided or expired.
+var ErrNotPending = errors.New("operation no longer awaiting approval or expired")
+
+// ErrCoverageChanged reports that a new standing approval would approve more
+// pending requests than the reviewer was shown.
+var ErrCoverageChanged = errors.New("more pending requests match this approval than were shown")
+
 // Decide consumes an unexpired one-off approval or denial.
 func (s *Store) Decide(ctx context.Context, id, actor string, approve bool) error {
-	_, err := s.decide(ctx, id, actor, approve, nil, nil)
+	_, err := s.decide(ctx, id, actor, approve, nil, nil, 0)
 	return err
 }
 
-func (s *Store) decide(ctx context.Context, id, actor string, approve bool, options *ApprovalOptions, current func(Operation) bool) (int, error) {
+func (s *Store) decide(ctx context.Context, id, actor string, approve bool, options *ApprovalOptions, current func(Operation) bool, shown int) (int, error) {
 	status := "denied"
 	if approve {
 		status = "ready"
@@ -619,7 +626,7 @@ func (s *Store) decide(ctx context.Context, id, actor string, approve bool, opti
 		return 0, err
 	}
 	if n != 1 {
-		return 0, errors.New("operation no longer awaiting approval or expired")
+		return 0, ErrNotPending
 	}
 	var covered []Operation
 	if approve && options != nil {
@@ -636,6 +643,9 @@ func (s *Store) decide(ctx context.Context, id, actor string, approve bool, opti
 		}
 		if covered, err = s.coveredPending(ctx, tx, grant, current); err != nil {
 			return 0, err
+		}
+		if len(covered) > shown {
+			return 0, ErrCoverageChanged
 		}
 		for _, c := range covered {
 			if err := s.approveByGrant(ctx, tx, c, grant, actor); err != nil {

@@ -838,7 +838,8 @@ before contacting the upstream, then records its outcome and audit event togethe
   current tool catalogue and its configuration; it never covers added or blocked
   tools. Trust also approves, in the same transaction, the other unexpired
   pending requests the new standing approval covers, and each trust option shows
-  how many. A request whose tool, policy or connection configuration changed
+  how many. If more match when the owner clicks than the card showed, nothing is
+  approved and the page asks for a fresh review. A request whose tool, policy or connection configuration changed
   since submission stays pending. These requests are audited as approved by the
   human approver under the new standing approval, so revoking it before they are
   claimed denies them. The card warns when Amp reports a multiplayer thread or one that
@@ -846,7 +847,8 @@ before contacting the upstream, then records its outcome and audit event togethe
 - The **Needs approval** list can approve once or deny several requests together:
   select them one by one, all of them, or every request from one connection or
   thread. Each request is decided separately, exactly as on its own card;
-  requests decided elsewhere or expired in the meantime are skipped and counted.
+  requests decided elsewhere or expired in the meantime are skipped and counted,
+  and a storage failure stops the batch and reports how many were recorded.
   Bulk actions never save trust. Rows flag threads other people can influence.
 - The pending operation expires ten minutes after submission, including time spent
   queued. Restarting does not extend consent. Exact-call and tool-wide grants saved

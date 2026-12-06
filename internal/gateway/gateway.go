@@ -654,16 +654,22 @@ func (g *Gateway) UI(auth *browserauth.Auth, m *upstream.Manager) http.Handler {
 				err = g.store.Decide(r.Context(), r.PathValue("id"), actor, true)
 			case "thread", "project", "thread-tool", "project-tool":
 				// A review page opened before this layout still sends its old scope
-				// selectors; refuse it rather than save broader trust than it showed.
-				if r.Form.Has("arguments") || r.Form.Has("covers") || r.Form.Has("expiry") {
+				// selectors, or omits how many pending requests the trust covered;
+				// refuse it rather than save broader trust than it showed.
+				shown, shownErr := strconv.Atoi(r.Form.Get("shown-" + trust))
+				if r.Form.Has("arguments") || r.Form.Has("covers") || r.Form.Has("expiry") || shownErr != nil || shown < 0 {
 					http.Error(w, "This approval page is out of date. Reload it and review again.", http.StatusBadRequest)
 					return
 				}
 				// Approving the other pending requests the new trust covers uses the
 				// worker's dispatch check, so changed or blocked tools stay pending.
 				g.mu.RLock()
-				_, err = g.store.ApproveWithOptions(r.Context(), r.PathValue("id"), actor, trustOptions[trust], g.currentOperation)
+				_, err = g.store.ApproveWithOptions(r.Context(), r.PathValue("id"), actor, trustOptions[trust], g.currentOperation, shown)
 				g.mu.RUnlock()
+				if errors.Is(err, store.ErrCoverageChanged) {
+					http.Error(w, "More pending requests match this trust than the page showed. Reload it and review again.", http.StatusConflict)
+					return
+				}
 			default:
 				http.Error(w, "Invalid approval.", http.StatusBadRequest)
 				return
@@ -710,9 +716,14 @@ func (g *Gateway) bulkDecide(w http.ResponseWriter, r *http.Request) {
 	actor := browserActor(r)
 	count, skipped := 0, 0
 	for _, id := range ids {
-		if err := g.store.Decide(r.Context(), id, actor, decision == "approve"); err != nil {
+		err := g.store.Decide(r.Context(), id, actor, decision == "approve")
+		if errors.Is(err, store.ErrNotPending) {
 			skipped++
 			continue
+		}
+		if err != nil {
+			http.Error(w, fmt.Sprintf("Recorded %d decisions, then could not record the rest. Reload to see which requests still need approval.", count), http.StatusServiceUnavailable)
+			return
 		}
 		count++
 	}
@@ -720,10 +731,11 @@ func (g *Gateway) bulkDecide(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, fmt.Sprintf("/approvals?decided=%s&count=%d&skipped=%d", decided, count, skipped), http.StatusSeeOther)
 }
 
-// selectGroup is a quick selection of pending requests sharing a connection or thread.
+// selectGroup is a quick selection of pending requests sharing a connection or
+// thread. Short ends a thread ID, telling apart threads with the same title.
 type selectGroup struct {
-	Kind, Value string
-	Count       int
+	Kind, Value, Short string
+	Count              int
 }
 
 // selectGroups lists connections and threads that more than one, but not
@@ -741,7 +753,7 @@ func selectGroups(pending []store.OperationSummary) []selectGroup {
 				continue
 			}
 			index[key] = len(groups)
-			groups = append(groups, selectGroup{Kind: key[0], Value: key[1], Count: 1})
+			groups = append(groups, selectGroup{Kind: key[0], Value: key[1], Short: key[1][max(0, len(key[1])-7):], Count: 1})
 		}
 	}
 	return slices.DeleteFunc(groups, func(g selectGroup) bool { return g.Count < 2 || g.Count == len(pending) })

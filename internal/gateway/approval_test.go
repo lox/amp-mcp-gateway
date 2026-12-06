@@ -54,11 +54,12 @@ func TestTrustApprovalForm(t *testing.T) {
 	}{
 		{"approve once", url.Values{"trust": {"once"}}, 303, ""},
 		{"no trust field approves once", nil, 303, ""},
-		{"thread trusts the connection forever", url.Values{"trust": {"thread"}}, 303, "connection:thread:never"},
-		{"project trusts the connection forever", url.Values{"trust": {"project"}}, 303, "connection:project:never"},
-		{"thread trusts the tool forever", url.Values{"trust": {"thread-tool"}}, 303, "tool:thread:never"},
-		{"project trusts the tool forever", url.Values{"trust": {"project-tool"}}, 303, "tool:project:never"},
-		{"a stale page's exact 24-hour choice is refused, not widened", url.Values{"trust": {"thread"}, "arguments": {"exact"}, "expiry": {"24h"}}, 400, ""},
+		{"thread trusts the connection forever", url.Values{"trust": {"thread"}, "shown-thread": {"0"}}, 303, "connection:thread:never"},
+		{"project trusts the connection forever", url.Values{"trust": {"project"}, "shown-project": {"0"}}, 303, "connection:project:never"},
+		{"thread trusts the tool forever", url.Values{"trust": {"thread-tool"}, "shown-thread-tool": {"0"}}, 303, "tool:thread:never"},
+		{"project trusts the tool forever", url.Values{"trust": {"project-tool"}, "shown-project-tool": {"0"}}, 303, "tool:project:never"},
+		{"a page that did not show what trust also approves is refused", url.Values{"trust": {"thread"}}, 400, ""},
+		{"a stale page's exact 24-hour choice is refused, not widened", url.Values{"trust": {"thread"}, "shown-thread": {"0"}, "arguments": {"exact"}, "expiry": {"24h"}}, 400, ""},
 		{"a stale page's tool choice is refused", url.Values{"trust": {"project"}, "covers": {"tool"}}, 400, ""},
 		{"stale fields do not block approve once", url.Values{"trust": {"once"}, "arguments": {"exact"}, "expiry": {"24h"}}, 303, ""},
 		{"unknown trust", url.Values{"trust": {"connection"}}, 400, ""},
@@ -118,7 +119,7 @@ func TestConnectionApprovalCatalogueBinding(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.ApproveWithOptions(t.Context(), first.ID, "owner", store.ApprovalOptions{Breadth: "connection", Scope: "project", Expiry: "never"}, nil); err != nil {
+	if _, err := s.ApproveWithOptions(t.Context(), first.ID, "owner", store.ApprovalOptions{Breadth: "connection", Scope: "project", Expiry: "never"}, nil, 0); err != nil {
 		t.Fatal(err)
 	}
 	in := input("cross-tool", "different")
@@ -191,12 +192,20 @@ func TestTrustApprovesCoveredPendingRequests(t *testing.T) {
 		`value="thread-tool">Approve &amp; trust write for this thread<span class="trust-covers" title="Also approves 1 other pending request this trust covers"> · +1 pending</span>`,
 		`value="thread">Approve &amp; trust all notes tools for this thread<span class="trust-covers" title="Also approves 2 other pending requests this trust covers"> · +2 pending</span>`,
 		`value="project">Approve &amp; trust all notes tools for this project<span class="trust-covers" title="Also approves 3 other pending requests this trust covers"> · +3 pending</span>`,
+		`<input type="hidden" name="shown-thread-tool" value="1">`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("card missing %q", want)
 		}
 	}
-	if w := formRequest(h, cookie, "POST", "/operations/"+trigger.ID+"/approve", url.Values{"trust": {"thread-tool"}}); w.Code != 303 {
+	// A count from before another covered request arrived is refused untouched.
+	if w := formRequest(h, cookie, "POST", "/operations/"+trigger.ID+"/approve", url.Values{"trust": {"thread-tool"}, "shown-thread-tool": {"0"}}); w.Code != 409 {
+		t.Fatalf("stale count = %d: %s", w.Code, w.Body.String())
+	}
+	if o, _ := s.Get(t.Context(), trigger.ID); o.Status != "pending" {
+		t.Fatalf("refused trust changed the trigger: %s", o.Status)
+	}
+	if w := formRequest(h, cookie, "POST", "/operations/"+trigger.ID+"/approve", url.Values{"trust": {"thread-tool"}, "shown-thread-tool": {"1"}}); w.Code != 303 {
 		t.Fatalf("approve = %d: %s", w.Code, w.Body.String())
 	}
 	for id, want := range map[string]string{"trust-trigger": "ready", "same-tool": "ready", "other-tool": "pending", "other-thread": "pending", stale.ID: "pending"} {
@@ -231,7 +240,7 @@ func TestBulkDecisions(t *testing.T) {
 	// Only the thread two requests share is a useful group: every request
 	// shares the connection, and the other thread has one pending request.
 	page := formRequest(h, cookie, "GET", "/approvals", nil).Body.String()
-	if !strings.Contains(page, `data-select="thread" data-value="`+thread.ThreadID+`">Thread `+thread.ThreadID+` (2)</button>`) ||
+	if !strings.Contains(page, `data-select="thread" data-value="`+thread.ThreadID+`" title="Thread `+thread.ThreadID+`">Thread · 63723ba (2)</button>`) ||
 		strings.Contains(page, `data-select="connection"`) || strings.Contains(page, `data-value="`+other.ThreadID+`"`) {
 		t.Fatalf("unexpected quick selections:\n%s", page)
 	}
@@ -261,5 +270,10 @@ func TestBulkDecisions(t *testing.T) {
 	}
 	if o, _ := s.Get(t.Context(), "bulk-other"); o.Status != "denied" {
 		t.Fatalf("bulk-other = %s", o.Status)
+	}
+	// A storage failure is reported, not counted as already decided.
+	s.Close()
+	if w := formRequest(h, cookie, "POST", "/approvals/bulk", url.Values{"decision": {"deny"}, "id": {"bulk-one"}}); w.Code != 503 || !strings.Contains(w.Body.String(), "Recorded 0 decisions") {
+		t.Fatalf("storage failure = %d %s", w.Code, w.Body.String())
 	}
 }

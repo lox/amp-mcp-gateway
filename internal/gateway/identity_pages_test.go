@@ -50,7 +50,7 @@ func TestIdentityNamesOnApprovalAndAuditPages(t *testing.T) {
 	cookie.Value = encoded + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 	// Trusting through the card would also approve review-names, which this
 	// test keeps pending to render its card.
-	if _, err := s.ApproveWithOptions(t.Context(), "standing-source", "user-alice", trustOptions["project"], nil); err != nil {
+	if _, err := s.ApproveWithOptions(t.Context(), "standing-source", "user-alice", trustOptions["project"], nil, 0); err != nil {
 		t.Fatal("could not save project approval")
 	}
 	// The approval card names the project and thread, escapes the
