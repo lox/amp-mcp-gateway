@@ -15,8 +15,8 @@ import (
 // ThreadNotifier posts messages to the account owner's Amp threads.
 type ThreadNotifier interface {
 	// Reaches reports whether notices can reach threads in this workspace
-	// with the owner's current grant.
-	Reaches(ctx context.Context, workspace string) bool
+	// with the owner's current grant and stored token.
+	Reaches(ctx context.Context, workspace string) (bool, error)
 	Notify(ctx context.Context, thread, message string) error
 }
 
@@ -25,15 +25,24 @@ const threadNoticeCursor = "thread-notices/v1"
 
 const threadNoticeInterval = 10 * time.Second
 
-// threadNotice reports whether a notice will be attempted for pending o.
+// threadNotice reports whether a notice will be attempted for pending o in
+// the calling thread, which must be the thread that submitted o.
 func (g *Gateway) threadNotice(ctx context.Context, o store.Operation) bool {
-	return o.Status == "pending" && g.noticeTarget(ctx, o)
+	caller, _ := ctx.Value(ampIdentityKey{}).(ampIdentity)
+	if o.Status != "pending" || caller.ThreadID != o.AmpThreadID {
+		return false
+	}
+	ok, err := g.noticeTarget(ctx, o)
+	return ok && err == nil
 }
 
 // noticeTarget accepts only the verified thread that submitted o, for this
 // account's owner, in a workspace the owner's grant reaches.
-func (g *Gateway) noticeTarget(ctx context.Context, o store.Operation) bool {
-	return g.Notifier != nil && o.AmpUserID == g.cfg.AmpUserID && ampThreadID.MatchString(o.AmpThreadID) && g.Notifier.Reaches(ctx, o.AmpWorkspaceID)
+func (g *Gateway) noticeTarget(ctx context.Context, o store.Operation) (bool, error) {
+	if g.Notifier == nil || o.AmpUserID != g.cfg.AmpUserID || !ampThreadID.MatchString(o.AmpThreadID) {
+		return false, nil
+	}
+	return g.Notifier.Reaches(ctx, o.AmpWorkspaceID)
 }
 
 // RunThreadNotices tells the Amp thread that submitted an operation needing
@@ -84,7 +93,12 @@ func (g *Gateway) sendThreadNotices(ctx context.Context) error {
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
 			return err
 		}
-		send := err == nil && g.noticeTarget(ctx, o)
+		send := false
+		if err == nil {
+			if send, err = g.noticeTarget(ctx, o); err != nil {
+				return err
+			}
+		}
 		// Advance before posting: a notice is a write to Amp, so an ambiguous
 		// attempt is never repeated. The agent falls back to get_operation.
 		if err := g.store.SaveToken(ctx, threadNoticeCursor, []byte(strconv.FormatInt(e.Sequence, 10))); err != nil {

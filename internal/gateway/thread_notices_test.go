@@ -27,8 +27,14 @@ func TestThreadNoticesReachOnlyTheSubmittingThreadOnce(t *testing.T) {
 
 	runWorker(t, g)
 	pending, err := g.submit(t.Context(), input("approved-op", "x"))
-	if err != nil || !g.threadNotice(t.Context(), pending) {
+	submitter := withAmpIdentity(t.Context(), demoIdentity("owner"))
+	other := demoIdentity("owner")
+	other.ThreadID = "T-00000000-0000-0000-0000-000000000003"
+	if err != nil || !g.threadNotice(submitter, pending) {
 		t.Fatalf("pending operation does not promise a notice: %v", err)
+	}
+	if g.threadNotice(withAmpIdentity(t.Context(), other), pending) {
+		t.Fatal("promised a notice to a thread that did not submit the operation")
 	}
 	if err := s.Decide(t.Context(), "approved-op", "owner", true); err != nil {
 		t.Fatal(err)
@@ -44,7 +50,7 @@ func TestThreadNoticesReachOnlyTheSubmittingThreadOnce(t *testing.T) {
 	// Expiry, another owner's operation, a workspace the grant does not reach,
 	// and one that never waited for approval.
 	outside := store.Operation{ID: "outside-op", Status: "pending", Created: now, Expires: now + 60, AmpUserID: "owner", AmpWorkspaceID: "other-workspace", AmpThreadID: demoThreadID}
-	if g.threadNotice(t.Context(), outside) {
+	if g.threadNotice(submitter, outside) {
 		t.Fatal("promised a notice outside the grant's workspace")
 	}
 	for _, o := range []store.Operation{
@@ -109,8 +115,8 @@ type fakeNotifier struct {
 	sent      []struct{ thread, message string }
 }
 
-func (n *fakeNotifier) Reaches(_ context.Context, workspace string) bool {
-	return workspace == n.workspace
+func (n *fakeNotifier) Reaches(_ context.Context, workspace string) (bool, error) {
+	return workspace == n.workspace, nil
 }
 
 func (n *fakeNotifier) Notify(_ context.Context, thread, message string) error {

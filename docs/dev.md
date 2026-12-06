@@ -1070,18 +1070,22 @@ after the agent's current turn. The message is fixed text naming the operation
 ID and status; it never includes tool names, arguments or results.
 
 A pending `call_tools` or `get_operation` response has `"thread_notice": true`
-only when a notice will be attempted: the verified thread is in `AmpWorkspaceID`
-and the owner's latest sign-in was granted `amp.api:threads:write`, as reported
-by `/api/v2/actor`. The gateway cannot tell an orb thread from a local CLI
-thread, so the agent decides that part; Amp rejects notices to local threads.
+only in the submitting thread, and only when a notice will be attempted: the
+verified thread is in `AmpWorkspaceID`, the owner's latest sign-in was granted
+`amp.api:threads:write` (as reported by `/api/v2/actor`), and the stored token is
+still valid or refreshable. The gateway cannot tell an orb thread from a local
+CLI thread, so the agent decides that part; Amp rejects notices to local threads.
 Without the flag, including in demo mode and until an owner signs in again
-after this scope was added, agents poll `get_operation` as before.
+after this scope was added, agents poll `get_operation` as before. Delivery is
+still best-effort, so the skill tells agents to let the user message the thread
+if it does not resume.
 
 Each notice is sent at most once: the worker advances its stored ledger cursor
 before posting, so a failed or ambiguous post is logged and not retried. A failed
-ledger read does not advance the cursor. The first run starts at the current
-ledger position and announces no earlier outcomes. The account lock covers only
-loading and refreshing the token, not the post.
+operation or grant lookup returns before the cursor moves, so it is retried. The
+first run starts at the current ledger position and announces no earlier
+outcomes. The account lock covers only loading and refreshing the token, not the
+post.
 
 `amp.api:threads:write` lets the holder create threads and send messages that
 the agent runs as the owner, with the owner's credits, beyond the token's other

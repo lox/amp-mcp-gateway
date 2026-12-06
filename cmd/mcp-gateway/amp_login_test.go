@@ -51,7 +51,9 @@ func TestLoginRetainsCredentialsInTheCanonicalAccount(t *testing.T) {
 			t.Fatal("login lost refresh credentials or crossed account boundaries")
 		}
 		notices := threadNotifier{account: account, workspace: "workspace"}
-		if notices.Reaches(t.Context(), "workspace") != (id == "user_owner") || notices.Reaches(t.Context(), "other-workspace") {
+		inside, err := notices.Reaches(t.Context(), "workspace")
+		outside, _ := notices.Reaches(t.Context(), "other-workspace")
+		if err != nil || inside != (id == "user_owner") || outside {
 			t.Fatalf("%s notice reach does not follow its latest grant and workspace", id)
 		}
 	}

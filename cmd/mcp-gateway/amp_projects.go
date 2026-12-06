@@ -94,14 +94,23 @@ type threadNotifier struct {
 	workspace string
 }
 
-// Reaches reports whether the thread is in the login application's workspace
-// and the owner's last sign-in granted amp.api:threads:write.
-func (n threadNotifier) Reaches(ctx context.Context, workspace string) bool {
+// Reaches reports whether the thread is in the login application's workspace,
+// the owner's last sign-in granted amp.api:threads:write, and the stored token
+// is still usable or refreshable.
+func (n threadNotifier) Reaches(ctx context.Context, workspace string) (bool, error) {
 	if workspace == "" || workspace != n.workspace {
-		return false
+		return false, nil
 	}
 	scopes, err := n.account.store.LoadToken(ctx, ampScopesKey)
-	return err == nil && slices.Contains(strings.Fields(string(scopes)), "amp.api:threads:write")
+	if err != nil || !slices.Contains(strings.Fields(string(scopes)), "amp.api:threads:write") {
+		return false, err
+	}
+	raw, err := n.account.store.LoadToken(ctx, "amp-api-oauth/v1")
+	var token oauth2.Token
+	if err != nil || len(raw) == 0 || json.Unmarshal(raw, &token) != nil {
+		return false, err
+	}
+	return token.Valid() || token.RefreshToken != "", nil
 }
 
 // Notify posts one message. The account lock covers only loading and
