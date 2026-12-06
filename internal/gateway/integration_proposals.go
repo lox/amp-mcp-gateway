@@ -83,9 +83,7 @@ func (g *Gateway) proposeIntegration(ctx context.Context, in integrationInput) (
 			delete(g.integrationProposals, ticket)
 		}
 	}
-	if len(g.integrationProposals) >= 32 {
-		return policyResult{}, errors.New("too many pending integration proposals; ask the owner to discard one")
-	}
+	dropOldestProposal(g.integrationProposals, 32)
 	ticket := rand.Text()
 	actor := "amp:" + identity.UserID + " · thread " + identity.ThreadID + " · proposal " + digest(ticket)
 	if err := g.store.AdmitEvent(ctx, store.Event{Kind: "integration-proposed", Actor: actor}); err != nil {

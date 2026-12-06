@@ -27,7 +27,7 @@ review page; remote or operator-installed connections cannot be replaced. Approv
 replaces source and credential binding and pauses old tools until a fresh review.
 Proposals are immutable, expire after 24 hours, and are discarded on restart or
 any saved catalogue change, including secret changes. At most 32 proposals per owner
-are retained, each limited to 1 MiB. Browser decisions apply the stored proposal,
+are retained (a new one replaces the oldest), each limited to 1 MiB. Browser decisions apply the stored proposal,
 not form-supplied source or settings. Proposal and decision events are audited;
 code and credential values are not written into those events.
 

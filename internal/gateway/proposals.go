@@ -121,9 +121,7 @@ func (g *Gateway) proposePolicies(ctx context.Context, in policyInput) (policyRe
 			delete(g.proposals, ticket)
 		}
 	}
-	if len(g.proposals) >= 32 {
-		return policyResult{}, errors.New("too many pending proposals; ask the owner to discard one")
-	}
+	dropOldestProposal(g.proposals, 32)
 	ticket := rand.Text()
 	actor := "amp:" + identity.UserID + " · thread " + identity.ThreadID
 	if err := g.store.AdmitEvent(ctx, store.Event{Kind: "policy-proposed", Actor: actor + " · proposal " + digest(ticket)}); err != nil {
@@ -257,3 +255,20 @@ func (g *Gateway) decidePolicies(w http.ResponseWriter, r *http.Request, m *upst
 	delete(g.proposals, ticket)
 	http.Redirect(w, r, "/connections", http.StatusSeeOther)
 }
+
+// dropOldestProposal keeps a full queue usable: without it, abandoned
+// proposals whose links nobody kept would block new ones until they expire.
+func dropOldestProposal[P interface{ expires() time.Time }](proposals map[string]P, limit int) {
+	for len(proposals) >= limit {
+		oldest := ""
+		for ticket, p := range proposals {
+			if oldest == "" || p.expires().Before(proposals[oldest].expires()) {
+				oldest = ticket
+			}
+		}
+		delete(proposals, oldest)
+	}
+}
+
+func (p policyProposal) expires() time.Time      { return p.Expires }
+func (p integrationProposal) expires() time.Time { return p.Expires }
