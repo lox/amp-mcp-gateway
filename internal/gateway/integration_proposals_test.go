@@ -311,6 +311,12 @@ func TestIntegrationProposalBoundaries(t *testing.T) {
 			case "get-install":
 				method, want = "GET", 405
 			}
+			if scenario == "expired" || scenario == "stale" || scenario == "changed-and-restored" {
+				w := formRequest(h, cookie, "GET", "/integrations/javascript", nil)
+				if w.Code != 200 || strings.Contains(w.Body.String(), path) {
+					t.Fatal("management listed a proposal that can no longer be installed")
+				}
+			}
 			var w *httptest.ResponseRecorder
 			if scenario == "csrf" {
 				r := httptest.NewRequest("POST", path+decision, nil)

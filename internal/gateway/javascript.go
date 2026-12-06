@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,11 +12,70 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/jsintegration"
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
 	"ampcode.com/lox/amp-mcp-gateway/internal/upstream"
 )
+
+//go:embed javascript.html
+var javascriptHTML string
+
+type javascriptProposalView struct {
+	Ticket, ID, Account, Origin, SecretRef, SecretName string
+	Replace                                            bool
+	Expires                                            time.Time
+}
+
+func (g *Gateway) javascriptPage(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if (id == "" && r.URL.Query().Get("new") == "1") || (id != "" && r.URL.Query().Get("replace") == "1") {
+		g.javascriptUploadPage(w, r, "")
+		return
+	}
+	data := map[string]any{"Section": "integrations", "JavaScriptPage": true}
+	if id != "" {
+		installation := g.connectionView(id)
+		if installation == nil || installation["JavaScript"] != true {
+			http.NotFound(w, r)
+			return
+		}
+		data["Installation"] = installation
+	} else {
+		var ids []string
+		var proposals []javascriptProposalView
+		g.mu.RLock()
+		for _, c := range g.cfg.Connections {
+			if c.JavaScript != nil {
+				ids = append(ids, c.ID)
+			}
+		}
+		revision, now := digest(g.catalogue()), time.Now()
+		for ticket, p := range g.integrationProposals {
+			if now.After(p.Expires) || p.Revision != revision {
+				continue
+			}
+			proposals = append(proposals, javascriptProposalView{
+				Ticket: ticket, ID: p.Bundle.ID, Account: p.Bundle.Account, Origin: p.Bundle.Origin,
+				SecretRef: p.SecretRef, SecretName: g.cfg.secret(p.SecretRef).Account,
+				Replace: p.Replace, Expires: p.Expires,
+			})
+		}
+		g.mu.RUnlock()
+		slices.Sort(ids)
+		slices.SortFunc(proposals, func(a, b javascriptProposalView) int { return a.Expires.Compare(b.Expires) })
+		var installations []map[string]any
+		for _, id := range ids {
+			if installation := g.connectionView(id); installation != nil && installation["JavaScript"] == true {
+				installations = append(installations, installation)
+			}
+		}
+		data["Installations"], data["Proposals"] = installations, proposals
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	g.render(w, r, data)
+}
 
 func (cfg Config) secret(id string) Integration {
 	for _, integration := range cfg.Integrations {

@@ -1139,6 +1139,23 @@
   :where(html.dashboard) .integration-card .actions {
     @apply mt-auto;
   }
+  :where(html.dashboard) .javascript-management .card > h2:first-child {
+    @apply mt-0;
+  }
+  :where(html.dashboard) .javascript-management .integration-card {
+    @apply min-w-0;
+    overflow-wrap: anywhere;
+  }
+  :where(html.dashboard) .javascript-management .integration-card h2 {
+    @apply grid justify-items-start gap-2;
+  }
+  :where(html.dashboard) .javascript-management .integration-card .sub {
+    flex: none;
+    @apply mb-0;
+  }
+  :where(html.dashboard) .javascript-management .integration-card .endpoint {
+    @apply my-3;
+  }
   :where(html.dashboard) .provider-mark {
     @apply inline-flex items-center justify-center w-9 h-9 mb-5 rounded-[4px];
     background: #7b3ff2;
