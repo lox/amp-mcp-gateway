@@ -1,0 +1,32 @@
+{{define "javascript-status"}}<span class="badge {{if eq . "Active"}}succeeded{{else if eq . "Disabled"}}neutral{{else}}pending{{end}}">{{.}}</span>{{end}}
+{{define "javascript-secret"}}{{if .SecretRef}}{{if .SecretName}}{{.SecretName}} {{end}}(<code>{{.SecretRef}}</code>){{else}}Separate credential{{end}}{{end}}
+{{define "javascript"}}
+<div class="javascript-management{{if .Installation}} permissions{{end}}">
+{{if .Installation}}{{with .Installation}}
+<div class="heading"><div><a href="/integrations/javascript">← JavaScript integrations</a><h1>Configure {{.ID}}</h1><p class="sub">{{if .Account}}{{.Account}} · account label (unverified){{else}}Governed JavaScript API adapter{{end}}</p></div>{{template "javascript-status" .IntegrationStatus}}</div>
+{{if .Disabled}}<p class="note">This integration is disabled. Agents cannot find or call its tools. Enable it in connection settings when you are ready.</p>{{end}}
+{{if .SecretUnavailable}}<p class="error" role="alert">The stored secret is missing, denied, disabled or unsuitable for API authentication. <a href="/secrets">Manage secrets</a>, then review the tools again.</p>{{else if .ReviewRequired}}<p class="note" role="status">This bundle needs a tool review before agents can use it. Refresh tools and save their permissions in Connections.</p>{{end}}
+<section class="card"><h2>Configuration</h2><dl>
+<dt>API origin</dt><dd><code>{{.URL}}</code></dd>
+<dt>Stored secret</dt><dd>{{template "javascript-secret" .}} · <a href="/secrets">Manage secrets</a></dd>
+<dt>Broker injection</dt><dd>{{if .BrokerAuth}}{{if .BrokerAuth.Form}}Form field <code>{{.BrokerAuth.Form}}</code>{{else}}Header <code>{{.BrokerAuth.Header}}</code>{{end}}{{else}}Authorization: Bearer{{end}}</dd>
+<dt>Tools in bundle</dt><dd>{{.ToolCount}}</dd>
+<dt>Artifact</dt><dd><code>{{.Artifact}}</code></dd>
+</dl><p class="help">JavaScript never receives the credential. The broker injects it only for the HTTP capabilities you approve.{{if .InheritedPrivate}} This secret restricts access to private solo threads.{{end}}</p>
+<div class="actions"><a class="button primary" href="/connections/{{.ID}}/tools">Tools &amp; permissions →</a><a class="button" href="/audit?connection={{.ID}}&amp;period=all">Call history</a><a class="button" href="/connections/{{.ID}}/settings">Connection settings</a></div>
+</section>
+<details class="card"><summary>Source &amp; HTTP capabilities</summary><h2>JavaScript source</h2><pre>{{.Source}}</pre><h2>Manifest</h2><pre>{{.Manifest}}</pre></details>
+{{if .ManagedJavaScript}}<section class="card"><h2>Update this integration</h2><p class="help">Ask Amp to propose a replacement for <code>{{.ID}}</code>. Review the proposed source, secret reference and HTTP capabilities before installing it. Replacements pause existing tools until you save a fresh tool review.</p><p><a href="/integrations/javascript/{{.ID}}?replace=1">Upload a replacement bundle manually →</a></p></section>
+{{else}}<p class="note">This integration is installed by the operator. Source and credentials are managed in gateway configuration; tool permissions and connection access are managed here.</p>{{end}}
+{{end}}{{else}}
+<div class="heading"><div><a href="/integrations">← Integrations</a><h1>JavaScript integrations</h1><p class="sub">Review agent proposals and manage your isolated API adapters.</p></div><a class="button" href="/integrations/javascript?new=1">Upload bundle manually</a></div>
+<section class="card"><h2>Build with Amp</h2><p>Ask Amp to build an integration for the API you need, using a <a href="/secrets">stored secret</a>. Amp submits it with <code>propose_integration</code>; you review the source and HTTP capabilities before installing.</p><p class="help">Installation never runs code or enables tools. Tools &amp; permissions in Connections controls what agents can call.</p></section>
+{{if .Proposals}}<section aria-labelledby="javascript-proposals-heading"><h2 id="javascript-proposals-heading">Awaiting review · {{len .Proposals}}</h2><p class="help">Nothing has been installed or executed. Proposals expire after ten minutes or when configuration changes.</p><div class="integration-grid">
+{{range .Proposals}}<section class="card integration-card"><h2>{{.ID}} <span class="badge pending">{{if .Replace}}Replacement{{else}}New integration{{end}}</span></h2>{{if .Account}}<p class="sub">{{.Account}}</p>{{end}}<p class="endpoint"><code>{{.Origin}}</code></p><p class="help">Secret: {{template "javascript-secret" .}}<br>Expires <time datetime="{{.Expires.UTC.Format "2006-01-02T15:04:05Z07:00"}}">{{.Expires.UTC.Format "15:04:05 UTC"}}</time></p><div class="actions"><a class="button primary" href="/integration-proposals/{{.Ticket}}">Review proposal →</a></div></section>{{end}}
+</div></section>{{end}}
+<section aria-labelledby="javascript-installed-heading"><h2 id="javascript-installed-heading">Installed integrations</h2>{{if .Installations}}<div class="integration-grid">
+{{range .Installations}}<section class="card integration-card"><h2>{{.ID}} {{template "javascript-status" .IntegrationStatus}}</h2>{{if .Account}}<p class="sub">{{.Account}}</p>{{end}}<p class="endpoint"><code>{{.URL}}</code></p><p class="help">Secret: {{template "javascript-secret" .}}<br>{{.ToolCount}} tool{{if ne .ToolCount 1}}s{{end}} in bundle{{if not .ManagedJavaScript}} · Operator-managed{{end}}</p><div class="actions"><a class="button" href="/integrations/javascript/{{.ID}}">Configure {{.ID}} →</a></div></section>{{end}}
+</div>{{else}}<p class="empty">No JavaScript integrations installed yet. Ask Amp to propose one; it will appear here after you install it.</p>{{end}}</section>
+{{end}}
+</div>
+{{end}}

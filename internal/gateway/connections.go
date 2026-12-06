@@ -600,6 +600,9 @@ func (g *Gateway) connectionView(id string) map[string]any {
 				connection["JavaScript"] = true
 				connection["ManagedJavaScript"] = c.ManagedJavaScript
 				connection["SecretRef"] = c.SecretRef
+				connection["SecretName"] = g.cfg.secret(c.SecretRef).Account
+				connection["ToolCount"] = len(c.JavaScript.Tools)
+				connection["BrokerAuth"] = c.JavaScript.Auth
 				connection["InheritedPrivate"] = c.SecretRef != "" && g.cfg.PrivateConnections[c.SecretRef]
 				resolved := g.cfg.resolveJavaScriptSecret(c)
 				connection["SecretUnavailable"] = c.SecretRef != "" && resolved.BearerToken == ""
@@ -607,10 +610,25 @@ func (g *Gateway) connectionView(id string) map[string]any {
 				connection["Source"] = c.JavaScript.Source
 				connection["Manifest"] = prettyJSON(manifest)
 				connection["Artifact"] = g.javascriptArtifact(id)
+				reviewed := false
 				for _, tool := range g.cfg.Tools {
-					if tool.Connection == id && tool.Artifact != connection["Artifact"] {
-						connection["ReviewRequired"] = true
+					if tool.Connection == id {
+						reviewed = true
+						if tool.Artifact != connection["Artifact"] {
+							connection["ReviewRequired"] = true
+						}
 					}
+				}
+				connection["ReviewRequired"] = !reviewed || connection["ReviewRequired"] == true
+				switch {
+				case connection["Disabled"] == true:
+					connection["IntegrationStatus"] = "Disabled"
+				case connection["SecretUnavailable"] == true:
+					connection["IntegrationStatus"] = "Secret unavailable"
+				case connection["ReviewRequired"] == true:
+					connection["IntegrationStatus"] = "Needs review"
+				default:
+					connection["IntegrationStatus"] = "Active"
 				}
 			}
 			if c.OAuth != nil {

@@ -31,9 +31,22 @@ are retained, each limited to 1 MiB. Browser decisions apply the stored proposal
 not form-supplied source or settings. Proposal and decision events are audited;
 code and credential values are not written into those events.
 
+## Manage integrations
+
+Open **Integrations → JavaScript → Manage integrations** for the overview, following
+the same overview and **Configure** pattern as Reviews. Ask Amp to propose an
+adapter; current, unexpired proposals appear under **Awaiting review**. Installing
+still leads to the separate **Tools & permissions** review before calls are allowed.
+
+Installed adapters show their secret reference and status: **Active**, **Needs review**,
+**Disabled**, or **Secret unavailable**. **Configure** opens the API origin, broker
+injection setting, source and HTTP capabilities, with links to tool permissions,
+call history and connection settings. Operator-installed adapters are visible here
+but their source and credentials remain controlled by gateway configuration.
+
 ## Upload an adapter
 
-Open **Integrations → JavaScript → Add JavaScript integration**. Choose one JSON file and select a
+For manual setup, choose **Upload bundle manually** on the JavaScript overview. Choose one JSON file and select a
 stored secret (or enter a separate credential). The file contains only `ID`, optional `Account` label, `Origin`,
 optional `Auth`, `Source` and `Tools` (see the form's inline example). `Tools` use the manifest
 format below. Uploads reject unknown fields, including paths, credentials,
@@ -70,10 +83,10 @@ For the GitHub example, use a disposable repository:
    normal Amp gateway connection. Approve or deny writes in the browser; inspect
    the operation's **HTTP attempts** afterward.
 
-The installed adapter appears in **Integrations → JavaScript**, with links to
-manage its bundle and review its connection's tools. It also appears in the normal
-**Connections** list. To update, choose **Manage** under Integrations (or follow
-**Settings → Manage integration** from its connection). Upload the same ID;
+The installed adapter also appears in the normal **Connections** list. To update,
+ask Amp to propose a replacement for the same ID. Alternatively, open **Configure**
+(or follow **Settings → Manage integration** from its connection), then choose
+**Upload a replacement bundle manually**. Upload the same ID;
 keep the selected secret, select another, or clear the selection and enter a
 separate credential. Leaving both fields blank retains the current binding. Every
 replacement pauses old tools until you refresh tools and save a fresh review,

@@ -55,6 +55,84 @@ func javascriptUploadRequest(t *testing.T, h http.Handler, cookie *http.Cookie, 
 	return w
 }
 
+func TestJavaScriptManagement(t *testing.T) {
+	g, h, cookie, session, in := integrationFixture(t)
+	check := func(path string, wants ...string) string {
+		t.Helper()
+		w := formRequest(h, cookie, "GET", path, nil)
+		body := w.Body.String()
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(body, "fake-proposal-credential") {
+			t.Fatalf("management page: %s %d %s", path, w.Code, body)
+		}
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				t.Fatalf("%s missing %q: %s", path, want, body)
+			}
+		}
+		if strings.Contains(body, `type="file"`) {
+			t.Fatal("management opened the upload form")
+		}
+		return body
+	}
+	check("/integrations/javascript", "No JavaScript integrations installed yet", "Build with Amp", "Upload bundle manually")
+	path := proposeIntegrationPath(t, session, in)
+	check("/integrations/javascript", "Awaiting review", path, "Example API key", "api-key")
+	if w := formRequest(h, cookie, "POST", path+"/install", nil); w.Code != 303 {
+		t.Fatalf("install: %d %s", w.Code, w.Body.String())
+	}
+	if body := check("/integrations/javascript", "Needs review", "/integrations/javascript/custom"); strings.Contains(body, path) {
+		t.Fatal("installed proposal remains in the pending list")
+	}
+	check("/integrations/javascript/custom", "Configure custom", "Needs review", "Example API key", "ApiKey", "Source &amp; HTTP capabilities", "review must not execute code", "/connections/custom/tools", "/audit?connection=custom", "Upload a replacement bundle manually")
+	w := formRequest(h, cookie, "POST", "/connections/custom/discover", url.Values{"skip_jev": {"true"}})
+	match := regexp.MustCompile(`name="ticket" value="([^"]+)"`).FindStringSubmatch(w.Body.String())
+	if w.Code != 200 || len(match) != 2 {
+		t.Fatalf("discover: %d %s", w.Code, w.Body.String())
+	}
+	for _, step := range []struct {
+		path, status string
+		values       url.Values
+	}{
+		{"/connections/custom/tools", "Active", url.Values{"ticket": {match[1]}, "default_policy": {"allow"}, "policy_0": {"allow"}}},
+		{"/connections/custom/disable", "Disabled", nil},
+		{"/connections/custom/enable", "Active", nil},
+		{"/secrets", "Secret unavailable", url.Values{"id": {"api-key"}, "name": {"Example API key"}, "policy": {"deny"}}},
+	} {
+		if w := formRequest(h, cookie, "POST", step.path, step.values); w.Code != 303 {
+			t.Fatalf("%s: %d %s", step.path, w.Code, w.Body.String())
+		}
+		check("/integrations/javascript", step.status)
+		check("/integrations/javascript/custom", step.status)
+	}
+	for _, path := range []string{"/integrations/javascript/missing", "/integrations/javascript/notes"} {
+		if w := formRequest(h, cookie, "GET", path, nil); w.Code != 404 {
+			t.Fatalf("non-JavaScript management returned %d", w.Code)
+		}
+	}
+	if w := formRequest(h, nil, "GET", "/integrations/javascript", nil); w.Code != 303 {
+		t.Fatal("unauthenticated management access accepted")
+	}
+	other, s, _ := fixture(t)
+	m, err := upstream.New(other.cfg.BaseURL, other.cfg.Connections, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherUI, otherCookie := adminUI(t, other, m)
+	if w := formRequest(otherUI, otherCookie, "GET", "/integrations/javascript/custom", nil); w.Code != 404 {
+		t.Fatal("installation crossed account boundary")
+	}
+	// Operator installations are visible but never offer browser replacement.
+	for i := range g.cfg.Connections {
+		if g.cfg.Connections[i].ID == "custom" {
+			g.cfg.Connections[i].ManagedJavaScript = false
+		}
+	}
+	check("/integrations/javascript", "Operator-managed")
+	if body := check("/integrations/javascript/custom", "installed by the operator"); strings.Contains(body, "?replace=1") {
+		t.Fatal("operator installation offered browser replacement")
+	}
+}
+
 func TestJavaScriptUploadReviewAndReplacement(t *testing.T) {
 	t.Setenv("TYPESAFE_API_KEY", "")
 	g, s, _ := fixture(t)
@@ -81,19 +159,24 @@ func TestJavaScriptUploadReviewAndReplacement(t *testing.T) {
 	if _, ok := g.tools["custom.read"]; ok {
 		t.Fatal("unreviewed upload exposed a tool")
 	}
-	for _, path := range []string{"/integrations", "/connections"} {
+	for _, path := range []string{"/integrations/javascript", "/connections"} {
 		w := formRequest(h, cookie, "GET", path, nil)
-		if w.Code != 200 || !strings.Contains(w.Body.String(), `/connections/custom/tools`) || strings.Contains(w.Body.String(), "fake-upload-token") {
-			t.Fatalf("uploaded adapter missing or secret leaked on %s: %d", path, w.Code)
+		want := `/connections/custom/tools`
+		if path == "/integrations/javascript" {
+			want = `/integrations/javascript/custom`
 		}
-		if path == "/integrations" && !strings.Contains(w.Body.String(), `/integrations/javascript/custom`) {
-			t.Fatal("integration has no management link")
+		if w.Code != 200 || !strings.Contains(w.Body.String(), want) || strings.Contains(w.Body.String(), "fake-upload-token") {
+			t.Fatalf("uploaded adapter missing or secret leaked on %s: %d", path, w.Code)
 		}
 		if path == "/connections" && strings.Contains(w.Body.String(), `href="/integrations/javascript"`) {
 			t.Fatal("JavaScript setup still offered under Connections")
 		}
 	}
-	for _, path := range []string{"/integrations/javascript", "/integrations/javascript/custom"} {
+	w := formRequest(h, cookie, "GET", "/integrations", nil)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `Manage integrations`) || strings.Contains(w.Body.String(), `/integrations/javascript/custom`) {
+		t.Fatal("integration card must link to management, not list individual adapters")
+	}
+	for _, path := range []string{"/integrations/javascript", "/integrations/javascript/custom", "/integrations/javascript?new=1", "/integrations/javascript/custom?replace=1"} {
 		w := formRequest(h, cookie, "GET", path, nil)
 		if w.Code != 200 || !strings.Contains(w.Body.String(), `<title>Amp MCP Gateway · Integrations</title>`) || !strings.Contains(w.Body.String(), `href="/integrations" aria-current="page"`) || strings.Contains(w.Body.String(), `href="/connections" aria-current="page"`) {
 			t.Fatalf("wrong setup navigation on %s: %d", path, w.Code)
