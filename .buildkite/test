@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+export GOCACHE=~/.cache/go-build
+export GOMODCACHE=~/.cache/go-mod
+export GOFLAGS="${GOFLAGS:+$GOFLAGS }-modcacherw -trimpath"
+export GO_CACHE_SHARD="${BUILDKITE_PARALLEL_JOB:-0}"
+mkdir -p "$GOCACHE" "$GOMODCACHE"
+
+buildkite-agent cache restore --name go_mod --name go_build
+
+shard="${BUILDKITE_PARALLEL_JOB:-0}"
+shards="${BUILDKITE_PARALLEL_JOB_COUNT:-1}"
+if [[ ! "$shard" =~ ^[0-9]+$ || ! "$shards" =~ ^[1-9][0-9]*$ ]] || (( shard >= shards )); then
+  echo "Invalid parallel shard configuration: shard=${shard} shards=${shards}" >&2
+  exit 1
+fi
+
+all="$(go list ./...)"
+if [[ -z "$all" ]]; then
+  echo "go list ./... returned no packages." >&2
+  exit 1
+fi
+
+assigned="$(
+  awk '
+    BEGIN {
+      # Measured seconds under -race on hosted agents (December 2026); unlisted packages weigh 1.
+      m = "ampcode.com/lox/amp-mcp-gateway/"
+      w[m "internal/gateway"] = 21
+      w[m "internal/reviews"] = 17
+      w[m "internal/upstream"] = 13
+      w[m "internal/jsruntime"] = 10
+      w[m "internal/store"] = 8
+      w[m "cmd/mcp-gateway"] = 4
+    }
+    NF {
+      weight = ($0 in w) ? w[$0] : 1
+      printf "%d\t%s\n", weight, $0
+    }
+  ' <<<"$all" |
+    LC_ALL=C sort -t $'\t' -k1,1nr -k2,2 |
+    awk -v shard="$shard" -v shards="$shards" -F'\t' '
+      BEGIN {
+        shard += 0
+        shards += 0
+        for (i = 0; i < shards; i++) load[i] = 0
+      }
+      {
+        best = 0
+        for (i = 1; i < shards; i++) {
+          if (load[i] < load[best]) best = i
+        }
+        load[best] += $1
+        if (best == shard) print $2
+      }
+    '
+)"
+
+if [[ -z "$assigned" ]]; then
+  echo "No packages assigned to shard $((shard + 1))/$shards."
+  exit 0
+fi
+
+mapfile -t packages <<<"$assigned"
+echo "--- :go: go test -trimpath -vet=all -race (shard $((shard + 1))/$shards: ${#packages[@]} packages)"
+go test -trimpath -vet=all -race "${packages[@]}"
+
+if [[ "${BUILDKITE_BRANCH:-}" == "${BUILDKITE_PIPELINE_DEFAULT_BRANCH:-main}" && "${BUILDKITE_PULL_REQUEST:-false}" == false ]]; then
+  buildkite-agent cache save --name go_mod --name go_build
+fi

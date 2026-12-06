@@ -1,7 +1,21 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# setup-go installs Go; do not auto-install unrelated tools from mise.toml.
+
+# setup-go installs Go and mise installs Node; do not auto-install unrelated tools from mise.toml.
 export MISE_AUTO_INSTALL=false
-mise run check
+export MISE_TASK_RUN_AUTO_INSTALL=false
+export GOCACHE=~/.cache/go-build
+export GOMODCACHE=~/.cache/go-mod
+export GOFLAGS="${GOFLAGS:+$GOFLAGS }-modcacherw -trimpath"
+export GO_CACHE_SHARD=0
+mkdir -p ~/.npm "$GOCACHE" "$GOMODCACHE"
+
+buildkite-agent cache restore --name npm_cache --name go_mod --name go_build
+
+mise run lint
 git diff --exit-code -- internal/webui/assets/ui.css
 mise run --skip-deps build
+
+if [[ "${BUILDKITE_BRANCH:-}" == "${BUILDKITE_PIPELINE_DEFAULT_BRANCH:-main}" && "${BUILDKITE_PULL_REQUEST:-false}" == false ]]; then
+  buildkite-agent cache save --name npm_cache --name go_mod --name go_build
+fi
