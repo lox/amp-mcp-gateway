@@ -8,15 +8,25 @@ import (
 
 // OperationSummary contains list and audit metadata, never arguments or results.
 type OperationSummary struct {
-	ID                  string `json:"-"`
-	Status              string `json:"-"`
-	Created             int64  `json:"-"`
-	Tool                string `json:"tool"`
-	Account             string `json:"account"`
-	Connection          string `json:"connection"`
-	AmpUserID           string `json:"amp_user_id,omitempty"`
+	ID           string `json:"-"`
+	Status       string `json:"-"`
+	Created      int64  `json:"-"`
+	Tool         string `json:"tool"`
+	Account      string `json:"account"`
+	Connection   string `json:"connection"`
+	AmpUserID    string `json:"amp_user_id,omitempty"`
+	AmpProjectID string `json:"amp_project_id,omitempty"`
+	AmpThreadID  string `json:"amp_thread_id,omitempty"`
+	// Influenced records that Amp reported other people could steer the thread.
+	Influenced          bool   `json:"influenced,omitempty"`
 	ApprovalScope       string `json:"approval_scope,omitempty"`
 	ApprovalGrantSource string `json:"approval_grant_source,omitempty"`
+}
+
+func summary(o Operation) OperationSummary {
+	return OperationSummary{ID: o.ID, Tool: o.Tool, Account: o.Account, Connection: o.Connection, AmpUserID: o.AmpUserID,
+		AmpProjectID: o.AmpProjectID, AmpThreadID: o.AmpThreadID, Influenced: o.AmpThreadMultiplayer || o.AmpThreadNonOwnerCanInfluence,
+		ApprovalScope: o.ApprovalScope, ApprovalGrantSource: o.ApprovalGrantSource}
 }
 
 func (s *Store) saveSummary(ctx context.Context, tx *sql.Tx, o OperationSummary) error {

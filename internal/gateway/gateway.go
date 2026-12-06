@@ -14,10 +14,12 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -496,6 +498,34 @@ func (g *Gateway) getOperation(ctx context.Context, id string) (store.Operation,
 	return o, nil
 }
 
+// boundTool returns o's tool and JavaScript artifact binding, and whether o
+// still matches the live catalogue, policy and connection configuration it was
+// submitted under. Callers hold g.mu.
+func (g *Gateway) boundTool(o store.Operation) (Tool, string, bool) {
+	t, ok := g.tools[o.Tool]
+	// A binary without disabled connections can queue calls during a rollback.
+	ok = ok && !g.cfg.disabledConnection(t.Connection)
+	expectedBinding := ""
+	valid := false
+	_, native := g.integration(t.Connection)
+	if ok && t.Policy != "deny" && !native && t.Artifact == g.javascriptArtifact(t.Connection) {
+		expectedBinding = g.javascriptArtifact(t.Connection)
+		valid = g.bindingWith(t, expectedBinding) == o.Binding
+	} else if ok && t.Policy != "deny" && native {
+		valid = g.bindingWith(t, "") == o.Binding
+	}
+	if valid && o.ConnectionBinding != "" {
+		valid = g.connectionBindingWith(t.Connection, expectedBinding) == o.ConnectionBinding
+	}
+	return t, expectedBinding, valid
+}
+
+// currentOperation reports whether o could still dispatch. Callers hold g.mu.
+func (g *Gateway) currentOperation(o store.Operation) bool {
+	_, _, ok := g.boundTool(o)
+	return ok
+}
+
 // Run executes persisted requests serially until ctx is cancelled. It never retries dispatch.
 func (g *Gateway) Run(ctx context.Context) error {
 	timer := time.NewTimer(0) // Drain persisted ready work on startup.
@@ -521,21 +551,8 @@ func (g *Gateway) Run(ctx context.Context) error {
 			}
 			timer.Reset(0) // Continue draining after this operation, including denials.
 			g.mu.RLock()
-			t, ok := g.tools[o.Tool]
-			// A binary without disabled connections can queue calls during a rollback.
-			ok = ok && !g.cfg.disabledConnection(t.Connection)
-			expectedBinding := ""
-			valid := false
+			t, expectedBinding, valid := g.boundTool(o)
 			integration, native := g.integration(t.Connection)
-			if ok && t.Policy != "deny" && !native && t.Artifact == g.javascriptArtifact(t.Connection) {
-				expectedBinding = g.javascriptArtifact(t.Connection)
-				valid = g.bindingWith(t, expectedBinding) == o.Binding
-			} else if ok && t.Policy != "deny" && native {
-				valid = g.bindingWith(t, "") == o.Binding
-			}
-			if valid && o.ConnectionBinding != "" {
-				valid = g.connectionBindingWith(t.Connection, expectedBinding) == o.ConnectionBinding
-			}
 			g.mu.RUnlock()
 			if !valid {
 				if err := g.store.Finish(ctx, o, "denied", nil); err != nil {
@@ -584,6 +601,15 @@ func (g *Gateway) Run(ctx context.Context) error {
 	}
 }
 
+// trustOptions are the receipt card's "Approve & trust" choices. Approve once
+// covers only the request. Trusting the thread or project also saves a
+// standing approval, until revoked, for every tool on the connection or (with
+// the -tool variants) for this tool only.
+var trustOptions = map[string]store.ApprovalOptions{
+	"thread": {Breadth: "connection", Scope: "thread", Expiry: "never"}, "project": {Breadth: "connection", Scope: "project", Expiry: "never"},
+	"thread-tool": {Breadth: "tool", Scope: "thread", Expiry: "never"}, "project-tool": {Breadth: "tool", Scope: "project", Expiry: "never"},
+}
+
 // UI returns the owner-authenticated server-rendered review and audit interface.
 func (g *Gateway) UI(auth *browserauth.Auth, m *upstream.Manager) http.Handler {
 	mux := http.NewServeMux()
@@ -624,26 +650,28 @@ func (g *Gateway) UI(auth *browserauth.Auth, m *upstream.Manager) http.Handler {
 				http.Error(w, "Invalid approval.", 400)
 				return
 			}
-			// Approve covers only this request. Trusting the thread or project also
-			// saves a standing approval, until revoked, for every tool on the
-			// connection or (with the -tool variants) for this tool only.
-			trusts := map[string]store.ApprovalOptions{
-				"thread": {Breadth: "connection", Scope: "thread"}, "project": {Breadth: "connection", Scope: "project"},
-				"thread-tool": {Breadth: "tool", Scope: "thread"}, "project-tool": {Breadth: "tool", Scope: "project"},
-			}
 			switch trust := r.Form.Get("trust"); trust {
 			case "", "once":
 				err = g.store.Decide(r.Context(), r.PathValue("id"), actor, true)
 			case "thread", "project", "thread-tool", "project-tool":
 				// A review page opened before this layout still sends its old scope
-				// selectors; refuse it rather than save broader trust than it showed.
-				if r.Form.Has("arguments") || r.Form.Has("covers") || r.Form.Has("expiry") {
+				// selectors, or omits how many pending requests the trust covered;
+				// refuse it rather than save broader trust than it showed.
+				shown := r.Form.Get("shown-" + trust)
+				if r.Form.Has("arguments") || r.Form.Has("covers") || r.Form.Has("expiry") || shown == "" {
 					http.Error(w, "This approval page is out of date. Reload it and review again.", http.StatusBadRequest)
 					return
 				}
-				options := trusts[trust]
-				options.Expiry = "never"
-				err = g.store.ApproveWithOptions(r.Context(), r.PathValue("id"), actor, options)
+				// Approving the other pending requests the new trust covers uses the
+				// worker's dispatch check, so changed or blocked tools stay pending.
+				g.mu.RLock()
+				_, err = g.store.ApproveWithOptions(r.Context(), r.PathValue("id"), actor, trustOptions[trust], g.currentOperation, shown)
+				g.mu.RUnlock()
+				if errors.Is(err, store.ErrCoverageChanged) {
+					// Show a fresh card rather than a page whose reload resubmits.
+					http.Redirect(w, r, "/operations/"+url.PathEscape(r.PathValue("id"))+"?coverage=changed", http.StatusSeeOther)
+					return
+				}
 			default:
 				http.Error(w, "Invalid approval.", http.StatusBadRequest)
 				return
@@ -657,6 +685,7 @@ func (g *Gateway) UI(auth *browserauth.Auth, m *upstream.Manager) http.Handler {
 		}
 		http.Redirect(w, r, "/operations/"+r.PathValue("id"), 303)
 	})
+	mux.HandleFunc("POST /approvals/bulk", g.bulkDecide)
 	mux.HandleFunc("POST /approval-grants/{id}/revoke", func(w http.ResponseWriter, r *http.Request) {
 		if err := g.store.RevokeApprovalGrant(r.Context(), r.PathValue("id"), browserActor(r)); err != nil {
 			http.Error(w, "Approval unavailable or already revoked.", 409)
@@ -667,12 +696,81 @@ func (g *Gateway) UI(auth *browserauth.Auth, m *upstream.Manager) http.Handler {
 	return auth.Require(http.NewCrossOriginProtection().Handler(mux))
 }
 
+// bulkDecide approves once or denies each selected request through the same
+// store decision as its own review card. Requests decided elsewhere or expired
+// in the meantime are skipped and counted.
+func (g *Gateway) bulkDecide(w http.ResponseWriter, r *http.Request) {
+	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
+	if err := r.ParseForm(); err != nil {
+		http.Error(w, "Invalid selection.", http.StatusBadRequest)
+		return
+	}
+	decision := r.PostForm.Get("decision")
+	if decision != "approve" && decision != "deny" {
+		http.Error(w, "Invalid decision.", http.StatusBadRequest)
+		return
+	}
+	ids := slices.Compact(slices.Sorted(slices.Values(r.PostForm["id"])))
+	if len(ids) == 0 || len(ids) > 100 {
+		http.Error(w, "Select between 1 and 100 requests.", http.StatusBadRequest)
+		return
+	}
+	actor := browserActor(r)
+	count, skipped := 0, 0
+	for _, id := range ids {
+		err := g.store.Decide(r.Context(), id, actor, decision == "approve")
+		if errors.Is(err, store.ErrNotPending) {
+			skipped++
+			continue
+		}
+		if err != nil {
+			http.Error(w, fmt.Sprintf("Recorded %d decisions, then could not record the rest. Reload to see which requests still need approval.", count), http.StatusServiceUnavailable)
+			return
+		}
+		count++
+	}
+	decided := map[string]string{"approve": "approved", "deny": "denied"}[decision]
+	http.Redirect(w, r, fmt.Sprintf("/approvals?decided=%s&count=%d&skipped=%d", decided, count, skipped), http.StatusSeeOther)
+}
+
+// threadGroup is the pending requests from one Amp thread, newest first.
+type threadGroup struct {
+	Thread, Project string
+	Influenced      bool
+	Operations      []store.OperationSummary
+}
+
+// threadGroups groups pending requests by thread, in order of each thread's
+// newest request. Requests without a thread form one group.
+func threadGroups(pending []store.OperationSummary) []threadGroup {
+	var groups []threadGroup
+	index := map[string]int{}
+	for _, o := range pending {
+		i, ok := index[o.AmpThreadID]
+		if !ok {
+			i, index[o.AmpThreadID] = len(groups), len(groups)
+			groups = append(groups, threadGroup{Thread: o.AmpThreadID, Project: o.AmpProjectID})
+		}
+		groups[i].Influenced = groups[i].Influenced || o.Influenced
+		groups[i].Operations = append(groups[i].Operations, o)
+	}
+	return groups
+}
+
 func (g *Gateway) dashboard(w http.ResponseWriter, r *http.Request, m *upstream.Manager) {
 	data := map[string]any{"Section": strings.TrimPrefix(r.URL.Path, "/")}
 	var err error
 	switch r.URL.Path {
 	case "/approvals":
-		data["Operations"], err = g.store.ListStatus(r.Context(), "pending")
+		var pending []store.OperationSummary
+		pending, err = g.store.ListStatus(r.Context(), "pending")
+		data["Operations"], data["ThreadGroups"] = pending, threadGroups(pending)
+		q := r.URL.Query()
+		if decided := q.Get("decided"); decided == "approved" || decided == "denied" {
+			count, _ := strconv.Atoi(q.Get("count"))
+			skipped, _ := strconv.Atoi(q.Get("skipped"))
+			data["Bulk"] = map[string]any{"Decided": decided, "Count": count, "Skipped": skipped}
+		}
 	case "/approval-grants":
 		data["ApprovalGrants"], err = g.store.ApprovalGrants(r.Context())
 	case "/connections":
@@ -693,6 +791,7 @@ func (g *Gateway) dashboard(w http.ResponseWriter, r *http.Request, m *upstream.
 		w.Header().Set("Vary", "HX-Request")
 		w.Header().Set("Cache-Control", "no-store")
 		if r.Header.Get("HX-Request") == "true" {
+			data["AmpNames"] = g.ampNames(r, data)
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
 			if err := page.ExecuteTemplate(w, "operations-list", data); err != nil {
 				slog.Error("render live list", "error", err)
@@ -775,6 +874,18 @@ func (g *Gateway) operation(w http.ResponseWriter, r *http.Request) {
 		data["ToolName"] = strings.TrimPrefix(o.Tool, o.Connection+".")
 		data["Requested"] = time.Unix(o.Created, 0)
 		data["ExpiresIn"] = remaining(time.Until(time.Unix(o.Expires, 0)))
+		covers, digests := map[string]int{}, map[string]string{}
+		g.mu.RLock()
+		for trust, options := range trustOptions {
+			// Options the request's identity cannot support are not offered. A
+			// failed read sends no digest, so trusting from it is refused.
+			if n, digest, err := g.store.PendingCoveredBy(r.Context(), o.ID, options, g.currentOperation); err == nil {
+				covers[trust], digests[trust] = n, digest
+			}
+		}
+		g.mu.RUnlock()
+		data["TrustCovers"], data["TrustDigests"] = covers, digests
+		data["CoverageChanged"] = r.URL.Query().Get("coverage") == "changed"
 	}
 	data["ActorNames"] = g.actorNames(r)
 	w.Header().Set("Vary", "HX-Request")
@@ -806,8 +917,20 @@ func (g *Gateway) render(w http.ResponseWriter, r *http.Request, data map[string
 	data["AccountPage"] = g.cfg.AccountPage
 	data["User"] = browserauth.User(r.Context())
 	data["ActorNames"] = g.actorNames(r)
-	data["AmpNames"] = browserauth.AmpNames{}
+	data["AmpNames"] = g.ampNames(r, data)
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if err := page.Execute(w, data); err != nil {
+		slog.Error("render page", "error", err)
+	}
+}
+
+// ampNames labels the verified project and thread IDs that data shows.
+func (g *Gateway) ampNames(r *http.Request, data map[string]any) browserauth.AmpNames {
 	var projects, threads []string
+	operations, _ := data["Operations"].([]store.OperationSummary)
+	for _, o := range operations {
+		projects, threads = append(projects, o.AmpProjectID), append(threads, o.AmpThreadID)
+	}
 	if op, _ := data["Operation"].(store.Operation); op.AmpThreadID != "" {
 		projects, threads = append(projects, op.AmpProjectID), append(threads, op.AmpThreadID)
 	}
@@ -823,10 +946,7 @@ func (g *Gateway) render(w http.ResponseWriter, r *http.Request, data map[string
 		}
 	}
 	if g.AmpNames != nil && len(projects)+len(threads) > 0 {
-		data["AmpNames"] = g.AmpNames(r.Context(), projects, threads)
+		return g.AmpNames(r.Context(), projects, threads)
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	if err := page.Execute(w, data); err != nil {
-		slog.Error("render page", "error", err)
-	}
+	return browserauth.AmpNames{}
 }

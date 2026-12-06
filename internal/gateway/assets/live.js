@@ -109,6 +109,14 @@ document.addEventListener('htmx:beforeSwap', event => {
   if ((target.id === 'audit-live' || target.id === 'operations-live') && event.detail.shouldSwap) {
     const fragment = document.createElement('template');
     fragment.innerHTML = event.detail.serverResponse;
+    if (target.id === 'operations-live') {
+      // Keep the bulk selection for requests that are still pending.
+      const selected = new Set([...target.querySelectorAll('input[name="id"]:checked')].map(box => box.value));
+      for (const box of fragment.content.querySelectorAll('input[name="id"]')) {
+        if (selected.has(box.value)) box.setAttribute('checked', '');
+      }
+      event.detail.serverResponse = fragment.innerHTML;
+    }
     if (target.id === 'audit-live') {
       const expanded = new Set([...target.querySelectorAll('.audit-entry[open]')].map(entry => entry.dataset.requestId));
       for (const entry of fragment.content.querySelectorAll('.audit-entry')) {
@@ -132,6 +140,7 @@ document.addEventListener('htmx:beforeSwap', event => {
 
 document.addEventListener('htmx:afterSwap', event => {
   const { target } = event.detail;
+  if (target.id === 'operations-live') syncBulk();
   if (target.matches('.connection-health') && target.dataset.expanded === 'true') {
     const details = target.querySelector('details');
     if (details) details.open = true;
@@ -200,3 +209,41 @@ if (testAll) {
     document.addEventListener(name, settled);
   }
 }
+
+// Approvals list: select requests one by one, by thread or all at once, then
+// approve once or deny them together. The server decides each request
+// separately, exactly as its own review card does.
+function syncBulk() {
+  const form = document.querySelector('#bulk-approvals');
+  if (!form) return;
+  const mark = (box, boxes) => {
+    const selected = boxes.filter(b => b.checked).length;
+    box.checked = selected > 0 && selected === boxes.length;
+    box.indeterminate = selected > 0 && selected < boxes.length;
+  };
+  const boxes = [...form.querySelectorAll('input[name="id"]')];
+  for (const group of form.querySelectorAll('tbody')) {
+    mark(group.querySelector('[data-select-group]'), [...group.querySelectorAll('input[name="id"]')]);
+  }
+  const all = form.querySelector('[data-select-all]');
+  if (all) {
+    all.closest('label').hidden = false;
+    mark(all, boxes);
+  }
+  const selected = boxes.filter(box => box.checked).length;
+  const [approve, deny] = form.querySelectorAll('.bulk-decide button');
+  approve.disabled = deny.disabled = !selected;
+  approve.textContent = selected ? `Approve ${selected} once` : 'Approve selected once';
+  deny.textContent = selected ? `Deny ${selected}` : 'Deny selected';
+}
+document.addEventListener('change', event => {
+  const form = event.target.closest?.('#bulk-approvals');
+  if (!form) return;
+  const scope = event.target.matches('[data-select-all]') ? form
+    : event.target.matches('[data-select-group]') ? event.target.closest('tbody') : null;
+  if (scope) {
+    for (const box of scope.querySelectorAll('input[name="id"]')) box.checked = event.target.checked;
+  }
+  syncBulk();
+});
+syncBulk();

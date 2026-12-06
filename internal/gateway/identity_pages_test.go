@@ -9,7 +9,6 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"os"
 	"strings"
 	"testing"
@@ -49,8 +48,9 @@ func TestIdentityNamesOnApprovalAndAuditPages(t *testing.T) {
 	mac := hmac.New(sha256.New, make([]byte, 32))
 	_, _ = mac.Write([]byte(encoded))
 	cookie.Value = encoded + "." + base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
-	approved := formRequest(h, cookie, "POST", "/operations/standing-source/approve", url.Values{"trust": {"project"}})
-	if approved.Code != 303 {
+	// Trusting through the card would also approve review-names, which this
+	// test keeps pending to render its card.
+	if _, err := s.ApproveWithOptions(t.Context(), "standing-source", "user-alice", trustOptions["project"], nil, ""); err != nil {
 		t.Fatal("could not save project approval")
 	}
 	// The approval card names the project and thread, escapes the
