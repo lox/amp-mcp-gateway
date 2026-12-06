@@ -78,14 +78,16 @@ func (c CLI) command(ctx context.Context, key string, args ...string) (*exec.Cmd
 
 // Execute retries only explicit terminal transient errors in the same known
 // thread. A truncated stream or launch without a thread ID is never replayed.
+// A completed review whose answer is not valid review JSON is asked once, in
+// the same thread, to resend it.
 func (c CLI) Execute(ctx context.Context, key, mode string, j Job, onThread func(string) error, onUsage func(string, StreamUsage)) (string, error) {
-	thread := ""
+	thread, next, repaired := "", "", false
 	for attempt := 0; attempt < 3; attempt++ {
 		args := []string{}
 		text := prompt(j)
 		if thread != "" {
 			args = append(args, "threads", "continue", thread)
-			text = "Complete the review if necessary, then return only final review JSON in the required schema."
+			text = next
 		}
 		args = append(args, "--execute", "--stream-json", "--orb-execute", "--mode", mode, "--no-archive-after-execute", "--log-file", "/dev/null")
 		if thread == "" {
@@ -93,12 +95,19 @@ func (c CLI) Execute(ctx context.Context, key, mode string, j Job, onThread func
 		}
 		result, id, err := c.execute(ctx, key, mode, args, text, thread, onThread, onUsage)
 		if err == nil {
-			return result, nil
+			_, invalid := ParseResult(result)
+			if invalid == nil || repaired || attempt == 2 {
+				return result, nil
+			}
+			repaired, thread = true, id
+			next = "Your final answer was not valid review JSON (" + invalid.Error() + "). Do not review again. Return only the final review JSON in the required schema, with no other text."
+			continue
 		}
 		if !errors.Is(err, errTransient) || id == "" || attempt == 2 {
 			return "", err
 		}
 		thread = id
+		next = "Complete the review if necessary, then return only final review JSON in the required schema."
 		if err := sleep(ctx, []time.Duration{5 * time.Second, 20 * time.Second}[attempt]); err != nil {
 			return "", err
 		}

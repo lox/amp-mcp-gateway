@@ -64,6 +64,45 @@ func TestCLIStreamAndEnvironmentIsolation(t *testing.T) {
 	}
 }
 
+func TestCLIAsksOnceToResendInvalidJSON(t *testing.T) {
+	valid := `{"summary":"ok","findings":[]}`
+	for _, tc := range []struct {
+		name, resent, want string
+	}{
+		{"resent answer is valid", valid, valid},
+		{"resent answer is still invalid", "Still prose", "Still prose"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			init, _ := json.Marshal(map[string]any{"type": "system", "subtype": "init", "agent_mode": "reviewbot-v1", "session_id": testThread})
+			first, _ := json.Marshal(map[string]any{"type": "result", "session_id": testThread, "result": "Here is my review: " + valid})
+			resent, _ := json.Marshal(map[string]any{"type": "result", "session_id": testThread, "result": tc.resent})
+			// Each call logs its arguments and prompt; a continuation of the same thread gets the resent answer.
+			script := strings.NewReplacer("DIR", dir, "INIT", string(init), "THREAD", testThread, "RESENT", string(resent), "FIRST", string(first)).Replace(`#!/bin/sh
+set -eu
+echo "$*" >> DIR/calls
+cat >> DIR/prompts
+echo >> DIR/prompts
+printf '%s\n' 'INIT'
+case "$*" in "threads continue THREAD "*) printf '%s\n' 'RESENT' ;; *) printf '%s\n' 'FIRST' ;; esac
+`)
+			binary := filepath.Join(dir, "amp")
+			if err := os.WriteFile(binary, []byte(script), 0700); err != nil {
+				t.Fatal(err)
+			}
+			output, err := (CLI{Binary: binary}).Execute(t.Context(), "key", "reviewbot-v1", Job{Project: "workspace/project", Visibility: "private"}, func(string) error { return nil }, func(string, StreamUsage) {})
+			if err != nil || output != tc.want {
+				t.Fatalf("output %q error %v", output, err)
+			}
+			calls, _ := os.ReadFile(filepath.Join(dir, "calls"))
+			prompts, _ := os.ReadFile(filepath.Join(dir, "prompts"))
+			if n := strings.Count(string(calls), "\n"); n != 2 || !strings.Contains(string(prompts), "not valid review JSON (invalid review JSON)") {
+				t.Fatalf("%d calls, prompts %q", n, prompts)
+			}
+		})
+	}
+}
+
 func TestCLITruncationAndTimeoutNeverReturnSuccess(t *testing.T) {
 	for _, block := range []bool{false, true} {
 		binary := filepath.Join(t.TempDir(), "amp")

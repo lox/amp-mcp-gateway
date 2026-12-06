@@ -123,14 +123,16 @@ the gateway runs a second, independent review in `reviewbot-v1-escalate` with th
 same prompt, within the same job timeout. It adds the second reviewer's findings
 that do not overlap any first finding's lines in the same file, up to 20 findings,
 and notes the addition in the summary. A failed or unparseable second review
-publishes the first review unchanged. Three minutes of the job timeout are kept
+publishes the first review unchanged. The second reviewer stops after 7 minutes
+even when the job timeout allows more. Three minutes of the job timeout are kept
 back for stopping the second reviewer, the final GitHub check and publication, and
 escalation is skipped unless at least two minutes beyond that remain; in practice a
 5-minute timeout never escalates. The check links the first reviewer's thread.
 
 On diffs with at least 1,000 added or modified lines the second reviewer starts
 alongside the first, because those PRs almost always escalate, provided a spare
-host execution slot is free; otherwise it runs after the first review as usual. If
+host execution slot is free and, on a re-review, the previous review would itself
+have escalated; otherwise it runs after the first review as usual. If
 the first review then does not escalate, the second run is stopped and its thread
 archived.
 
@@ -143,6 +145,10 @@ or closes the check as cancelled if the PR has moved on. Review history shows ea
 escalation's outcome: findings added, stopped as unneeded, or failed with its
 error. The second model usually bills Amp credits, about $0.11 per escalated
 review in ReviewBench runs.
+
+When either reviewer finishes with an answer that is not valid review JSON, the
+gateway asks the same thread once to resend only the JSON before treating the
+review as failed.
 
 The Docker image includes a pinned native Amp CLI; Node is only a build tool, not
 a review service runtime. For non-container deployment install the version pinned
