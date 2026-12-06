@@ -739,6 +739,28 @@ func (s *Store) EventSequence(ctx context.Context) (int64, error) {
 	return sequence, err
 }
 
+// ApprovalOutcomes returns, oldest first, terminal events after sequence for
+// operations that waited for human approval.
+func (s *Store) ApprovalOutcomes(ctx context.Context, after int64, limit int) ([]Event, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT sequence,operation,kind,actor,time FROM events e
+WHERE sequence>? AND kind IN ('succeeded','failed','unknown','denied','expired')
+AND EXISTS(SELECT 1 FROM events p WHERE p.operation=e.operation AND p.kind='pending')
+ORDER BY sequence LIMIT ?`, after, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []Event{}
+	for rows.Next() {
+		var e Event
+		if err := rows.Scan(&e.Sequence, &e.Operation, &e.Kind, &e.Actor, &e.Time); err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
 // Events returns the most recent payload-free audit events.
 func (s *Store) Events(ctx context.Context) ([]Event, error) {
 	return s.OperationEvents(ctx, "")

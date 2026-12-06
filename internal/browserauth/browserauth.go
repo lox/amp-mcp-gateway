@@ -187,7 +187,7 @@ func New(ctx context.Context, c Config) (*Auth, error) {
 		ClientSecret: c.ClientSecret,
 		Endpoint:     provider.Endpoint(),
 		RedirectURL:  a.endpoint("auth/amp/callback"),
-		Scopes:       []string{oidc.ScopeOpenID, "profile", "email", "offline_access", "amp.api:projects:read", "amp.api:threads.meta:read", "amp.api:threads.contents:read"},
+		Scopes:       []string{oidc.ScopeOpenID, "profile", "email", "offline_access", "amp.api:projects:read", "amp.api:threads.meta:read", "amp.api:threads.contents:read", "amp.api:threads:write"},
 	}
 	a.verifier = provider.Verifier(&oidc.Config{ClientID: c.ClientID})
 	a.provider = provider

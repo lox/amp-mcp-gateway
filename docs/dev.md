@@ -86,7 +86,8 @@ For a new write, the `structuredContent` field of the MCP response looks like:
 ```
 
 After approval, poll the same ID until it reaches `succeeded`, `failed`, `denied`,
-`expired` or `unknown`. A successful result includes the upstream MCP response in
+`expired` or `unknown`. Amp orb threads can instead end their turn and wait for a
+[thread notice](#thread-notices). A successful result includes the upstream MCP response in
 `result`; the demo's `result.structuredContent` contains the original text and
 `"fixture": true`. `ready` and `running` are intermediate states. If you repeat
 these examples, use new IDs only for deliberately new operations.
@@ -694,9 +695,11 @@ To configure a deployment:
    `https://YOUR-WORKSPACE-DOMAIN/api/v2`. It defaults to `https://ampcode.com/api/v2`
    and must be HTTPS with no credentials, query or fragment. This changes the
    Amp API endpoints; the OAuth issuer and resource remain Amp's fixed URLs.
-3. Enable `amp.api:projects:read`, `amp.api:threads.meta:read` and
-   `amp.api:threads.contents:read` on the OAuth application. Login requests
-   `openid profile email offline_access amp.api:projects:read amp.api:threads.meta:read amp.api:threads.contents:read` with
+3. Enable `amp.api:projects:read`, `amp.api:threads.meta:read`,
+   `amp.api:threads.contents:read` and `amp.api:threads:write` (for
+   [thread notices](#thread-notices)) on the OAuth application before deploying,
+   because login requests every one of them:
+   `openid profile email offline_access amp.api:projects:read amp.api:threads.meta:read amp.api:threads.contents:read amp.api:threads:write` with
    `resource=https://ampcode.com/api/v2`. Confirm refresh-token issuance in a real
    authorization flow before relying on offline API access.
 4. Supply `GATEWAY_AMP_OIDC_SECRET`,
@@ -1050,6 +1053,32 @@ the signed-in user's personal projects, and `GET /threads/{id}/metadata` with
 before these scopes were added fall back to IDs until the user signs in again.
 Test real consent, refresh issuance and project reads before rollout;
 signed local fixtures do not establish those live provider behaviors.
+
+### Thread notices
+
+So agents need not poll through a long approval, the gateway posts one message
+into the Amp thread that submitted an operation once that operation, having
+waited for approval, reaches `succeeded`, `failed`, `unknown`, `denied` or
+`expired`. Each account runs a worker that reads its audit ledger every ten
+seconds and calls
+[`POST /threads/{id}/messages`](https://ampcode.com/api/external) with the
+owner's stored token and `amp.api:threads:write`. The target is the thread ID
+from the operation's verified workload identity, and only for operations
+submitted by the account's own Amp user. Amp accepts the message only for the
+token owner's own orb threads in the application's workspace, and queues it
+after the agent's current turn. The message is fixed text naming the operation
+ID and status; it never includes tool names, arguments or results.
+
+Each notice is sent at most once: the worker advances its stored ledger cursor
+before posting, so a failed or ambiguous post is logged and not retried. Local
+CLI threads, sessions signed in before this scope was added (until the owner
+signs in again) and demo mode receive no notice; the agent then polls
+`get_operation` as before. The first run starts at the current
+ledger position and announces no earlier outcomes.
+
+`amp.api:threads:write` lets the holder create threads and send messages that
+the agent runs as the owner, with the owner's credits, beyond the token's other
+scopes. The gateway uses it only for these notices.
 
 The user menu displays the Amp profile name and HTTPS picture URL from verified
 OIDC claims or subject-matched UserInfo. These display-only fields are stored in

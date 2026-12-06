@@ -1,9 +1,11 @@
 package browserauth
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/url"
@@ -104,6 +106,33 @@ func (a *Auth) apiGet(ctx context.Context, token *oauth2.Token, path string, out
 	body, err := io.ReadAll(io.LimitReader(res.Body, (64<<10)+1))
 	if err != nil || len(body) > 64<<10 || res.StatusCode != http.StatusOK || json.Unmarshal(body, out) != nil {
 		return errors.New("Amp API unavailable")
+	}
+	return nil
+}
+
+// PostThreadMessage sends one user message to the token owner's own orb
+// thread with amp.api:threads:write, in a single attempt. Amp rejects other
+// users' threads, shared threads and non-orb threads. The error never
+// contains the response body.
+func (a *Auth) PostThreadMessage(ctx context.Context, token *oauth2.Token, thread, message string) error {
+	body, err := json.Marshal(map[string]string{"message": message})
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(a.actorURL, "/actor")+"/threads/"+url.PathEscape(thread)+"/messages", bytes.NewReader(body))
+	if err != nil {
+		return errors.New("invalid Amp API endpoint")
+	}
+	token.SetAuthHeader(req)
+	req.Header.Set("Content-Type", "application/json")
+	res, err := a.client.Do(req)
+	if err != nil {
+		return errors.New("Amp API unavailable")
+	}
+	defer res.Body.Close()
+	_, _ = io.Copy(io.Discard, io.LimitReader(res.Body, 64<<10))
+	if res.StatusCode != http.StatusAccepted {
+		return fmt.Errorf("Amp API returned HTTP %d", res.StatusCode)
 	}
 	return nil
 }

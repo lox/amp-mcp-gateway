@@ -180,7 +180,7 @@ func TestAmpHandshake(t *testing.T) {
 			location, _ := url.Parse(login.Header().Get("Location"))
 			q := location.Query()
 			nonce, challenge = q.Get("nonce"), q.Get("code_challenge")
-			if nonce == "" || challenge == "" || q.Get("resource") != "https://ampcode.com/api/v2" || q.Get("scope") != "openid profile email offline_access amp.api:projects:read amp.api:threads.meta:read amp.api:threads.contents:read" || q.Get("redirect_uri") != "https://gateway.example/auth/amp/callback" {
+			if nonce == "" || challenge == "" || q.Get("resource") != "https://ampcode.com/api/v2" || q.Get("scope") != "openid profile email offline_access amp.api:projects:read amp.api:threads.meta:read amp.api:threads.contents:read amp.api:threads:write" || q.Get("redirect_uri") != "https://gateway.example/auth/amp/callback" {
 				t.Fatal("bad authorization parameters")
 			}
 			callback := func() *httptest.ResponseRecorder {

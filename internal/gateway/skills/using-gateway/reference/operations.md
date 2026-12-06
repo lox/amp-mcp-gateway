@@ -20,7 +20,7 @@ Send this to `find_tools`, then use an exact returned `ID` and its current `Inpu
 
 Interpret the operation's `status`:
 
-- `pending`: approval is outstanding. Give the user `approval_url`; poll the same operation rather than resubmitting it.
+- `pending`: approval is outstanding. Give the user `approval_url` and never resubmit. In an Amp orb thread you can end your turn: once the operation leaves approval and reaches `succeeded`, `failed`, `unknown`, `denied` or `expired`, the gateway posts a notice like ``MCP gateway notice: operation `note-create-001` is now `succeeded`.`` into the thread that submitted it. Then call `get_operation` with that ID. The notice carries no result; treat `get_operation` as the authority. Otherwise, poll the same operation.
 - `ready` or `running`: queued or in flight. Continue checking the same operation.
 - `succeeded`: inspect the upstream result and report what it actually confirms.
 - `failed`, `denied` or `expired`: not success. Read the result/error and explain the issue before deciding what to do next.

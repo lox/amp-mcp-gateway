@@ -79,6 +79,9 @@ type Gateway struct {
 	// AmpNames optionally labels verified project and thread IDs on browser
 	// pages. Set before serving.
 	AmpNames func(ctx context.Context, projects, threads []string) browserauth.AmpNames
+	// NotifyThread optionally posts a message to the owner's Amp thread with
+	// the owner's delegated token. Set before RunThreadNotices.
+	NotifyThread func(ctx context.Context, thread, message string) error
 	// Reviews is an account-scoped native integration, set before serving.
 	Reviews              *reviews.Service
 	mu                   sync.RWMutex // catalogue publication, submission and discovery snapshots
@@ -382,7 +385,7 @@ func (g *Gateway) mcpHandler() http.Handler {
 		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 		return nil, map[string]any{"tools": out}, nil
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "call_tools", Description: "Submit exactly one operation. Never resubmit with a new request_id after an ambiguous response. Pending writes need browser approval; poll get_operation."}, func(ctx context.Context, r *mcp.CallToolRequest, in callInput) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "call_tools", Description: "Submit exactly one operation. Never resubmit with a new request_id after an ambiguous response. Pending writes need browser approval: give the user approval_url. In an Amp orb thread the gateway posts a notice into this thread when the operation finishes, is denied or expires, so you can end your turn and then call get_operation; otherwise poll get_operation."}, func(ctx context.Context, r *mcp.CallToolRequest, in callInput) (*mcp.CallToolResult, any, error) {
 		// The SDK's generic decoding uses float64. Decode the original request
 		// again so exact approvals and upstream calls retain JSON number precision.
 		decoder := json.NewDecoder(bytes.NewReader(r.Params.Arguments))

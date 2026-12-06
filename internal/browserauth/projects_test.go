@@ -1,8 +1,10 @@
 package browserauth
 
 import (
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"golang.org/x/oauth2"
@@ -25,6 +27,13 @@ func TestAmpNameLookups(t *testing.T) {
 			_, _ = w.Write([]byte(`{"id":"T-1","title":"Fix login"}`))
 		case "/api/v2/threads/T-broken/metadata":
 			http.Error(w, "sensitive provider error", http.StatusForbidden)
+		case "/api/v2/threads/T-1/messages":
+			var body map[string]any
+			if r.Method != http.MethodPost || r.Header.Get("Content-Type") != "application/json" || json.NewDecoder(r.Body).Decode(&body) != nil || len(body) != 1 || body["message"] != "notice" {
+				t.Errorf("message request %s %v", r.Method, body)
+			}
+			w.WriteHeader(http.StatusAccepted)
+			_, _ = w.Write([]byte(`{"thread":{"id":"T-1","url":"https://ampcode.com/threads/T-1"},"messageID":"m"}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -52,5 +61,12 @@ func TestAmpNameLookups(t *testing.T) {
 	}
 	if _, err := a.LookupThreadTitle(t.Context(), token, "T-broken"); err == nil || IsNotFound(err) {
 		t.Fatalf("forbidden thread err = %v", err)
+	}
+	if err := a.PostThreadMessage(t.Context(), token, "T-1", "notice"); err != nil {
+		t.Fatalf("post message: %v", err)
+	}
+	// Amp answers 404 for threads that are not the owner's orb threads.
+	if err := a.PostThreadMessage(t.Context(), token, "T-outside", "notice"); err == nil || strings.Contains(err.Error(), "page not found") {
+		t.Fatalf("outside thread post err = %v", err)
 	}
 }

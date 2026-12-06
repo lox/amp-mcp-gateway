@@ -185,6 +185,7 @@ func run() error {
 	defer listener.Close()
 	startAccount := func(account *accountRuntime) {
 		group.Go(func() error { return account.gateway.Run(ctx) })
+		group.Go(func() error { return account.gateway.RunThreadNotices(ctx) })
 		group.Go(func() error { return account.upstream.RunRefresh(ctx) })
 		if !*demoMode {
 			group.Go(func() error { return account.gateway.Reviews.Run(ctx) })
@@ -309,6 +310,9 @@ func newAccount(ctx context.Context, config accountConfig, authCfg browserauth.C
 	if cfg.AccountPage {
 		g.AmpNames = func(ctx context.Context, projects, threads []string) browserauth.AmpNames {
 			return account.ampNames(ctx, auth, projects, threads)
+		}
+		g.NotifyThread = func(ctx context.Context, thread, message string) error {
+			return account.notifyThread(ctx, auth, thread, message)
 		}
 	}
 	return account, nil
