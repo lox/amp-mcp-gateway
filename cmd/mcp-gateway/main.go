@@ -114,8 +114,8 @@ func run() error {
 		authCfg.ClientSecret = os.Getenv("GATEWAY_AMP_OIDC_SECRET")
 		authCfg.WorkspaceID = deployment.AmpWorkspaceID
 		authCfg.APIBaseURL = deployment.AmpAPIBaseURL
-		authCfg.Login = func(ctx context.Context, id string, token *oauth2.Token) error {
-			return registry.login(ctx, id, token)
+		authCfg.Login = func(ctx context.Context, id string, token *oauth2.Token, scopes []string) error {
+			return registry.login(ctx, id, token, scopes)
 		}
 		identity, _ := json.Marshal([]string{"amp-login/v2", deployment.AmpLoginClientID, deployment.AmpWorkspaceID})
 		var err error
@@ -311,9 +311,7 @@ func newAccount(ctx context.Context, config accountConfig, authCfg browserauth.C
 		g.AmpNames = func(ctx context.Context, projects, threads []string) browserauth.AmpNames {
 			return account.ampNames(ctx, auth, projects, threads)
 		}
-		g.NotifyThread = func(ctx context.Context, thread, message string) error {
-			return account.notifyThread(ctx, auth, thread, message)
-		}
+		g.Notifier = threadNotifier{account: account, auth: auth, workspace: authCfg.WorkspaceID}
 	}
 	return account, nil
 }

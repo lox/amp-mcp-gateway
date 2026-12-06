@@ -165,7 +165,7 @@ func (r *accountRegistry) current(id string) string {
 	return ""
 }
 
-func (r *accountRegistry) login(ctx context.Context, id string, token *oauth2.Token) error {
+func (r *accountRegistry) login(ctx context.Context, id string, token *oauth2.Token, scopes []string) error {
 	if err := r.provision(ctx, id); err != nil {
 		return err
 	}
@@ -189,6 +189,9 @@ func (r *accountRegistry) login(ctx context.Context, id string, token *oauth2.To
 	raw, err := json.Marshal(&retained)
 	if err == nil {
 		err = account.store.SaveToken(ctx, "amp-api-oauth/v1", raw)
+	}
+	if err == nil {
+		err = account.store.SaveToken(ctx, ampScopesKey, []byte(strings.Join(scopes, " ")))
 	}
 	if err != nil {
 		return err

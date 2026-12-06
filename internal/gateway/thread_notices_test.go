@@ -12,13 +12,8 @@ import (
 
 func TestThreadNoticesReachOnlyTheSubmittingThreadOnce(t *testing.T) {
 	g, s, _ := fixture(t)
-	type notice struct{ thread, message string }
-	var sent []notice
-	var fail error
-	g.NotifyThread = func(_ context.Context, thread, message string) error {
-		sent = append(sent, notice{thread, message})
-		return fail
-	}
+	n := &fakeNotifier{workspace: "demo-fixture-workspace"}
+	g.Notifier = n
 	// Outcomes from before the notifier first ran are never announced.
 	if _, err := g.submit(t.Context(), input("before-start", "x")); err != nil {
 		t.Fatal(err)
@@ -26,13 +21,14 @@ func TestThreadNoticesReachOnlyTheSubmittingThreadOnce(t *testing.T) {
 	if err := s.Decide(t.Context(), "before-start", "owner", false); err != nil {
 		t.Fatal(err)
 	}
-	if err := g.sendThreadNotices(t.Context()); err != nil || len(sent) != 0 {
-		t.Fatalf("initial run sent %v, %v", sent, err)
+	if err := g.sendThreadNotices(t.Context()); err != nil || len(n.sent) != 0 {
+		t.Fatalf("initial run sent %v, %v", n.sent, err)
 	}
 
 	runWorker(t, g)
-	if _, err := g.submit(t.Context(), input("approved-op", "x")); err != nil {
-		t.Fatal(err)
+	pending, err := g.submit(t.Context(), input("approved-op", "x"))
+	if err != nil || !g.threadNotice(t.Context(), pending) {
+		t.Fatalf("pending operation does not promise a notice: %v", err)
 	}
 	if err := s.Decide(t.Context(), "approved-op", "owner", true); err != nil {
 		t.Fatal(err)
@@ -45,9 +41,15 @@ func TestThreadNoticesReachOnlyTheSubmittingThreadOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now().Unix()
-	// Expiry, another owner's operation, and one that never waited for approval.
+	// Expiry, another owner's operation, a workspace the grant does not reach,
+	// and one that never waited for approval.
+	outside := store.Operation{ID: "outside-op", Status: "pending", Created: now, Expires: now + 60, AmpUserID: "owner", AmpWorkspaceID: "other-workspace", AmpThreadID: demoThreadID}
+	if g.threadNotice(t.Context(), outside) {
+		t.Fatal("promised a notice outside the grant's workspace")
+	}
 	for _, o := range []store.Operation{
-		{ID: "expired-op", Status: "pending", Created: now - 10, Expires: now - 1, AmpUserID: "owner", AmpThreadID: demoThreadID},
+		outside,
+		{ID: "expired-op", Status: "pending", Created: now - 10, Expires: now - 1, AmpUserID: "owner", AmpWorkspaceID: "demo-fixture-workspace", AmpThreadID: demoThreadID},
 		{ID: "foreign-op", Status: "pending", Created: now, Expires: now + 60, AmpUserID: "someone-else", AmpThreadID: "T-00000000-0000-0000-0000-000000000002"},
 		{ID: "never-pending", Status: "ready", Created: now, Expires: now + 60, AmpUserID: "owner", AmpThreadID: demoThreadID},
 	} {
@@ -55,8 +57,10 @@ func TestThreadNoticesReachOnlyTheSubmittingThreadOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := s.Decide(t.Context(), "foreign-op", "owner", false); err != nil {
-		t.Fatal(err)
+	for _, id := range []string{"foreign-op", "outside-op"} {
+		if err := s.Decide(t.Context(), id, "owner", false); err != nil {
+			t.Fatal(err)
+		}
 	}
 	await(t, s, "expired-op", "expired")
 	await(t, s, "never-pending", "denied")
@@ -65,24 +69,24 @@ func TestThreadNoticesReachOnlyTheSubmittingThreadOnce(t *testing.T) {
 		t.Fatal(err)
 	}
 	want := map[string]string{"approved-op": "succeeded", "denied-op": "denied", "expired-op": "expired"}
-	if len(sent) != len(want) {
-		t.Fatalf("sent %d notices, want %d: %v", len(sent), len(want), sent)
+	if len(n.sent) != len(want) {
+		t.Fatalf("sent %d notices, want %d: %v", len(n.sent), len(want), n.sent)
 	}
-	for _, n := range sent {
-		if n.thread != demoThreadID {
-			t.Fatalf("notice to %s", n.thread)
+	for _, sent := range n.sent {
+		if sent.thread != demoThreadID {
+			t.Fatalf("notice to %s", sent.thread)
 		}
 		matched := false
 		for id, status := range want {
-			matched = matched || strings.Contains(n.message, "`"+id+"` is now `"+status+"`")
+			matched = matched || strings.Contains(sent.message, "`"+id+"` is now `"+status+"`")
 		}
-		if !matched || !strings.Contains(n.message, "get_operation") {
-			t.Fatalf("unexpected notice %q", n.message)
+		if !matched || !strings.Contains(sent.message, "get_operation") {
+			t.Fatalf("unexpected notice %q", sent.message)
 		}
 	}
 
 	// A failed post is not retried, and delivered notices are not repeated.
-	fail = errors.New("Amp API returned HTTP 503")
+	n.fail = errors.New("Amp API returned HTTP 503")
 	if _, err := g.submit(t.Context(), input("undelivered", "x")); err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +98,22 @@ func TestThreadNoticesReachOnlyTheSubmittingThreadOnce(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if len(sent) != len(want)+1 {
-		t.Fatalf("sent %d notices after a failure, want %d", len(sent), len(want)+1)
+	if len(n.sent) != len(want)+1 {
+		t.Fatalf("sent %d notices after a failure, want %d", len(n.sent), len(want)+1)
 	}
+}
+
+type fakeNotifier struct {
+	workspace string
+	fail      error
+	sent      []struct{ thread, message string }
+}
+
+func (n *fakeNotifier) Reaches(_ context.Context, workspace string) bool {
+	return workspace == n.workspace
+}
+
+func (n *fakeNotifier) Notify(_ context.Context, thread, message string) error {
+	n.sent = append(n.sent, struct{ thread, message string }{thread, message})
+	return n.fail
 }

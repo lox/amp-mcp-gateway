@@ -65,7 +65,7 @@ type Config struct {
 	WorkspaceID  string
 	APIBaseURL   string // Defaults to https://ampcode.com/api/v2; custom workspace API origins are supported.
 	ActorURL     string // Local fixture override; production uses the Amp actor API.
-	Login        func(context.Context, string, *oauth2.Token) error
+	Login        func(ctx context.Context, id string, token *oauth2.Token, scopes []string) error
 	SessionKey   string
 	DemoPassword string
 	Demo         bool
@@ -85,7 +85,7 @@ type Auth struct {
 	owner          string
 	workspaceID    string
 	actorURL       string
-	loginAccount   func(context.Context, string, *oauth2.Token) error
+	loginAccount   func(context.Context, string, *oauth2.Token, []string) error
 	clientIPHeader string
 	portalUserID   string
 
@@ -452,7 +452,7 @@ func (a *Auth) callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "authentication failed", http.StatusUnauthorized)
 		return
 	}
-	ampID, err := a.actor(ctx, token.AccessToken)
+	ampID, scopes, err := a.actor(ctx, token.AccessToken)
 	if err == nil && idToken.Subject == "" {
 		err = errors.New("missing ID token subject")
 	}
@@ -462,7 +462,7 @@ func (a *Auth) callback(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "authentication failed", http.StatusUnauthorized)
 		return
 	}
-	if err := a.loginAccount(ctx, ampID, token); err != nil {
+	if err := a.loginAccount(ctx, ampID, token, scopes); err != nil {
 		http.Error(w, "account unavailable", http.StatusServiceUnavailable)
 		return
 	}
@@ -515,36 +515,40 @@ func (a *Auth) displayProfile(ctx context.Context, id *oidc.IDToken, token *oaut
 	return p
 }
 
-func (a *Auth) actor(ctx context.Context, accessToken string) (string, error) {
+// actor returns the user's Amp ID and the scopes Amp granted the token.
+func (a *Auth) actor(ctx context.Context, accessToken string) (string, []string, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.actorURL, nil)
 	if err != nil || accessToken == "" {
-		return "", errors.New("missing actor token")
+		return "", nil, errors.New("missing actor token")
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/json")
 	res, err := a.client.Do(req)
 	if err != nil {
-		return "", errors.New("actor unavailable")
+		return "", nil, errors.New("actor unavailable")
 	}
 	defer res.Body.Close()
 	var actor struct {
-		Actor struct{ Type, ID string }
+		Actor struct {
+			Type, ID string
+			Scopes   []string
+		}
 	}
 	body, err := io.ReadAll(io.LimitReader(res.Body, (64<<10)+1))
 	if res.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("actor endpoint returned HTTP %d", res.StatusCode)
+		return "", nil, fmt.Errorf("actor endpoint returned HTTP %d", res.StatusCode)
 	}
 	if err != nil || len(body) > 64<<10 {
-		return "", errors.New("actor response unreadable or too large")
+		return "", nil, errors.New("actor response unreadable or too large")
 	}
 	if json.Unmarshal(body, &actor) != nil {
-		return "", errors.New("invalid actor response JSON")
+		return "", nil, errors.New("invalid actor response JSON")
 	}
 	if actor.Actor.Type != "user" {
-		return "", errors.New("actor is not a user")
+		return "", nil, errors.New("actor is not a user")
 	}
 	if strings.TrimSpace(actor.Actor.ID) == "" {
-		return "", errors.New("missing actor ID")
+		return "", nil, errors.New("missing actor ID")
 	}
 	// /actor identifies the user but no longer returns workspace data. This
 	// explicit workspace endpoint verifies the token's workspace and membership
@@ -552,24 +556,24 @@ func (a *Auth) actor(ctx context.Context, accessToken string) (string, error) {
 	endpoint := strings.TrimSuffix(a.actorURL, "/actor") + "/workspaces/" + url.PathEscape(a.workspaceID) + "/projects?limit=1"
 	req, err = http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
-		return "", errors.New("invalid workspace endpoint")
+		return "", nil, errors.New("invalid workspace endpoint")
 	}
 	req.Header.Set("Authorization", "Bearer "+accessToken)
 	req.Header.Set("Accept", "application/json")
 	res, err = a.client.Do(req)
 	if err != nil {
-		return "", errors.New("workspace unavailable")
+		return "", nil, errors.New("workspace unavailable")
 	}
 	defer res.Body.Close()
 	body, err = io.ReadAll(io.LimitReader(res.Body, (64<<10)+1))
 	if res.StatusCode != http.StatusOK {
-		return "", fmt.Errorf("workspace endpoint returned HTTP %d", res.StatusCode)
+		return "", nil, fmt.Errorf("workspace endpoint returned HTTP %d", res.StatusCode)
 	}
 	var page struct{ Projects []json.RawMessage }
 	if err != nil || len(body) > 64<<10 || json.Unmarshal(body, &page) != nil || page.Projects == nil {
-		return "", errors.New("invalid workspace response")
+		return "", nil, errors.New("invalid workspace response")
 	}
-	return actor.Actor.ID, nil
+	return actor.Actor.ID, actor.Actor.Scopes, nil
 }
 
 func (a *Auth) logout(w http.ResponseWriter, r *http.Request) {

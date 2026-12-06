@@ -87,8 +87,8 @@ func TestAmpLoginBrowserRoundTrip(t *testing.T) {
 	}
 	baseURL := "http://" + app.Listener.Addr().String()
 	var registry *accountRegistry
-	auth, err := browserauth.New(t.Context(), browserauth.Config{BaseURL: baseURL, Issuer: idp.URL, ActorURL: idp.URL + "/actor", ClientID: "fixture-client", ClientSecret: "fixture-secret", WorkspaceID: "fixture-workspace", SessionKey: accountSecrets().SessionKey, Login: func(ctx context.Context, id string, token *oauth2.Token) error {
-		return registry.login(ctx, id, token)
+	auth, err := browserauth.New(t.Context(), browserauth.Config{BaseURL: baseURL, Issuer: idp.URL, ActorURL: idp.URL + "/actor", ClientID: "fixture-client", ClientSecret: "fixture-secret", WorkspaceID: "fixture-workspace", SessionKey: accountSecrets().SessionKey, Login: func(ctx context.Context, id string, token *oauth2.Token, scopes []string) error {
+		return registry.login(ctx, id, token, scopes)
 	}})
 	if err != nil {
 		t.Fatal(err)

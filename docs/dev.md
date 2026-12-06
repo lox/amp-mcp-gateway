@@ -86,8 +86,8 @@ For a new write, the `structuredContent` field of the MCP response looks like:
 ```
 
 After approval, poll the same ID until it reaches `succeeded`, `failed`, `denied`,
-`expired` or `unknown`. Amp orb threads can instead end their turn and wait for a
-[thread notice](#thread-notices). A successful result includes the upstream MCP response in
+`expired` or `unknown`. When the response has `"thread_notice": true`, Amp orb
+threads can instead end their turn and wait for a [thread notice](#thread-notices). A successful result includes the upstream MCP response in
 `result`; the demo's `result.structuredContent` contains the original text and
 `"fixture": true`. `ready` and `running` are intermediate states. If you repeat
 these examples, use new IDs only for deliberately new operations.
@@ -1069,12 +1069,19 @@ token owner's own orb threads in the application's workspace, and queues it
 after the agent's current turn. The message is fixed text naming the operation
 ID and status; it never includes tool names, arguments or results.
 
+A pending `call_tools` or `get_operation` response has `"thread_notice": true`
+only when a notice will be attempted: the verified thread is in `AmpWorkspaceID`
+and the owner's latest sign-in was granted `amp.api:threads:write`, as reported
+by `/api/v2/actor`. The gateway cannot tell an orb thread from a local CLI
+thread, so the agent decides that part; Amp rejects notices to local threads.
+Without the flag, including in demo mode and until an owner signs in again
+after this scope was added, agents poll `get_operation` as before.
+
 Each notice is sent at most once: the worker advances its stored ledger cursor
-before posting, so a failed or ambiguous post is logged and not retried. Local
-CLI threads, sessions signed in before this scope was added (until the owner
-signs in again) and demo mode receive no notice; the agent then polls
-`get_operation` as before. The first run starts at the current
-ledger position and announces no earlier outcomes.
+before posting, so a failed or ambiguous post is logged and not retried. A failed
+ledger read does not advance the cursor. The first run starts at the current
+ledger position and announces no earlier outcomes. The account lock covers only
+loading and refreshing the token, not the post.
 
 `amp.api:threads:write` lets the holder create threads and send messages that
 the agent runs as the owner, with the owner's credits, beyond the token's other

@@ -160,11 +160,11 @@ func TestAmpHandshake(t *testing.T) {
 			defer server.Close()
 			issuer = server.URL
 			stored := false
-			a, err := New(t.Context(), Config{BaseURL: "https://gateway.example", Issuer: issuer, ActorURL: issuer + "/actor", ClientID: "client", ClientSecret: "secret", WorkspaceID: "allowed-workspace", SessionKey: base64.StdEncoding.EncodeToString(make([]byte, 32)), Login: func(_ context.Context, id string, token *oauth2.Token) error {
+			a, err := New(t.Context(), Config{BaseURL: "https://gateway.example", Issuer: issuer, ActorURL: issuer + "/actor", ClientID: "client", ClientSecret: "secret", WorkspaceID: "allowed-workspace", SessionKey: base64.StdEncoding.EncodeToString(make([]byte, 32)), Login: func(_ context.Context, id string, token *oauth2.Token, scopes []string) error {
 				if scenario == "save failed" {
 					return errors.New("sensitive storage details")
 				}
-				if id != "amp-user" || token.AccessToken != "access-secret" || token.RefreshToken != "refresh-secret" {
+				if id != "amp-user" || token.AccessToken != "access-secret" || token.RefreshToken != "refresh-secret" || len(scopes) != 1 || scopes[0] != "amp.api:projects:read" {
 					t.Fatal("wrong identity or credentials")
 				}
 				stored = true
@@ -295,13 +295,13 @@ func TestCustomWorkspaceAPIBase(t *testing.T) {
 		}
 	}))
 	defer api.Close()
-	cfg := Config{BaseURL: "https://gateway.example", Issuer: issuer, APIBaseURL: api.URL + "/api/v2/", ClientID: "client", ClientSecret: "fixture", WorkspaceID: "custom-workspace", SessionKey: base64.StdEncoding.EncodeToString(make([]byte, 32)), Login: func(context.Context, string, *oauth2.Token) error { return nil }}
+	cfg := Config{BaseURL: "https://gateway.example", Issuer: issuer, APIBaseURL: api.URL + "/api/v2/", ClientID: "client", ClientSecret: "fixture", WorkspaceID: "custom-workspace", SessionKey: base64.StdEncoding.EncodeToString(make([]byte, 32)), Login: func(context.Context, string, *oauth2.Token, []string) error { return nil }}
 	a, err := New(t.Context(), cfg)
 	if err != nil {
 		t.Fatal(err)
 	}
 	a.client = api.Client() // Trust only this fixture's TLS certificate.
-	if id, err := a.actor(t.Context(), "fixture-token"); err != nil || id != "custom-user" {
+	if id, scopes, err := a.actor(t.Context(), "fixture-token"); err != nil || id != "custom-user" || len(scopes) != 1 || scopes[0] != "amp.api:projects:read" {
 		t.Fatalf("custom API actor = %q, %v", id, err)
 	}
 	w := httptest.NewRecorder()

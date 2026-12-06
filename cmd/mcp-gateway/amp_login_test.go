@@ -29,10 +29,12 @@ func TestLoginRetainsCredentialsInTheCanonicalAccount(t *testing.T) {
 	}
 	defer r.close()
 	for _, id := range []string{"user_owner", "user_child"} {
-		if err := r.login(t.Context(), id, &oauth2.Token{AccessToken: "first-" + id, RefreshToken: "refresh-" + id}); err != nil {
+		if err := r.login(t.Context(), id, &oauth2.Token{AccessToken: "first-" + id, RefreshToken: "refresh-" + id}, []string{"amp.api:threads:write"}); err != nil {
 			t.Fatal(err)
 		}
-		if err := r.login(t.Context(), id, &oauth2.Token{AccessToken: "second-" + id}); err != nil {
+		// The latest sign-in's grant replaces the earlier one.
+		granted := map[string][]string{"user_owner": {"amp.api:projects:read", "amp.api:threads:write"}, "user_child": {"amp.api:projects:read"}}[id]
+		if err := r.login(t.Context(), id, &oauth2.Token{AccessToken: "second-" + id}, granted); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -47,6 +49,10 @@ func TestLoginRetainsCredentialsInTheCanonicalAccount(t *testing.T) {
 		var token oauth2.Token
 		if json.Unmarshal(raw, &token) != nil || token.AccessToken != "second-"+id || token.RefreshToken != "refresh-"+id {
 			t.Fatal("login lost refresh credentials or crossed account boundaries")
+		}
+		notices := threadNotifier{account: account, workspace: "workspace"}
+		if notices.Reaches(t.Context(), "workspace") != (id == "user_owner") || notices.Reaches(t.Context(), "other-workspace") {
+			t.Fatalf("%s notice reach does not follow its latest grant and workspace", id)
 		}
 	}
 }

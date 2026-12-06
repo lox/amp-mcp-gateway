@@ -79,9 +79,8 @@ type Gateway struct {
 	// AmpNames optionally labels verified project and thread IDs on browser
 	// pages. Set before serving.
 	AmpNames func(ctx context.Context, projects, threads []string) browserauth.AmpNames
-	// NotifyThread optionally posts a message to the owner's Amp thread with
-	// the owner's delegated token. Set before RunThreadNotices.
-	NotifyThread func(ctx context.Context, thread, message string) error
+	// Notifier optionally posts thread notices. Set before serving.
+	Notifier ThreadNotifier
 	// Reviews is an account-scoped native integration, set before serving.
 	Reviews              *reviews.Service
 	mu                   sync.RWMutex // catalogue publication, submission and discovery snapshots
@@ -282,6 +281,9 @@ type operationResult struct {
 	Status      string          `json:"status"`
 	ApprovalURL string          `json:"approval_url"`
 	Result      json.RawMessage `json:"result,omitempty"`
+	// ThreadNotice means the gateway will post a notice into the submitting
+	// thread, if it is an Amp orb thread, once this pending operation resolves.
+	ThreadNotice bool `json:"thread_notice,omitempty"`
 }
 
 func (g *Gateway) result(o store.Operation) operationResult {
@@ -385,7 +387,7 @@ func (g *Gateway) mcpHandler() http.Handler {
 		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 		return nil, map[string]any{"tools": out}, nil
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "call_tools", Description: "Submit exactly one operation. Never resubmit with a new request_id after an ambiguous response. Pending writes need browser approval: give the user approval_url. In an Amp orb thread the gateway posts a notice into this thread when the operation finishes, is denied or expires, so you can end your turn and then call get_operation; otherwise poll get_operation."}, func(ctx context.Context, r *mcp.CallToolRequest, in callInput) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "call_tools", Description: "Submit exactly one operation. Never resubmit with a new request_id after an ambiguous response. Pending writes need browser approval: give the user approval_url. If thread_notice is true and this is an Amp orb thread, the gateway posts a notice into this thread when the operation finishes, is denied or expires, so you can end your turn and then call get_operation; otherwise poll get_operation."}, func(ctx context.Context, r *mcp.CallToolRequest, in callInput) (*mcp.CallToolResult, any, error) {
 		// The SDK's generic decoding uses float64. Decode the original request
 		// again so exact approvals and upstream calls retain JSON number precision.
 		decoder := json.NewDecoder(bytes.NewReader(r.Params.Arguments))
@@ -397,7 +399,9 @@ func (g *Gateway) mcpHandler() http.Handler {
 		if err != nil {
 			return nil, nil, err
 		}
-		return nil, g.result(o), nil
+		out := g.result(o)
+		out.ThreadNotice = g.threadNotice(ctx, o)
+		return nil, out, nil
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "get_operation", Description: "Read durable status and upstream result by operation ID. Unknown means do not automatically retry."}, func(ctx context.Context, r *mcp.CallToolRequest, in getInput) (*mcp.CallToolResult, any, error) {
 		o, err := g.getOperation(ctx, in.ID)
@@ -405,6 +409,7 @@ func (g *Gateway) mcpHandler() http.Handler {
 			return nil, nil, errors.New("operation unavailable")
 		}
 		result, out := g.resultWithContent(o)
+		out.ThreadNotice = g.threadNotice(ctx, o)
 		return result, out, nil
 	})
 	return mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true, MaxRequestBodyBytes: 1 << 20})

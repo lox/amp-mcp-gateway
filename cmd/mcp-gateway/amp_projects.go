@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/browserauth"
@@ -81,18 +83,39 @@ func (a *accountRuntime) ampNames(ctx context.Context, auth *browserauth.Auth, p
 	return names
 }
 
-// notifyThread posts one message to this account owner's thread with the
-// owner's own delegated token, so Amp accepts only that owner's orb threads.
-func (a *accountRuntime) notifyThread(ctx context.Context, auth *browserauth.Auth, thread, message string) error {
-	a.tokenMu.Lock()
-	defer a.tokenMu.Unlock()
+// ampScopesKey stores the scopes Amp granted at the owner's last sign-in.
+const ampScopesKey = "amp-api-scopes/v1"
+
+// threadNotifier posts thread notices with the account owner's own delegated
+// token, so Amp accepts only that owner's orb threads in workspace.
+type threadNotifier struct {
+	account   *accountRuntime
+	auth      *browserauth.Auth
+	workspace string
+}
+
+// Reaches reports whether the thread is in the login application's workspace
+// and the owner's last sign-in granted amp.api:threads:write.
+func (n threadNotifier) Reaches(ctx context.Context, workspace string) bool {
+	if workspace == "" || workspace != n.workspace {
+		return false
+	}
+	scopes, err := n.account.store.LoadToken(ctx, ampScopesKey)
+	return err == nil && slices.Contains(strings.Fields(string(scopes)), "amp.api:threads:write")
+}
+
+// Notify posts one message. The account lock covers only loading and
+// refreshing the token, never the post, so sign-in and pages do not wait on it.
+func (n threadNotifier) Notify(ctx context.Context, thread, message string) error {
 	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
 	defer cancel()
-	token := a.apiToken(ctx, auth)
+	n.account.tokenMu.Lock()
+	token := n.account.apiToken(ctx, n.auth)
+	n.account.tokenMu.Unlock()
 	if token == nil {
 		return errors.New("no usable Amp API token; sign in again")
 	}
-	return auth.PostThreadMessage(ctx, token, thread, message)
+	return n.auth.PostThreadMessage(ctx, token, thread, message)
 }
 
 // apiToken loads the stored Amp API token, refreshing it once when expired.
