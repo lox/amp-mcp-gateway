@@ -1,14 +1,9 @@
 agents:
   queue: default
 
-env:
-  # Hosted agents preset MISE_DATA_DIR=/mise outside the cache volume; place it on the volume.
-  MISE_DATA_DIR: /cache/bkcache/mise
-
-# Attach the hosted volume for uniform mise toolchains. Per-job Go and npm caches use
-# Buildkite Cache (.buildkite/cache.yml) so parallel jobs do not overwrite each other.
-cache: ".buildkite/cache-volume"
-
+# Toolchains install into job-local /mise so branch jobs never write executables shared
+# with credentialed main image-publish and deploy jobs. Go and npm caches use Buildkite
+# Cache (.buildkite/cache.yml) with main-only writes enforced by the cluster policy.
 steps:
   - label: ":go: Race tests %n"
     key: test

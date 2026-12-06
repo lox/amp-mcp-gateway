@@ -7,7 +7,11 @@ export GOFLAGS="${GOFLAGS:+$GOFLAGS }-modcacherw -trimpath"
 export GO_CACHE_SHARD="${BUILDKITE_PARALLEL_JOB:-0}"
 mkdir -p "$GOCACHE" "$GOMODCACHE"
 
-buildkite-agent cache restore --name go_mod --name go_build
+if ! buildkite-agent cache restore --name go_mod --name go_build; then
+  echo "Warning: cache restore failed; resetting local cache directories" >&2
+  rm -rf "$GOCACHE" "$GOMODCACHE"
+  mkdir -p "$GOCACHE" "$GOMODCACHE"
+fi
 
 shard="${BUILDKITE_PARALLEL_JOB:-0}"
 shards="${BUILDKITE_PARALLEL_JOB_COUNT:-1}"
@@ -67,5 +71,6 @@ echo "--- :go: go test -trimpath -vet=all -race (shard $((shard + 1))/$shards: $
 go test -trimpath -vet=all -race "${packages[@]}"
 
 if [[ "${BUILDKITE_BRANCH:-}" == "${BUILDKITE_PIPELINE_DEFAULT_BRANCH:-main}" && "${BUILDKITE_PULL_REQUEST:-false}" == false ]]; then
-  buildkite-agent cache save --name go_mod --name go_build
+  buildkite-agent cache save --name go_mod
+  buildkite-agent cache save --force --name go_build
 fi

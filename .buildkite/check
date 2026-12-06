@@ -10,12 +10,17 @@ export GOFLAGS="${GOFLAGS:+$GOFLAGS }-modcacherw -trimpath"
 export GO_CACHE_SHARD=0
 mkdir -p ~/.npm "$GOCACHE" "$GOMODCACHE"
 
-buildkite-agent cache restore --name npm_cache --name go_mod --name go_build
+if ! buildkite-agent cache restore --name npm_cache --name go_mod --name go_build; then
+  echo "Warning: cache restore failed; resetting local cache directories" >&2
+  rm -rf ~/.npm "$GOCACHE" "$GOMODCACHE"
+  mkdir -p ~/.npm "$GOCACHE" "$GOMODCACHE"
+fi
 
 mise run lint
 git diff --exit-code -- internal/webui/assets/ui.css
 mise run --skip-deps build
 
 if [[ "${BUILDKITE_BRANCH:-}" == "${BUILDKITE_PIPELINE_DEFAULT_BRANCH:-main}" && "${BUILDKITE_PULL_REQUEST:-false}" == false ]]; then
-  buildkite-agent cache save --name npm_cache --name go_mod --name go_build
+  buildkite-agent cache save --name npm_cache --name go_mod
+  buildkite-agent cache save --force --name go_build
 fi

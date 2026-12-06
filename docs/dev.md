@@ -762,12 +762,12 @@ the pinned Node version with the `mise` plugin, runs `mise run lint` (regenerati
 CSS, checking Go formatting and checking/testing browser JavaScript), verifies the
 committed CSS is unchanged, and builds the gateway binary. A separate `check-plugin`
 job installs the pinned Bun version with `mise` and runs `mise run check-plugin`,
-testing the preview widget without contacting the gateway. A hosted cache volume
-retains `MISE_DATA_DIR` (`/cache/bkcache/mise`) for uniform `mise` toolchains, while
-Buildkite Cache (`.buildkite/cache.yml`) stores the npm download cache and per-step/shard
-Go module and build caches (`-trimpath` keeps `GOCACHE` reusable across checkout
-paths). Non-PR `main` builds save those cache entries and branch or pull request
-builds restore them; cache misses fall back to normal downloads and compilation. A
+testing the preview widget without contacting the gateway. Toolchains install into
+job-local `/mise` on each ephemeral agent, while Buildkite Cache (`.buildkite/cache.yml`)
+stores the npm download cache and per-step/shard Go module and build caches (`-trimpath`
+keeps `GOCACHE` reusable across checkout paths). Non-PR `main` builds save and refresh
+those cache entries and branch or pull request builds restore them; cache misses fall
+back to normal downloads and compilation. A
 parallel job builds the Docker image with Buildkite's hosted Docker builder, which
 keeps BuildKit layers and cache mounts between builds. Pull requests only verify
 that the image builds. Non-PR `main` builds push it to Fly's registry, tagged with
