@@ -208,9 +208,12 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 		j.Status, j.Error, j.Completed = status, message, time.Now().Unix()
 		// A failed write leaves the last durable checkpoint for restart recovery.
 		// The claim lock orders an unknown outcome before or after a claim's
-		// unknown-outcome check, so no review starts after it is durable.
+		// unknown-outcome check, so no review starts after it is durable. The
+		// write gets its own budget: closing the check may have used finishCtx's.
 		s.mu.Lock()
-		persistErr = s.update(finishCtx, j)
+		saveCtx, cancelSave := context.WithTimeout(context.Background(), 45*time.Second)
+		persistErr = s.update(saveCtx, j)
+		cancelSave()
 		s.mu.Unlock()
 	}()
 	var err error
