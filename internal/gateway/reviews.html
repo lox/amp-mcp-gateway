@@ -52,7 +52,7 @@
 <label>Thread visibility<select name="visibility"><option value="private" {{if eq .ReviewApp.Visibility "private"}}selected{{end}}>Private</option><option value="workspace" {{if eq .ReviewApp.Visibility "workspace"}}selected{{end}}>Workspace</option></select></label>
 <label>Timeout (minutes)<input name="timeout" type="number" min="5" max="120" value="{{.ReviewApp.TimeoutMinutes}}" required></label></div>
 <label><input name="enabled" type="checkbox" {{if .ReviewApp.Enabled}}checked{{end}} {{if .ReviewDemo}}disabled{{end}}> Enable reviews</label>
-<p class="help">One active review per gateway account; four across the host. Enabling also reconciles eligible open PRs updated between five minutes and seven days ago.</p>
+<p class="help">Two active reviews per gateway account, never two for one pull request; three across the host. Enabling also reconciles eligible open PRs updated between five minutes and seven days ago.</p>
 </fieldset>
 </details>
 <fieldset class="review-repositories"><legend>Repositories</legend>

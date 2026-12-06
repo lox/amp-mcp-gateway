@@ -16,10 +16,21 @@ import (
 // Run keeps execution and housekeeping independent, stopping both on shutdown.
 func (s *Service) Run(ctx context.Context) error {
 	group, ctx := errgroup.WithContext(ctx)
+	ignorable := func(err error) bool { return err == nil || errors.Is(err, store.ErrReviewConflict) || ctx.Err() != nil }
 	group.Go(func() error {
 		for ctx.Err() == nil {
-			if err := s.Step(ctx); err != nil && !errors.Is(err, store.ErrReviewConflict) && ctx.Err() == nil {
+			run, err := s.claim(ctx)
+			if !ignorable(err) {
 				return err
+			}
+			if run != nil {
+				group.Go(func() error {
+					if err := run(); !ignorable(err) {
+						return err
+					}
+					return nil
+				})
+				continue
 			}
 			if sleep(ctx, time.Second) != nil {
 				break
@@ -46,76 +57,99 @@ func (s *Service) Run(ctx context.Context) error {
 	return group.Wait()
 }
 
-// Step claims the oldest queued review after obtaining a shared execution slot.
-// It is also the synchronous integration-test entry point for a complete review.
+// Step runs one complete review synchronously: the integration-test entry point.
 func (s *Service) Step(ctx context.Context) error {
-	jobs, err := s.list(ctx, "queued", 100)
-	if err != nil {
+	run, err := s.claim(ctx)
+	if run == nil {
 		return err
 	}
-	if len(jobs) == 0 {
-		return nil
+	return run()
+}
+
+// claim marks the oldest queued review running, unless the account already
+// runs accountReviews or that review's pull request already has one, and
+// returns the run that executes it in a shared host slot. A nil run means
+// nothing can start now.
+func (s *Service) claim(ctx context.Context) (run func() error, err error) {
+	s.mu.Lock()
+	full := len(s.active) >= accountReviews
+	s.mu.Unlock()
+	if full {
+		return nil, nil
+	}
+	jobs, err := s.list(ctx, "queued", 100)
+	if err != nil || len(jobs) == 0 {
+		return nil, err
 	}
 	if err := s.slots.Acquire(ctx, 1); err != nil {
-		return err
+		return nil, err
 	}
-	defer s.slots.Release(1)
+	defer func() {
+		if run == nil {
+			s.slots.Release(1)
+		}
+	}()
 	s.mu.Lock()
-	if s.activeID != "" {
-		s.mu.Unlock()
-		return nil
+	defer s.mu.Unlock()
+	if len(s.active) >= accountReviews {
+		return nil, nil
 	}
 	// An unknown launch may still be spending credits remotely. Do not let a
 	// disconnected account accumulate orbs by moving on to other PRs.
 	unknown, err := s.list(ctx, "unknown", 1)
 	if err != nil || len(unknown) != 0 {
-		s.mu.Unlock()
-		return err
+		return nil, err
 	}
-	j, err := s.get(ctx, jobs[len(jobs)-1].ID)
-	if err != nil {
-		s.mu.Unlock()
-		return err
+	// A newer head of a PR under review waits: the running review notices it
+	// is superseded and stops, and the PR never runs two reviews at once.
+	busy := map[string]bool{}
+	for _, r := range s.active {
+		busy[r.pull] = true
 	}
-	if j.Status != "queued" {
-		s.mu.Unlock()
-		return nil
+	i := len(jobs) - 1
+	for i >= 0 && busy[jobs[i].pullKey()] {
+		i--
+	}
+	if i < 0 {
+		return nil, nil
+	}
+	j, err := s.get(ctx, jobs[i].ID)
+	if err != nil || j.Status != "queued" {
+		return nil, err
 	}
 	a, ok := s.authorized(j)
 	if !ok {
 		j.Status, j.Error, j.Completed = "cancelled", "Review configuration changed or authorization revoked", time.Now().Unix()
-		err = s.update(ctx, &j)
-		s.mu.Unlock()
-		return err
+		return nil, s.update(ctx, &j)
 	}
 	timeoutCtx, cancelTimeout := context.WithTimeout(ctx, time.Duration(j.TimeoutMinutes)*time.Minute)
 	jobCtx, cancelCause := context.WithCancelCause(timeoutCtx)
-	// activeCancel is an explicit stop: owner cancellation, revoked
-	// configuration or a superseded PR. Shutdown and timeout lack this cause.
 	cancel := func() { cancelCause(errStopped); cancelTimeout() }
-	s.activeID, s.activeCancel = j.ID, cancel
 	j.Status, j.Phase = "running", "preflight"
 	j.Attempts++
 	if j.Started == 0 {
 		j.Started = time.Now().UnixNano()
 	}
-	err = s.update(ctx, &j)
-	s.mu.Unlock()
-	defer func() { cancel(); s.mu.Lock(); s.activeID, s.activeCancel = "", nil; s.mu.Unlock() }()
-	if err != nil {
-		return err
+	if err := s.update(ctx, &j); err != nil {
+		cancel()
+		return nil, err
 	}
-	if err := s.review(jobCtx, a, &j); err != nil {
-		return err
-	}
-	// Archive a published review straight away: its orb otherwise keeps
-	// billing until the next maintenance pass. That includes a failed second
-	// reviewer, which archiving stops. Other outcomes, whose remote thread
-	// may still be working, and shutdown stay with maintenance.
-	if j.Status != "succeeded" || ctx.Err() != nil {
-		return nil
-	}
-	return s.clean(ctx, j)
+	s.active[j.ID] = activeReview{pull: j.pullKey(), cancel: cancel}
+	return func() error {
+		defer s.slots.Release(1)
+		defer func() { cancel(); s.mu.Lock(); delete(s.active, j.ID); s.mu.Unlock() }()
+		if err := s.review(jobCtx, a, &j); err != nil {
+			return err
+		}
+		// Archive a published review straight away: its orb otherwise keeps
+		// billing until the next maintenance pass. That includes a failed second
+		// reviewer, which archiving stops. Other outcomes, whose remote thread
+		// may still be working, and shutdown stay with maintenance.
+		if j.Status != "succeeded" || ctx.Err() != nil {
+			return nil
+		}
+		return s.clean(ctx, j)
+	}, nil
 }
 
 func (s *Service) checkpoint(ctx context.Context, j *Job, phase string) error {
@@ -223,8 +257,8 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 			current, err := gh.current(pollCtx, snapshot)
 			if err == nil && !current {
 				s.mu.Lock()
-				if s.activeID == snapshot.ID && s.activeCancel != nil {
-					s.activeCancel()
+				if r, ok := s.active[snapshot.ID]; ok {
+					r.cancel()
 				}
 				s.mu.Unlock()
 				return
@@ -582,8 +616,8 @@ func (s *Service) Cancel(ctx context.Context, id string, acknowledge bool) error
 	if j.Status != "queued" && j.Status != "running" && !(j.Status == "unknown" && acknowledge) {
 		return fmt.Errorf("review is %s", j.Status)
 	}
-	if s.activeID == id && s.activeCancel != nil {
-		s.activeCancel()
+	if r, ok := s.active[id]; ok {
+		r.cancel()
 		return nil
 	}
 	j.Status, j.Completed, j.Error = "cancelled", time.Now().Unix(), "Cancelled by owner"
