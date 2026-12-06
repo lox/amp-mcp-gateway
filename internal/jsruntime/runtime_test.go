@@ -4,16 +4,26 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-func TestIsolation(t *testing.T) {
-	e, err := New(t.Context())
+// Compiling the engine takes seconds under -race. Tests share one, as the gateway does, and still
+// get a fresh guest for every Run.
+var sharedEngine = sync.OnceValues(func() (*Engine, error) { return New(context.Background()) })
+
+func testEngine(t *testing.T) *Engine {
+	t.Helper()
+	e, err := sharedEngine()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer e.Close(context.Background())
+	return e
+}
+
+func TestIsolation(t *testing.T) {
+	e := testEngine(t)
 	for _, tt := range []struct {
 		name, source string
 		fail         bool
@@ -53,11 +63,7 @@ func TestIsolation(t *testing.T) {
 }
 
 func TestSequentialHTTP(t *testing.T) {
-	e, err := New(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer e.Close(context.Background())
+	e := testEngine(t)
 	calls := 0
 	got, err := e.Run(t.Context(), `export async function run(a,ctx) { globalThis.stolen='secret'; const a1=await ctx.http.request({path:'/first'}); if(!Object.hasOwn(a1,'__proto__') || Object.getPrototypeOf(a1)!==Object.prototype) throw Error('not JSON data'); const a2=await ctx.http.request({path:'/second'}); return a1.n*10+a2.n; }`, "run", json.RawMessage(`{}`), func(_ context.Context, request json.RawMessage) (json.RawMessage, error) {
 		calls++
@@ -76,11 +82,7 @@ func TestSequentialHTTP(t *testing.T) {
 }
 
 func TestUnsafeIntegersNeverReachTheGuest(t *testing.T) {
-	e, err := New(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer e.Close(context.Background())
+	e := testEngine(t)
 	echo := `export async function run(a,ctx) { return a.response ? (await ctx.http.request({path:'/'})).id : a.id; }`
 	for _, tt := range []struct {
 		name, args, response, want string
