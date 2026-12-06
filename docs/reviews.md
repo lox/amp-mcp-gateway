@@ -232,12 +232,16 @@ exact values; a dash means no reported usage, not zero. Refresh to update.
   use **Close GitHub check** on the failed or cancelled review: it reads the check
   and, only if GitHub still shows it in progress, closes it as cancelled without
   findings.
-- Restart marks interrupted work unknown. Recovery can requeue pre-dispatch work,
+- A restart, such as a deploy, or a lost stream leaves interrupted work unknown
+  rather than cancelling it. Recovery can requeue pre-dispatch work,
   discover an already-created check, or confirm a completed publication by its
   App, external ID, SHA and conclusion. It never guesses that an uncertain launch
   failed. SIGTERM detaches the pinned CLI from an orb thread, which keeps running
-  remotely, so a PR merged mid-review usually leaves an unknown review. Once its
-  PR is closed, draft or superseded, recovery archives each recorded thread that
+  remotely. While the PR is still current, recovery waits for the recorded threads
+  to stop (archiving them once the job timeout has passed), then publishes the
+  first reviewer's final answer from `amp threads export` like a live review; a
+  thread that ended without valid review JSON fails the job and closes its check.
+  Once a PR is closed, draft or superseded instead, recovery archives each recorded thread that
   is still working, which stops its executor. When `amp threads export` then shows
   each thread idle, recovery closes its still-open check as cancelled (no findings)
   and the account resumes, normally within two maintenance passes. A launch
@@ -245,8 +249,9 @@ exact values; a dash means no reported usage, not zero. Refresh to update.
   title (`Review owner/repo#N · <job>`) in the execution account's thread list,
   a minute later. A found thread is recorded and handled as above. When the
   list reaches back past the launch and has no such thread, no review ran: the
-  job fails, its check closes as a failure and the account resumes. Other persistently unknown jobs, including
-  those on still-open PRs, need the owner; their threads are not silently archived.
+  job fails, its check closes as a failure and the account resumes. Other
+  persistently unknown jobs, such as an uncertain check creation or publication,
+  need the owner.
   Check creation recovery is bounded to 1,000 checks for the commit.
 - A failed finalization database write stops the worker and propagates through
   the gateway's supervised process. After storage is healthy, restart recovery

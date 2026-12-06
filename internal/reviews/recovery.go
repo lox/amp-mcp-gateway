@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -59,6 +60,49 @@ func (s *Service) recoverLaunch(ctx context.Context, gh *githubSession, key stri
 	}
 	j.Status, j.Error, j.Completed = "failed", message, time.Now().Unix()
 	return s.update(ctx, j)
+}
+
+// recoverAnswer reads the first reviewer's final answer from its stopped
+// thread into j, ready to publish. done means it resolved the job otherwise:
+// a thread that ended without valid review JSON fails it. A thread export
+// that cannot be read leaves j for a later pass.
+func (s *Service) recoverAnswer(ctx context.Context, gh *githubSession, key string, j *Job) (bool, error) {
+	first := slices.IndexFunc(j.Threads, func(t Thread) bool {
+		return j.Escalation == nil || !slices.Contains(j.Escalation.Threads, t.ID)
+	})
+	if first < 0 {
+		return true, nil
+	}
+	text, err := s.amp.Answer(ctx, key, j.Threads[first].ID)
+	if err != nil {
+		return true, nil
+	}
+	result, err := ParseResult(text)
+	if err != nil {
+		// Checkpoint first: a lost close is confirmed on a later pass, not resent.
+		j.Phase = "finishing"
+		if err := s.update(ctx, j); err != nil {
+			return true, err
+		}
+		message := "The review was interrupted, and its thread ended without a valid review. Rerun it."
+		closing := *j
+		closing.Result = nil
+		if err := gh.finish(ctx, closing, "failure", message); err != nil {
+			if !errors.Is(err, errGitHubRejected) {
+				return true, nil
+			}
+			message = err.Error()
+		}
+		j.Status, j.Error, j.Completed = "failed", message, time.Now().Unix()
+		return true, s.update(ctx, j)
+	}
+	changed, err := gh.changed(ctx, *j)
+	if err != nil {
+		return true, nil
+	}
+	result, j.Conclusion, j.Omitted = finalize(result, changed, j.FailOn)
+	j.Result = &result
+	return false, nil
 }
 
 // Recovery reads external state; it never blindly replays a check creation,
@@ -126,7 +170,9 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 		// use this review and Amp shows every thread stopped, nothing can
 		// still spend credits or publish; close the check as cancelled.
 		// A restart during escalation already saved the first review; once
-		// every thread has stopped, publish it alone.
+		// every thread has stopped, publish it alone. Any other restart, such
+		// as a deploy, leaves the review running remotely: once its threads
+		// stop, publish the first reviewer's answer.
 		if j.Phase != "starting_thread" && j.Phase != "reviewing" && j.Phase != "escalating" || len(j.Threads) == 0 {
 			return nil
 		}
@@ -135,16 +181,16 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 			return nil
 		}
 		publish := current && j.Phase == "escalating" && j.Result != nil
-		if current && !publish {
-			return nil
-		}
+		answer := current && !publish
 		// The CLI detaches on SIGTERM, leaving the remote thread working.
-		// Archiving it stops its executor, and the PR can no longer use it.
+		// Archiving it stops its executor: do so once the PR can no longer use
+		// the review, or when an answer is still pending past the job timeout.
+		expired := time.Since(time.Unix(0, j.Started)) > time.Duration(j.TimeoutMinutes)*time.Minute
 		running, archived := false, false
 		for i := range j.Threads {
 			t := &j.Threads[i]
 			stopped, err := s.amp.Stopped(ctx, key, t.ID)
-			if err == nil && !stopped && !t.Archived && s.amp.Archive(ctx, key, t.ID) == nil {
+			if err == nil && !stopped && !t.Archived && (!answer || expired) && s.amp.Archive(ctx, key, t.ID) == nil {
 				t.Archived, archived = true, true
 			}
 			running = running || err != nil || !stopped
@@ -154,8 +200,14 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 				return err
 			}
 		}
-		if running { // Confirm on a later pass that archiving stopped it.
+		if running { // Confirm on a later pass that the threads stopped.
 			return nil
+		}
+		if answer {
+			if done, err := s.recoverAnswer(ctx, gh, key, j); done || err != nil {
+				return err
+			}
+			publish = true
 		}
 		if publish {
 			// Thread checks can take a while: re-check that the integration is
@@ -175,7 +227,7 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 			// Checkpoint first: an ambiguous publication is confirmed by the
 			// publishing branch below on a later pass, never resent.
 			if j.Escalation != nil {
-				j.Escalation.Error = "Gateway restarted during the second review; published the first review alone."
+				j.Escalation.Error = "Gateway restarted during the review; published the first review alone."
 			}
 			if err := s.checkpoint(ctx, j, "publishing"); err != nil {
 				if errors.Is(err, errUnauthorized) {

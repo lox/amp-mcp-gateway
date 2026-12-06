@@ -29,6 +29,8 @@ type Executor interface {
 	// Stopped reports whether Amp shows the thread's executor idle. Errors
 	// and any other state mean the thread may still be spending credits.
 	Stopped(context.Context, string, string) (bool, error)
+	// Answer returns a stopped thread's final answer, or "" if it has none.
+	Answer(ctx context.Context, key, id string) (string, error)
 	// Project confirms the execution key can launch threads in the project.
 	Project(ctx context.Context, key, project string) error
 	// Launched lists threads with any of titles updated since. covered reports
@@ -370,22 +372,70 @@ func (c CLI) Usage(ctx context.Context, key, id string) (*Usage, error) {
 }
 
 func (c CLI) Stopped(ctx context.Context, key, id string) (bool, error) {
+	export, err := c.export(ctx, key, id)
+	if err != nil {
+		return false, err
+	}
+	return parseStopped(export)
+}
+
+func (c CLI) Answer(ctx context.Context, key, id string) (string, error) {
+	export, err := c.export(ctx, key, id)
+	if err != nil {
+		return "", err
+	}
+	return parseAnswer(export)
+}
+
+func (c CLI) export(ctx context.Context, key, id string) ([]byte, error) {
 	if !threadPattern.MatchString(id) {
-		return false, errors.New("invalid thread ID")
+		return nil, errors.New("invalid thread ID")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd, cleanup, err := c.command(ctx, key, "threads", "export", id, "--log-file", "/dev/null")
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer cleanup()
 	output := &boundedBuffer{limit: 32 << 20}
 	cmd.Stdout = output
 	if cmd.Run() != nil {
-		return false, errors.New("Amp thread state unavailable")
+		return nil, errors.New("Amp thread state unavailable")
 	}
-	return parseStopped(output.Bytes())
+	return output.Bytes(), nil
+}
+
+// parseAnswer returns the text of the thread's last message when it is a
+// completed assistant turn, and "" when the thread ended any other way.
+func parseAnswer(export []byte) (string, error) {
+	var thread struct {
+		Messages []struct {
+			Role  string
+			State struct {
+				Type       string
+				StopReason string `json:"stopReason"`
+			}
+			Content []struct{ Type, Text string }
+		}
+	}
+	if err := json.Unmarshal(export, &thread); err != nil {
+		return "", errors.New("Amp thread export unreadable")
+	}
+	if len(thread.Messages) == 0 {
+		return "", nil
+	}
+	m := thread.Messages[len(thread.Messages)-1]
+	if m.Role != "assistant" || m.State.Type != "complete" || m.State.StopReason != "end_turn" {
+		return "", nil
+	}
+	var text strings.Builder
+	for _, block := range m.Content {
+		if block.Type == "text" {
+			text.WriteString(block.Text)
+		}
+	}
+	return text.String(), nil
 }
 
 // Amp reports a thread "working" from the moment its message is posted,

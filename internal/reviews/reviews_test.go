@@ -43,6 +43,7 @@ type fakeAmp struct {
 	usageErr   error
 	projectErr error
 	launched   func(titles []string) ([]string, bool, error)
+	answer     string
 	modes      []string
 	mu         sync.Mutex
 }
@@ -85,6 +86,11 @@ func (f *fakeAmp) Stopped(context.Context, string, string) (bool, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	return f.stopped, nil
+}
+func (f *fakeAmp) Answer(context.Context, string, string) (string, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.answer, nil
 }
 func (f *fakeAmp) Project(context.Context, string, string) error { return f.projectErr }
 func (f *fakeAmp) Launched(_ context.Context, _ string, titles []string, _ time.Time) ([]string, bool, error) {
@@ -1078,6 +1084,70 @@ func TestLaunchWithoutThreadResolvesFromAmpThreadList(t *testing.T) {
 	}
 }
 
+func TestRestartMidReviewPublishesThreadAnswer(t *testing.T) {
+	review, _ := (&fakeAmp{}).Execute(t.Context(), "", reviewMode, Job{}, func(string) error { return nil }, func(string, StreamUsage) {})
+	for _, valid := range []bool{true, false} {
+		t.Run(fmt.Sprint("valid-", valid), func(t *testing.T) {
+			f, gh := newGitHub(t)
+			amp := &fakeAmp{}
+			shutdown, stop := context.WithCancel(t.Context())
+			amp.execute = func(ctx context.Context, _ string, _ Job, onThread func(string) error) (string, error) {
+				if err := onThread(testThread); err != nil {
+					return "", err
+				}
+				// A deploy stops the gateway; the detached thread keeps working.
+				stop()
+				<-ctx.Done()
+				return "", errors.Join(errAmbiguous, ctx.Err())
+			}
+			s, _, _, _ := fixtureService(t, "user", amp, gh, semaphore.NewWeighted(4))
+			a := fixtureApp(t, "lox")
+			if err := s.Save(t.Context(), a); err != nil {
+				t.Fatal(err)
+			}
+			deliver(t, s, a, fixturePull("lox/repo", 44), "deploy", "pull_request", "opened", nil)
+			if err := s.Step(shutdown); err != nil {
+				t.Fatal(err)
+			}
+			maintain := func() Job {
+				t.Helper()
+				if err := s.Maintain(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				return history(t, s)[0]
+			}
+			// The thread is still working: wait without stopping it or closing the check.
+			if j := maintain(); j.Status != "unknown" || j.Threads[0].Archived || f.finished != 0 {
+				t.Fatalf("status %s, archived %v, closes %d", j.Status, j.Threads[0].Archived, f.finished)
+			}
+			amp.stopped, amp.answer = true, "I ran out of time before finishing."
+			if valid {
+				amp.answer = review
+			}
+			j := maintain()
+			check := f.checks[j.CheckID]
+			output, _ := check["output"].(map[string]any)
+			if valid && (j.Status != "succeeded" || j.Result == nil || len(j.Result.Findings) == 0 || check["conclusion"] != j.Conclusion || output["annotations"] == nil) {
+				t.Fatalf("thread answer not published: %s, conclusion %v, output %v", j.Status, check["conclusion"], output)
+			}
+			if !valid && (j.Status != "failed" || check["conclusion"] != "failure" || output["annotations"] != nil) {
+				t.Fatalf("invalid answer not failed cleanly: %s, conclusion %v", j.Status, check["conclusion"])
+			}
+			// Nothing waits on the owner afterwards.
+			amp.execute = nil
+			if err := s.Rerun(t.Context(), j.ID, "rerun", false); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Step(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := history(t, s)[0]; got.Status != "succeeded" {
+				t.Fatalf("account did not resume: %s", got.Status)
+			}
+		})
+	}
+}
+
 func TestReconciliationDoesNotRepeatKnownHeads(t *testing.T) {
 	f, gh := newGitHub(t)
 	s, _, _, _ := fixtureService(t, "user", &fakeAmp{}, gh, semaphore.NewWeighted(4))
@@ -1505,12 +1575,12 @@ func testMergedDuringReview(t *testing.T, reject int) {
 	if j := maintain("unknown"); !j.Threads[0].Archived || !slices.Contains(amp.keys, a.AmpKey+":"+testThread) {
 		t.Fatalf("detached thread not stopped: %+v", j)
 	}
-	amp.stopped = true
 	setState("open")
-	maintain("unknown") // An open PR still needs the owner's decision.
+	maintain("unknown") // An open PR waits for its review thread to finish.
 	if f.finished != 0 {
 		t.Fatal("check closed before the review was safely resolved")
 	}
+	amp.stopped = true
 	setState("closed")
 	f.rejectPublish = reject
 	want, closed := "cancelled", 1

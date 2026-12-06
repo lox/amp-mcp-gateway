@@ -143,9 +143,13 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 		}
 		if ctx.Err() != nil && status != "unknown" {
 			status, message = "cancelled", "Review cancelled, superseded, timed out or configuration changed."
-			// Unless explicitly stopped, keep a saved first review recoverable:
-			// restart recovery publishes it once every thread has stopped.
-			if j.Phase == "escalating" && j.Result != nil && !errors.Is(context.Cause(ctx), errStopped) {
+			// A shutdown, such as a deploy, decides nothing about the review:
+			// recovery requeues undispatched work and publishes a review once
+			// its threads stop. Unless explicitly stopped, likewise keep a
+			// saved first review recoverable.
+			if errors.Is(context.Cause(ctx), context.Canceled) && j.Phase != "creating_check" {
+				status, message = "unknown", "Interrupted by a gateway restart; recovery finishes the review once its threads stop."
+			} else if j.Phase == "escalating" && j.Result != nil && !errors.Is(context.Cause(ctx), errStopped) {
 				status, message = "unknown", "Interrupted during the second review; recovery publishes the first review once its threads stop."
 			}
 		}
