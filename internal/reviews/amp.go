@@ -28,6 +28,8 @@ type Executor interface {
 	// Stopped reports whether Amp shows the thread's executor idle. Errors
 	// and any other state mean the thread may still be spending credits.
 	Stopped(context.Context, string, string) (bool, error)
+	// Project confirms the execution key can launch threads in the project.
+	Project(ctx context.Context, key, project string) error
 }
 
 // CLI uses the same stream protocol as @ampcode/sdk, without a JS service.
@@ -280,6 +282,21 @@ func (c CLI) Archive(ctx context.Context, key, id string) error {
 		return nil
 	}
 	return errors.New("Amp thread archival unavailable")
+}
+
+func (c CLI) Project(ctx context.Context, key, project string) error {
+	if !validRepository(project) {
+		return errors.New("invalid Amp project")
+	}
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd, cleanup, err := c.command(ctx, key, "projects", "get", project, "--json", "--log-file", "/dev/null")
+	if err != nil {
+		return err
+	}
+	defer cleanup()
+	cmd.Stdout = io.Discard
+	return cmd.Run()
 }
 
 func (c CLI) Usage(ctx context.Context, key, id string) (*Usage, error) {

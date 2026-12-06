@@ -210,6 +210,13 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 		message = err.Error()
 		return
 	}
+	// A launch into a missing project exits before naming a thread, which is
+	// indistinguishable from a lost one and would pause the account. Nothing
+	// is dispatched yet, so fail definitely instead.
+	if s.amp.Project(ctx, a.AmpKey, j.Project) != nil {
+		message = "Could not confirm Amp project " + j.Project + " for the review execution key. Create it or fix the repository's project mapping, then rerun."
+		return
+	}
 	if err := s.checkpoint(ctx, j, "starting_thread"); err != nil {
 		// No Amp dispatch occurred; let the finalizer close the known check.
 		return

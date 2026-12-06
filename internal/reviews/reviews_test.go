@@ -36,19 +36,23 @@ import (
 const testThread = "T-00000000-0000-0000-0000-000000000123"
 
 type fakeAmp struct {
-	execute  func(context.Context, string, Job, func(string) error) (string, error)
-	byMode   func(ctx context.Context, mode string, onThread func(string) error) (string, error)
-	keys     []string
-	stopped  bool
-	usageErr error
-	modes    []string
-	mu       sync.Mutex
+	execute    func(context.Context, string, Job, func(string) error) (string, error)
+	byMode     func(ctx context.Context, mode string, onThread func(string) error) (string, error)
+	keys       []string
+	stopped    bool
+	usageErr   error
+	projectErr error
+	modes      []string
+	mu         sync.Mutex
 }
 
 func (f *fakeAmp) Execute(ctx context.Context, key, mode string, j Job, onThread func(string) error, onUsage func(string, StreamUsage)) (string, error) {
 	f.mu.Lock()
 	f.modes = append(f.modes, mode)
 	f.mu.Unlock()
+	if f.projectErr != nil {
+		return "", errAmbiguous // The CLI exits before naming a thread.
+	}
 	if f.byMode != nil {
 		return f.byMode(ctx, mode, onThread)
 	}
@@ -81,6 +85,7 @@ func (f *fakeAmp) Stopped(context.Context, string, string) (bool, error) {
 	defer f.mu.Unlock()
 	return f.stopped, nil
 }
+func (f *fakeAmp) Project(context.Context, string, string) error { return f.projectErr }
 
 type fakeGitHub struct {
 	mu                          sync.Mutex
@@ -962,6 +967,35 @@ func TestDefiniteGitHubRejectionsDoNotBlockAccount(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+func TestMissingAmpProjectFailsWithoutBlockingAccount(t *testing.T) {
+	f, gh := newGitHub(t)
+	amp := &fakeAmp{projectErr: errors.New("no accessible project")}
+	s, _, _, _ := fixtureService(t, "user", amp, gh, semaphore.NewWeighted(4))
+	a := fixtureApp(t, "lox")
+	if err := s.Save(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, s, a, fixturePull("lox/repo", 44), "missing", "pull_request", "opened", nil)
+	if err := s.Step(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	j := history(t, s)[0]
+	if j.Status != "failed" || len(amp.modes) != 0 || f.checks[j.CheckID]["conclusion"] != "failure" {
+		t.Fatalf("status %s, launches %d, conclusion %v", j.Status, len(amp.modes), f.checks[j.CheckID]["conclusion"])
+	}
+	// Once the project exists, a plain rerun proceeds: nothing waits on acknowledgement.
+	amp.projectErr = nil
+	if err := s.Rerun(t.Context(), j.ID, "after-project", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Step(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if j := history(t, s)[0]; j.Status != "succeeded" || len(amp.modes) == 0 {
+		t.Fatalf("rerun %s after %d launches, want succeeded", j.Status, len(amp.modes))
 	}
 }
 

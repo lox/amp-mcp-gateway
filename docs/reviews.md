@@ -87,6 +87,8 @@ credentials are retained even when no installation currently selects them.
    installation is rejected on save. Explicitly enable the desired rows; new rows
    start disabled. The mapped project must contain that repository, grant the execution
    account access and allow fetching the exact PR commits, including fork heads.
+   Each review confirms the project exists for the execution key before launching;
+   if it does not, the review fails with that message instead of pausing the account.
 4. Install [pinned-models.js](reviews/pinned-models.js) in the execution account's
    **User or Workspace Plugins repository** (once, not additionally in each
    project). Replace the legacy all-purpose plugin with this production-only
