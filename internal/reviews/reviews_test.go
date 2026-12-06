@@ -468,17 +468,20 @@ func TestEscalationAddsSecondReviewerFindings(t *testing.T) {
 		name, first   string
 		bigFile       int
 		slots         int64
+		previous      string // an earlier successful review of another head
 		secondErr     error
 		wantModes     []string
 		wantFindings  []string
 		wantEscalated *Escalation
 	}{
-		{"one high does not escalate", oneHigh, 0, 0, nil, []string{reviewMode}, []string{"Wrong result"}, nil},
-		{"two highs merge new findings", twoHighs, 0, 0, nil, []string{reviewMode, escalationMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Threads: []string{second}, Added: 2}},
-		{"failed second review keeps the first", twoHighs, 0, 0, errAmbiguous, []string{reviewMode, escalationMode}, []string{"A", "B"}, &Escalation{Threads: []string{second}, Error: errAmbiguous.Error()}},
-		{"large diff starts the second reviewer alongside", twoHighs, earlyEscalationLines - 2, 0, nil, []string{escalationMode, reviewMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Early: true, Threads: []string{second}, Added: 2}},
-		{"large diff without a spare slot escalates after", twoHighs, earlyEscalationLines - 2, 1, nil, []string{reviewMode, escalationMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Threads: []string{second}, Added: 2}},
-		{"early second reviewer stops when not needed", oneHigh, earlyEscalationLines - 2, 0, nil, []string{escalationMode, reviewMode}, []string{"Wrong result"}, &Escalation{Early: true, Unneeded: true, Threads: []string{second}}},
+		{"one high does not escalate", oneHigh, 0, 0, "", nil, []string{reviewMode}, []string{"Wrong result"}, nil},
+		{"two highs merge new findings", twoHighs, 0, 0, "", nil, []string{reviewMode, escalationMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Threads: []string{second}, Added: 2}},
+		{"failed second review keeps the first", twoHighs, 0, 0, "", errAmbiguous, []string{reviewMode, escalationMode}, []string{"A", "B"}, &Escalation{Threads: []string{second}, Error: errAmbiguous.Error()}},
+		{"large diff starts the second reviewer alongside", twoHighs, earlyEscalationLines - 2, 0, "", nil, []string{escalationMode, reviewMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Early: true, Threads: []string{second}, Added: 2}},
+		{"large diff without a spare slot escalates after", twoHighs, earlyEscalationLines - 2, 1, "", nil, []string{reviewMode, escalationMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Threads: []string{second}, Added: 2}},
+		{"early second reviewer stops when not needed", oneHigh, earlyEscalationLines - 2, 0, "", nil, []string{escalationMode, reviewMode}, []string{"Wrong result"}, &Escalation{Early: true, Unneeded: true, Threads: []string{second}}},
+		{"re-review after an escalated review starts alongside", twoHighs, earlyEscalationLines - 2, 0, twoHighs, nil, []string{escalationMode, reviewMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Early: true, Threads: []string{second}, Added: 2}},
+		{"re-review after an unescalated review escalates after", twoHighs, earlyEscalationLines - 2, 0, oneHigh, nil, []string{reviewMode, escalationMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Threads: []string{second}, Added: 2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, gh := newGitHub(t)
@@ -487,7 +490,7 @@ func TestEscalationAddsSecondReviewerFindings(t *testing.T) {
 			secondStarted := make(chan struct{})
 			amp.byMode = func(ctx context.Context, mode string, onThread func(string) error) (string, error) {
 				if mode == reviewMode {
-					if tc.bigFile > 0 && tc.slots == 0 {
+					if tc.bigFile > 0 && tc.slots == 0 && tc.previous != oneHigh {
 						// The first reviewer finishes only once the second is running.
 						select {
 						case <-secondStarted:
@@ -501,6 +504,10 @@ func TestEscalationAddsSecondReviewerFindings(t *testing.T) {
 					return "", err
 				}
 				close(secondStarted)
+				// The 30-minute job would otherwise leave the second reviewer 27.
+				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > escalationLimit {
+					return "", errors.New("second reviewer has no limit of its own")
+				}
 				if tc.first == oneHigh {
 					<-ctx.Done() // An unneeded early run is stopped.
 					return "", errors.Join(errAmbiguous, ctx.Err())
@@ -511,11 +518,21 @@ func TestEscalationAddsSecondReviewerFindings(t *testing.T) {
 			if slots == 0 {
 				slots = 4
 			}
-			s, _, _, _ := fixtureService(t, "user-one", amp, gh, semaphore.NewWeighted(slots))
+			s, st, _, _ := fixtureService(t, "user-one", amp, gh, semaphore.NewWeighted(slots))
 			a := fixtureApp(t, "lox")
 			a.TimeoutMinutes = 30 // Escalation needs more than its reserve left.
 			if err := s.Save(t.Context(), a); err != nil {
 				t.Fatal(err)
+			}
+			if tc.previous != "" {
+				result, err := ParseResult(tc.previous)
+				if err != nil {
+					t.Fatal(err)
+				}
+				old := Job{ID: "previous", App: a.ID, OwnerID: "user-one", RepositoryID: 44, Repository: "lox/repo", Number: 7, HeadSHA: strings.Repeat("e", 40), Status: "succeeded", Result: &result, Created: 1, Revision: 1}
+				if err := st.InsertReview(t.Context(), old.record(), false); err != nil {
+					t.Fatal(err)
+				}
 			}
 			if got := deliver(t, s, a, fixturePull("lox/repo", 44), "delivery", "pull_request", "opened", nil); got != 202 {
 				t.Fatalf("intake %d", got)
@@ -524,6 +541,9 @@ func TestEscalationAddsSecondReviewerFindings(t *testing.T) {
 				t.Fatal(err)
 			}
 			j := history(t, s)[0]
+			if (j.Previous != nil) != (tc.previous != "") {
+				t.Fatalf("previous review %+v", j.Previous)
+			}
 			titles := []string{}
 			for _, f := range j.Result.Findings {
 				titles = append(titles, f.Title)
@@ -548,6 +568,56 @@ func TestEscalationAddsSecondReviewerFindings(t *testing.T) {
 				t.Fatalf("unarchived threads %+v", j.Threads)
 			}
 		})
+	}
+}
+
+func TestEscalationLimitStopsSecondReviewer(t *testing.T) {
+	const second = "T-00000000-0000-0000-0000-000000000456"
+	limit := escalationLimit
+	escalationLimit = 50 * time.Millisecond
+	t.Cleanup(func() { escalationLimit = limit })
+	f, gh := newGitHub(t)
+	f.bigFile = earlyEscalationLines
+	amp := &fakeAmp{}
+	archived := func() bool {
+		amp.mu.Lock()
+		defer amp.mu.Unlock()
+		return slices.ContainsFunc(amp.keys, func(k string) bool { return strings.HasSuffix(k, ":"+second) })
+	}
+	amp.byMode = func(ctx context.Context, mode string, onThread func(string) error) (string, error) {
+		if mode == escalationMode {
+			if err := onThread(second); err != nil {
+				return "", err
+			}
+			<-ctx.Done()
+			return "", errors.Join(errAmbiguous, ctx.Err())
+		}
+		// The first review is still running when the second hits its limit.
+		for deadline := time.Now().Add(5 * time.Second); !archived(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				return "", errors.New("second reviewer was not archived at its limit")
+			}
+		}
+		return `{"summary":"Reviewed","findings":[]}`, onThread(testThread)
+	}
+	s, _, _, _ := fixtureService(t, "user-one", amp, gh, semaphore.NewWeighted(4))
+	a := fixtureApp(t, "lox")
+	a.TimeoutMinutes = 30
+	if err := s.Save(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, s, a, fixturePull("lox/repo", 44), "delivery", "pull_request", "opened", nil)
+	if err := s.Step(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if j := history(t, s)[0]; j.Status != "succeeded" {
+		t.Fatalf("status %s: %s", j.Status, j.Error)
+	}
+	amp.mu.Lock()
+	defer amp.mu.Unlock()
+	// One archive at the limit and one usage read; cleanup does not archive again.
+	if n := len(slices.DeleteFunc(slices.Clone(amp.keys), func(k string) bool { return !strings.HasSuffix(k, ":"+second) })); n != 2 {
+		t.Fatalf("second reviewer has %d archive or usage calls", n)
 	}
 }
 
