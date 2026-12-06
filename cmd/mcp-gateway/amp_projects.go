@@ -101,6 +101,9 @@ func (n threadNotifier) Reaches(ctx context.Context, workspace string) (bool, er
 	if workspace == "" || workspace != n.workspace {
 		return false, nil
 	}
+	// Wait for any refresh, which briefly stores the token without its refresh token.
+	n.account.tokenMu.Lock()
+	defer n.account.tokenMu.Unlock()
 	scopes, err := n.account.store.LoadToken(ctx, ampScopesKey)
 	if err != nil || !slices.Contains(strings.Fields(string(scopes)), "amp.api:threads:write") {
 		return false, err
