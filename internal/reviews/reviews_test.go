@@ -613,6 +613,12 @@ func TestEscalationLimitStopsSecondReviewer(t *testing.T) {
 	if j := history(t, s)[0]; j.Status != "succeeded" {
 		t.Fatalf("status %s: %s", j.Status, j.Error)
 	}
+	amp.mu.Lock()
+	defer amp.mu.Unlock()
+	// One archive at the limit and one usage read; cleanup does not archive again.
+	if n := len(slices.DeleteFunc(slices.Clone(amp.keys), func(k string) bool { return !strings.HasSuffix(k, ":"+second) })); n != 2 {
+		t.Fatalf("second reviewer has %d archive or usage calls", n)
+	}
 }
 
 func TestRestartDuringEscalationPublishesFirstReview(t *testing.T) {

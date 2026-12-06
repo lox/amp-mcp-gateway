@@ -311,7 +311,15 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 			// Cleanup still archives it if this fails.
 			if errors.Is(secondCtx.Err(), context.DeadlineExceeded) && ctx.Err() == nil && thread != "" {
 				archiveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-				_ = s.amp.Archive(archiveCtx, a.AmpKey, thread)
+				if s.amp.Archive(archiveCtx, a.AmpKey, thread) == nil {
+					jm.Lock()
+					for i := range j.Threads {
+						if j.Threads[i].ID == thread {
+							j.Threads[i].Archived = true
+						}
+					}
+					jm.Unlock()
+				}
 				cancel()
 			}
 			if slot {
