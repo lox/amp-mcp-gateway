@@ -87,6 +87,8 @@ credentials are retained even when no installation currently selects them.
    installation is rejected on save. Explicitly enable the desired rows; new rows
    start disabled. The mapped project must contain that repository, grant the execution
    account access and allow fetching the exact PR commits, including fork heads.
+   Each review confirms the project exists for the execution key before launching;
+   if it does not, the review fails with that message instead of pausing the account.
 4. Install [pinned-models.js](reviews/pinned-models.js) in the execution account's
    **User or Workspace Plugins repository** (once, not additionally in each
    project). Replace the legacy all-purpose plugin with this production-only
@@ -238,7 +240,12 @@ exact values; a dash means no reported usage, not zero. Refresh to update.
   PR is closed, draft or superseded, recovery archives each recorded thread that
   is still working, which stops its executor. When `amp threads export` then shows
   each thread idle, recovery closes its still-open check as cancelled (no findings)
-  and the account resumes, normally within two maintenance passes. Other persistently unknown jobs, including
+  and the account resumes, normally within two maintenance passes. A launch
+  that ended before Amp named its thread is looked up by its unique thread
+  title (`Review owner/repo#N · <job>`) in the execution account's thread list,
+  a minute later. A found thread is recorded and handled as above. When the
+  list reaches back past the launch and has no such thread, no review ran: the
+  job fails, its check closes as a failure and the account resumes. Other persistently unknown jobs, including
   those on still-open PRs, need the owner; their threads are not silently archived.
   Check creation recovery is bounded to 1,000 checks for the commit.
 - A failed finalization database write stops the worker and propagates through

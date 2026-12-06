@@ -15,6 +15,52 @@ type checkRun struct {
 	App                struct{ ID int64 }
 }
 
+// launchSettle lets a create request still in flight when the CLI exited
+// reach Amp before recovery lists threads. A variable only so tests can shorten it.
+var launchSettle = time.Minute
+
+// recoverLaunch resolves a launch that ended before the stream named a thread,
+// such as a CLI that exited on a bad project, key or network. Amp's thread
+// list decides it: a thread with the job's title is recorded for the usual
+// recovery; none, in a listing that reaches back past the launch, means no
+// review ran, so the job fails and the account resumes.
+func (s *Service) recoverLaunch(ctx context.Context, gh *githubSession, key string, j *Job, closed bool) error {
+	if time.Since(time.Unix(j.Completed, 0)) < launchSettle {
+		return nil
+	}
+	// Launches before job titles were unique used the bare title; treat any
+	// such thread active since the launch as possibly this job's.
+	titles := []string{launchTitle(*j), "Review " + j.String()}
+	ids, covered, err := s.amp.Launched(ctx, key, titles, time.Unix(0, j.Started))
+	if err != nil || !covered {
+		return nil
+	}
+	if len(ids) > 0 {
+		for _, id := range ids {
+			j.Threads = append(j.Threads, Thread{ID: id})
+		}
+		return s.update(ctx, j)
+	}
+	message := "Amp did not start this review: no thread was created. Rerun it once the cause is fixed."
+	if !closed {
+		// Checkpoint first: a lost close is confirmed on a later pass, not resent.
+		j.Phase = "finishing"
+		if err := s.update(ctx, j); err != nil {
+			return err
+		}
+		closing := *j
+		closing.Result = nil
+		if err := gh.finish(ctx, closing, "failure", message); err != nil {
+			if !errors.Is(err, errGitHubRejected) {
+				return nil
+			}
+			message = err.Error()
+		}
+	}
+	j.Status, j.Error, j.Completed = "failed", message, time.Now().Unix()
+	return s.update(ctx, j)
+}
+
 // Recovery reads external state; it never blindly replays a check creation,
 // annotation append or Amp launch. Only pre-dispatch checkpoints requeue.
 func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error {
@@ -70,6 +116,9 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 	}
 	if check.ID != j.CheckID || check.ExternalID != j.ID || check.HeadSHA != j.HeadSHA || check.App.ID != a.AppID {
 		return nil
+	}
+	if j.Phase == "starting_thread" && len(j.Threads) == 0 {
+		return s.recoverLaunch(ctx, gh, key, j, check.Status == "completed")
 	}
 	if check.Status != "completed" {
 		// A PR merged or closed mid-review leaves an ambiguous execution
