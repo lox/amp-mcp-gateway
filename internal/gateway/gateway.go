@@ -384,7 +384,7 @@ func (g *Gateway) mcpHandler() http.Handler {
 		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 		return nil, map[string]any{"tools": out}, nil
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "call_tools", Description: "Submit exactly one operation. Never resubmit with a new request_id after an ambiguous response. Pending writes need browser approval: give the user approval_url, then end your turn and ask them to send you the page's Continue prompt once they decide; check get_operation only briefly before that."}, func(ctx context.Context, r *mcp.CallToolRequest, in callInput) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "call_tools", Description: "Submit exactly one operation. Never resubmit with a new request_id after an ambiguous response. Pending writes need browser approval: give the user approval_url and a message to send back once they decide, then end your turn instead of polling get_operation for long."}, func(ctx context.Context, r *mcp.CallToolRequest, in callInput) (*mcp.CallToolResult, any, error) {
 		// The SDK's generic decoding uses float64. Decode the original request
 		// again so exact approvals and upstream calls retain JSON number precision.
 		decoder := json.NewDecoder(bytes.NewReader(r.Params.Arguments))
