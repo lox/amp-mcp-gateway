@@ -12,6 +12,11 @@ import (
 	"ampcode.com/lox/amp-mcp-gateway/internal/upstream"
 )
 
+// proposalLifetime gives owners time to review agent proposals. Proposals stay
+// immutable, in memory only and bound to the catalogue revision they were made
+// against, so a long lifetime grants no authority after configuration changes.
+const proposalLifetime = 24 * time.Hour
+
 type policyChange struct {
 	Connection string            `json:"connection"`
 	Private    *bool             `json:"private,omitempty"`
@@ -50,7 +55,7 @@ func (g *Gateway) proposePolicies(ctx context.Context, in policyInput) (policyRe
 	if len(in.Changes) == 0 || len(in.Changes) > 32 {
 		return policyResult{}, errors.New("supply 1–32 provider changes")
 	}
-	p := policyProposal{Revision: digest(g.catalogue()), Expires: time.Now().Add(10 * time.Minute), Identity: identity}
+	p := policyProposal{Revision: digest(g.catalogue()), Expires: time.Now().Add(proposalLifetime), Identity: identity}
 	seen := map[string]bool{}
 	changed := false
 	for _, change := range in.Changes {
@@ -117,7 +122,7 @@ func (g *Gateway) proposePolicies(ctx context.Context, in policyInput) (policyRe
 		}
 	}
 	if len(g.proposals) >= 32 {
-		return policyResult{}, errors.New("too many proposals; wait ten minutes")
+		return policyResult{}, errors.New("too many pending proposals; ask the owner to discard one")
 	}
 	ticket := rand.Text()
 	actor := "amp:" + identity.UserID + " · thread " + identity.ThreadID

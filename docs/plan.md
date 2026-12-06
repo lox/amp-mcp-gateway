@@ -66,7 +66,7 @@ and bulk editing. Refresh preserves unchanged choices, sends changed allowed
 tools back to approval, and keeps blocks. Saves revoke queued authority and reject
 stale reviews. OAuth status distinguishes saved credentials from verified access.
 Agents can propose immutable batches of defaults and exceptions with one browser
-review link. Proposals expire after ten minutes and cannot apply their own changes.
+review link. Proposals expire after 24 hours and cannot apply their own changes.
 Public DeepWiki discovery is verified in the demo; Buildkite OAuth and tool
 discovery have been validated against a real account. Real provider execution
 remains to be tested.
