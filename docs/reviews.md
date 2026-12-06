@@ -190,7 +190,9 @@ exact values; a dash means no reported usage, not zero. Refresh to update.
   non-draft PRs. `closed` and `converted_to_draft` are accepted; the live GitHub
   state check cancels closed/draft work, so delayed events cannot cancel a reopened
   PR. Other actions do not launch reviews. Delivery IDs deduplicate; an active or unknown head cannot
-  be enqueued again. Explicit reruns use stored base/head SHAs and PR text, while
+  be enqueued again. GitHub's **Re-run** on the Amp Review check and **Re-run all
+  checks** (a `check_suite` rerequest) both rerun the head's latest review.
+  Explicit reruns use stored base/head SHAs and PR text, while
   reauthorising against current mappings/settings. Superseded heads do not execute.
 - A new head on a PR that already has a successful review is an incremental
   re-review: the job freezes that review's head and published findings, and the
@@ -247,7 +249,8 @@ exact values; a dash means no reported usage, not zero. Refresh to update.
   and the account resumes, normally within two maintenance passes. A launch
   that ended before Amp named its thread is looked up by its unique thread
   title (`Review owner/repo#N · <job>`) in the execution account's thread list,
-  a minute later. A found thread is recorded and handled as above. When the
+  a minute after the launch ended (or after recovery first sees a crashed one),
+  reading up to ten pages. A found thread is recorded and handled as above. When the
   list reaches back past the launch and has no such thread, no review ran: the
   job fails, its check closes as a failure and the account resumes. Other
   persistently unknown jobs, such as an uncertain check creation or publication,

@@ -316,40 +316,76 @@ func (c CLI) Project(ctx context.Context, key, project string) error {
 }
 
 func (c CLI) Launched(ctx context.Context, key string, titles []string, since time.Time) ([]string, bool, error) {
-	const limit = 100
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	cmd, cleanup, err := c.command(ctx, key, "threads", "list", "--json", "--include-archived", "--limit", strconv.Itoa(limit), "--log-file", "/dev/null")
+	// The list is newest first. Page until a thread updated before since, or
+	// the end of the list, shows no newer thread is missing.
+	const limit, pages = 100, 10
+	var ids []string
+	var last time.Time
+	for page := 0; page < pages; page++ {
+		threads, err := c.threads(ctx, key, limit, page*limit)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, t := range threads {
+			if !last.IsZero() && t.Updated.After(last) {
+				return nil, false, errors.New("Amp thread list is not newest first")
+			}
+			last = t.Updated
+			if t.Updated.Before(since) {
+				return c.recheck(ctx, key, titles, since, ids, page)
+			}
+			if slices.Contains(titles, t.Title) && threadPattern.MatchString(t.ID) {
+				ids = append(ids, t.ID)
+			}
+		}
+		if len(threads) < limit {
+			return c.recheck(ctx, key, titles, since, ids, page)
+		}
+	}
+	return ids, false, nil
+}
+
+// recheck rereads the first page after a multi-page scan found nothing: a
+// thread updated during the scan moves to the top and could have been skipped.
+func (c CLI) recheck(ctx context.Context, key string, titles []string, since time.Time, ids []string, page int) ([]string, bool, error) {
+	if len(ids) > 0 || page == 0 {
+		return ids, true, nil
+	}
+	threads, err := c.threads(ctx, key, 100, 0)
 	if err != nil {
 		return nil, false, err
+	}
+	for _, t := range threads {
+		if !t.Updated.Before(since) && slices.Contains(titles, t.Title) && threadPattern.MatchString(t.ID) {
+			ids = append(ids, t.ID)
+		}
+	}
+	return ids, true, nil
+}
+
+type listedThread struct {
+	ID, Title string
+	Updated   time.Time
+}
+
+func (c CLI) threads(ctx context.Context, key string, limit, offset int) ([]listedThread, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd, cleanup, err := c.command(ctx, key, "threads", "list", "--json", "--include-archived", "--limit", strconv.Itoa(limit), "--offset", strconv.Itoa(offset), "--log-file", "/dev/null")
+	if err != nil {
+		return nil, err
 	}
 	defer cleanup()
 	output := &boundedBuffer{limit: 4 << 20}
 	cmd.Stdout = output
 	if cmd.Run() != nil {
-		return nil, false, errors.New("Amp thread list unavailable")
+		return nil, errors.New("Amp thread list unavailable")
 	}
-	var threads []struct {
-		ID, Title string
-		Updated   time.Time
-	}
+	var threads []listedThread
 	if err := json.Unmarshal(output.Bytes(), &threads); err != nil {
-		return nil, false, errors.New("invalid Amp thread list")
+		return nil, errors.New("invalid Amp thread list")
 	}
-	// The list is newest first. A short list holds every thread; otherwise
-	// one updated before since shows no newer thread fell past the limit.
-	var ids []string
-	covered := len(threads) < limit
-	for i, t := range threads {
-		if i > 0 && t.Updated.After(threads[i-1].Updated) {
-			return nil, false, errors.New("Amp thread list is not newest first")
-		}
-		if !t.Updated.Before(since) && slices.Contains(titles, t.Title) && threadPattern.MatchString(t.ID) {
-			ids = append(ids, t.ID)
-		}
-		covered = covered || t.Updated.Before(since)
-	}
-	return ids, covered, nil
+	return threads, nil
 }
 
 func (c CLI) Usage(ctx context.Context, key, id string) (*Usage, error) {

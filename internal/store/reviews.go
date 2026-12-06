@@ -114,6 +114,11 @@ func (s *Store) PullReviews(ctx context.Context, scope, pull, status string, lim
 	return records, rows.Err()
 }
 
+// LatestHeadReview returns the newest review of one pull request head in any status.
+func (s *Store) LatestHeadReview(ctx context.Context, scope, head string) (ReviewRecord, error) {
+	return s.scanReview(s.db.QueryRowContext(ctx, `SELECT id,scope,delivery,head,pull,status,revision,created,payload FROM reviews WHERE scope=? AND head=? ORDER BY created DESC,id DESC LIMIT 1`, scope, head))
+}
+
 // Review retrieves one snapshot, including its revision fence.
 func (s *Store) Review(ctx context.Context, id string) (ReviewRecord, error) {
 	return s.scanReview(s.db.QueryRowContext(ctx, `SELECT id,scope,delivery,head,pull,status,revision,created,payload FROM reviews WHERE id=?`, id))

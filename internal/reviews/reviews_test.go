@@ -1046,9 +1046,10 @@ func TestLaunchWithoutThreadResolvesFromAmpThreadList(t *testing.T) {
 				}
 				return history(t, s)[0]
 			}
-			// A listing that may not reach back to the launch proves nothing.
-			if j := maintain(); j.Status != "unknown" || f.finished != 0 || len(j.Threads) != 0 {
-				t.Fatalf("resolved from a partial listing: %s, closes %d, threads %d", j.Status, f.finished, len(j.Threads))
+			// A listing that may not reach back to the launch cannot prove
+			// no thread exists, but a thread it does find counts.
+			if j := maintain(); j.Status != "unknown" || f.finished != 0 || found != (len(j.Threads) == 1) {
+				t.Fatalf("partial listing: %s, closes %d, threads %d", j.Status, f.finished, len(j.Threads))
 			}
 			covered = true
 			j := maintain()
@@ -1145,6 +1146,39 @@ func TestRestartMidReviewPublishesThreadAnswer(t *testing.T) {
 				t.Fatalf("account did not resume: %s", got.Status)
 			}
 		})
+	}
+}
+
+func TestRerunAllChecksRerunsLatestReview(t *testing.T) {
+	f, gh := newGitHub(t)
+	s, _, _, _ := fixtureService(t, "user", &fakeAmp{}, gh, semaphore.NewWeighted(4))
+	a := fixtureApp(t, "lox")
+	if err := s.Save(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	p := fixturePull("lox/repo", 44)
+	deliver(t, s, a, p, "first", "pull_request", "opened", nil)
+	if err := s.Step(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	suite := func(app int64) func(map[string]any) {
+		return func(m map[string]any) {
+			m["check_suite"] = map[string]any{"head_sha": p.Head.SHA, "app": map[string]int64{"id": app}, "pull_requests": []map[string]int{{"number": p.Number}}}
+		}
+	}
+	// Another App's suite is not this integration's to rerun.
+	if got := deliver(t, s, a, p, "other-app", "check_suite", "rerequested", suite(a.AppID+1)); got != 202 || len(history(t, s)) != 1 {
+		t.Fatalf("foreign suite: %d, %d reviews", got, len(history(t, s)))
+	}
+	if got := deliver(t, s, a, p, "rerun-all", "check_suite", "rerequested", suite(a.AppID)); got != 202 {
+		t.Fatalf("rerun all: %d", got)
+	}
+	if err := s.Step(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	jobs := history(t, s)
+	if len(jobs) != 2 || jobs[0].Status != "succeeded" || jobs[0].HeadSHA != p.Head.SHA || f.created != 2 {
+		t.Fatalf("rerun all did not review the head again: %d reviews, %d checks", len(jobs), f.created)
 	}
 }
 

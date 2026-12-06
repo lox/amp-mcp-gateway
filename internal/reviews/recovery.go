@@ -26,6 +26,11 @@ var launchSettle = time.Minute
 // recovery; none, in a listing that reaches back past the launch, means no
 // review ran, so the job fails and the account resumes.
 func (s *Service) recoverLaunch(ctx context.Context, gh *githubSession, key string, j *Job, closed bool) error {
+	if j.Completed == 0 {
+		// A crash left no end time: start the settling wait from now.
+		j.Completed = time.Now().Unix()
+		return s.update(ctx, j)
+	}
 	if time.Since(time.Unix(j.Completed, 0)) < launchSettle {
 		return nil
 	}
@@ -33,7 +38,7 @@ func (s *Service) recoverLaunch(ctx context.Context, gh *githubSession, key stri
 	// such thread active since the launch as possibly this job's.
 	titles := []string{launchTitle(*j), "Review " + j.String()}
 	ids, covered, err := s.amp.Launched(ctx, key, titles, time.Unix(0, j.Started))
-	if err != nil || !covered {
+	if err != nil {
 		return nil
 	}
 	if len(ids) > 0 {
@@ -41,6 +46,9 @@ func (s *Service) recoverLaunch(ctx context.Context, gh *githubSession, key stri
 			j.Threads = append(j.Threads, Thread{ID: id})
 		}
 		return s.update(ctx, j)
+	}
+	if !covered {
+		return nil
 	}
 	message := "Amp did not start this review: no thread was created. Rerun it once the cause is fixed."
 	if !closed {

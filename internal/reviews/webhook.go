@@ -78,6 +78,11 @@ func (s *Service) Webhook(w http.ResponseWriter, r *http.Request) {
 			ExternalID string `json:"external_id"`
 			App        struct{ ID int64 }
 		} `json:"check_run"`
+		Suite struct {
+			HeadSHA string `json:"head_sha"`
+			App     struct{ ID int64 }
+			Pulls   []struct{ Number int } `json:"pull_requests"`
+		} `json:"check_suite"`
 	}
 	if json.Unmarshal(body, &event) != nil {
 		http.Error(w, "invalid webhook JSON", 400)
@@ -130,6 +135,23 @@ func (s *Service) Webhook(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			err = s.rerun(r.Context(), old.ID, delivery, false, event.Check.ID, a.ID)
+		}
+	case "check_suite":
+		// "Re-run all checks" reruns this App's suite rather than one check:
+		// rerun the latest review of each pull request at the suite's head.
+		if event.Action == "rerequested" && event.Suite.App.ID == a.AppID {
+			for _, p := range event.Suite.Pulls {
+				head := Job{RepositoryID: event.Repository.ID, Number: p.Number, HeadSHA: event.Suite.HeadSHA}.headKey()
+				record, getErr := s.store.LatestHeadReview(r.Context(), a.ID, head)
+				if getErr != nil {
+					continue
+				}
+				old, getErr := s.get(r.Context(), record.ID)
+				if getErr != nil {
+					continue
+				}
+				err = errors.Join(err, s.rerun(r.Context(), old.ID, delivery, false, old.CheckID, a.ID))
+			}
 		}
 	}
 	if err != nil && !errors.Is(err, store.ErrReviewConflict) {
