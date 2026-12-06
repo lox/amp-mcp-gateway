@@ -201,7 +201,7 @@ func TestSecretAccessUsesStandingApprovalsAndIdentityBoundRedemption(t *testing.
 	if err != nil || first.Status != "pending" {
 		t.Fatalf("first request: %#v, %v", first, err)
 	}
-	if _, err := s.ApproveWithOptions(t.Context(), first.ID, "owner", store.ApprovalOptions{Breadth: "tool", Scope: "project", Expiry: "never"}, nil, 0); err != nil {
+	if _, err := s.ApproveWithOptions(t.Context(), first.ID, "owner", store.ApprovalOptions{Breadth: "tool", Scope: "project", Expiry: "never"}, nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	runWorker(t, g)

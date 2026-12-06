@@ -172,19 +172,32 @@ func (s *Store) coveredPending(ctx context.Context, q querier, g ApprovalGrant, 
 	return covered, rows.Err()
 }
 
+// coverageDigest identifies exactly which requests a new grant would also approve.
+func coverageDigest(covered []Operation) string {
+	ids := make([]string, len(covered))
+	for i, o := range covered {
+		ids[i] = o.ID
+	}
+	slices.Sort(ids)
+	raw, _ := json.Marshal(ids)
+	h := sha256.Sum256(raw)
+	return hex.EncodeToString(h[:])
+}
+
 // PendingCoveredBy counts the other pending requests that approving id with
-// options would also approve. A nil current counts none.
-func (s *Store) PendingCoveredBy(ctx context.Context, id string, options ApprovalOptions, current func(Operation) bool) (int, error) {
+// options would also approve, and returns the digest ApproveWithOptions
+// requires to approve exactly those. A nil current covers none.
+func (s *Store) PendingCoveredBy(ctx context.Context, id string, options ApprovalOptions, current func(Operation) bool) (int, string, error) {
 	o, err := s.Get(ctx, id)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	g, err := approvalGrant(o, options)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	covered, err := s.coveredPending(ctx, s.db, g, current)
-	return len(covered), err
+	return len(covered), coverageDigest(covered), err
 }
 
 // Approve authorizes a pending operation once and optionally grants its exact
@@ -194,7 +207,7 @@ func (s *Store) Approve(ctx context.Context, id, actor, scope string) error {
 	if scope == "once" {
 		return s.Decide(ctx, id, actor, true)
 	}
-	_, err := s.decide(ctx, id, actor, true, &ApprovalOptions{Breadth: "tool", Scope: scope, Expiry: "1h"}, nil, 0)
+	_, err := s.decide(ctx, id, actor, true, &ApprovalOptions{Breadth: "tool", Scope: scope, Expiry: "1h"}, nil, "")
 	return err
 }
 
@@ -203,9 +216,9 @@ func (s *Store) Approve(ctx context.Context, id, actor, scope string) error {
 // confirms. It returns how many other requests it approved; a nil current
 // approves none. Each is attributed to the new consent, so revoking it before
 // a claim denies them like requests the grant allowed at submission. shown is
-// how many the reviewer was told it would also approve; finding more changes
-// nothing and returns ErrCoverageChanged.
-func (s *Store) ApproveWithOptions(ctx context.Context, id, actor string, options ApprovalOptions, current func(Operation) bool, shown int) (int, error) {
+// the PendingCoveredBy digest the reviewer saw; when the covered set differs,
+// nothing changes and it returns ErrCoverageChanged. A nil current ignores shown.
+func (s *Store) ApproveWithOptions(ctx context.Context, id, actor string, options ApprovalOptions, current func(Operation) bool, shown string) (int, error) {
 	return s.decide(ctx, id, actor, true, &options, current, shown)
 }
 

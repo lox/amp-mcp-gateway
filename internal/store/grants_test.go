@@ -20,7 +20,7 @@ func TestApprovalGrantBreadth(t *testing.T) {
 		source.ConnectionBinding = "connection-binding"
 		source.Arguments = map[string]any{"left": json.Number("900719925474099312345"), "right": "different"}
 		submitWithGrants(t, s, source)
-		if _, err := s.ApproveWithOptions(t.Context(), source.ID, "owner", ApprovalOptions{"exact", "thread", "never"}, nil, 0); err != nil {
+		if _, err := s.ApproveWithOptions(t.Context(), source.ID, "owner", ApprovalOptions{"exact", "thread", "never"}, nil, ""); err != nil {
 			t.Fatal(err)
 		}
 		matching := ampOperation("exact-match", "thread", "project", "tool-binding")
@@ -42,7 +42,7 @@ func TestApprovalGrantBreadth(t *testing.T) {
 		source := ampOperation("connection-source", "thread", "project", "tool-one-binding")
 		source.Tool, source.ConnectionBinding = "notes.create", "connection-binding"
 		submitWithGrants(t, s, source)
-		if _, err := s.ApproveWithOptions(t.Context(), source.ID, "owner", ApprovalOptions{"connection", "project", "24h"}, nil, 0); err != nil {
+		if _, err := s.ApproveWithOptions(t.Context(), source.ID, "owner", ApprovalOptions{"connection", "project", "24h"}, nil, ""); err != nil {
 			t.Fatal(err)
 		}
 		otherTool := ampOperation("other-tool", "another-thread", "project", "tool-two-binding")
@@ -65,7 +65,7 @@ func TestApprovalGrantExplicitExpiry(t *testing.T) {
 			o := ampOperation(tc.id, tc.id, "project", "binding")
 			o.ConnectionBinding = "connection"
 			submitWithGrants(t, s, o)
-			if _, err := s.ApproveWithOptions(t.Context(), o.ID, "owner", ApprovalOptions{"tool", "thread", tc.expiry}, nil, 0); err != nil {
+			if _, err := s.ApproveWithOptions(t.Context(), o.ID, "owner", ApprovalOptions{"tool", "thread", tc.expiry}, nil, ""); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -541,7 +541,7 @@ func TestApprovalGrantApprovesCoveredPendingRequests(t *testing.T) {
 		return submitWithGrants(t, s, o)
 	}
 	source := pending("source", "thread", "create", "connection", 0)
-	covered := pending("covered", "thread", "delete", "connection", 0)
+	pending("early", "thread", "delete", "connection", 0)
 	pending("other-thread", "thread-two", "delete", "connection", 0)
 	pending("changed-catalogue", "thread", "delete", "old-connection", 0)
 	pending("expired", "thread", "delete", "connection", time.Now().Unix())
@@ -549,14 +549,20 @@ func TestApprovalGrantApprovesCoveredPendingRequests(t *testing.T) {
 	current := func(o Operation) bool { return o.ID != blocked.ID }
 	trust := ApprovalOptions{"connection", "thread", "never"}
 
-	if n, err := s.PendingCoveredBy(t.Context(), source.ID, ApprovalOptions{"tool", "thread", "never"}, current); err != nil || n != 0 {
+	if n, _, err := s.PendingCoveredBy(t.Context(), source.ID, ApprovalOptions{"tool", "thread", "never"}, current); err != nil || n != 0 {
 		t.Fatalf("tool trust would cover %d other tools: %v", n, err)
 	}
-	if n, err := s.PendingCoveredBy(t.Context(), source.ID, trust, current); err != nil || n != 1 {
+	n, reviewed, err := s.PendingCoveredBy(t.Context(), source.ID, trust, current)
+	if err != nil || n != 1 {
 		t.Fatalf("connection trust would cover %d, want 1: %v", n, err)
 	}
-	// A reviewer shown fewer covered requests than now match must look again.
-	if _, err := s.ApproveWithOptions(t.Context(), source.ID, "owner", trust, current, 0); !errors.Is(err, ErrCoverageChanged) {
+	// The reviewed request is decided elsewhere and another arrives: the
+	// count is unchanged, but the reviewer never saw the new request.
+	if err := s.Decide(t.Context(), "early", "owner", false); err != nil {
+		t.Fatal(err)
+	}
+	covered := pending("covered", "thread", "delete", "connection", 0)
+	if _, err := s.ApproveWithOptions(t.Context(), source.ID, "owner", trust, current, reviewed); !errors.Is(err, ErrCoverageChanged) {
 		t.Fatalf("undisclosed coverage = %v", err)
 	}
 	if grants, _ := s.ApprovalGrants(t.Context()); len(grants) != 0 {
@@ -565,7 +571,8 @@ func TestApprovalGrantApprovesCoveredPendingRequests(t *testing.T) {
 	if got, _ := s.Get(t.Context(), source.ID); got.Status != "pending" {
 		t.Fatalf("refused approval changed the source: %s", got.Status)
 	}
-	n, err := s.ApproveWithOptions(t.Context(), source.ID, "owner", trust, current, 1)
+	_, reviewed, _ = s.PendingCoveredBy(t.Context(), source.ID, trust, current)
+	n, err = s.ApproveWithOptions(t.Context(), source.ID, "owner", trust, current, reviewed)
 	if err != nil || n != 1 {
 		t.Fatalf("approved %d others, want 1: %v", n, err)
 	}

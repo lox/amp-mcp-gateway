@@ -14,6 +14,7 @@ import (
 	"maps"
 	"math"
 	"net/http"
+	"net/url"
 	"os"
 	"regexp"
 	"slices"
@@ -656,8 +657,8 @@ func (g *Gateway) UI(auth *browserauth.Auth, m *upstream.Manager) http.Handler {
 				// A review page opened before this layout still sends its old scope
 				// selectors, or omits how many pending requests the trust covered;
 				// refuse it rather than save broader trust than it showed.
-				shown, shownErr := strconv.Atoi(r.Form.Get("shown-" + trust))
-				if r.Form.Has("arguments") || r.Form.Has("covers") || r.Form.Has("expiry") || shownErr != nil || shown < 0 {
+				shown := r.Form.Get("shown-" + trust)
+				if r.Form.Has("arguments") || r.Form.Has("covers") || r.Form.Has("expiry") || shown == "" {
 					http.Error(w, "This approval page is out of date. Reload it and review again.", http.StatusBadRequest)
 					return
 				}
@@ -667,7 +668,8 @@ func (g *Gateway) UI(auth *browserauth.Auth, m *upstream.Manager) http.Handler {
 				_, err = g.store.ApproveWithOptions(r.Context(), r.PathValue("id"), actor, trustOptions[trust], g.currentOperation, shown)
 				g.mu.RUnlock()
 				if errors.Is(err, store.ErrCoverageChanged) {
-					http.Error(w, "More pending requests match this trust than the page showed. Reload it and review again.", http.StatusConflict)
+					// Show a fresh card rather than a page whose reload resubmits.
+					http.Redirect(w, r, "/operations/"+url.PathEscape(r.PathValue("id"))+"?coverage=changed", http.StatusSeeOther)
 					return
 				}
 			default:
@@ -883,17 +885,18 @@ func (g *Gateway) operation(w http.ResponseWriter, r *http.Request) {
 		data["ToolName"] = strings.TrimPrefix(o.Tool, o.Connection+".")
 		data["Requested"] = time.Unix(o.Created, 0)
 		data["ExpiresIn"] = remaining(time.Until(time.Unix(o.Expires, 0)))
-		covers := map[string]int{}
+		covers, digests := map[string]int{}, map[string]string{}
 		g.mu.RLock()
 		for trust, options := range trustOptions {
-			// The count is advisory. Options the request's identity cannot
-			// support are not offered, and a failed read shows no count.
-			if n, err := g.store.PendingCoveredBy(r.Context(), o.ID, options, g.currentOperation); err == nil {
-				covers[trust] = n
+			// Options the request's identity cannot support are not offered. A
+			// failed read sends no digest, so trusting from it is refused.
+			if n, digest, err := g.store.PendingCoveredBy(r.Context(), o.ID, options, g.currentOperation); err == nil {
+				covers[trust], digests[trust] = n, digest
 			}
 		}
 		g.mu.RUnlock()
-		data["TrustCovers"] = covers
+		data["TrustCovers"], data["TrustDigests"] = covers, digests
+		data["CoverageChanged"] = r.URL.Query().Get("coverage") == "changed"
 	}
 	data["ActorNames"] = g.actorNames(r)
 	w.Header().Set("Vary", "HX-Request")
