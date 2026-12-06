@@ -210,24 +210,28 @@ if (testAll) {
   }
 }
 
-// Approvals list: select requests, all at once or by connection or thread,
-// then approve once or deny them together. The server decides each request
+// Approvals list: select requests one by one, by thread or all at once, then
+// approve once or deny them together. The server decides each request
 // separately, exactly as its own review card does.
 function syncBulk() {
   const form = document.querySelector('#bulk-approvals');
   if (!form) return;
+  const mark = (box, boxes) => {
+    const selected = boxes.filter(b => b.checked).length;
+    box.checked = selected > 0 && selected === boxes.length;
+    box.indeterminate = selected > 0 && selected < boxes.length;
+  };
   const boxes = [...form.querySelectorAll('input[name="id"]')];
-  const selected = boxes.filter(box => box.checked).length;
+  for (const group of form.querySelectorAll('tbody')) {
+    mark(group.querySelector('[data-select-group]'), [...group.querySelectorAll('input[name="id"]')]);
+  }
   const all = form.querySelector('[data-select-all]');
-  all.hidden = false;
-  all.checked = selected > 0 && selected === boxes.length;
-  all.indeterminate = selected > 0 && selected < boxes.length;
-  const groups = form.querySelector('.bulk-select');
-  if (groups) groups.hidden = false;
-  form.querySelector('.bulk-count').textContent = selected
-    ? `${selected} of ${boxes.length} selected`
-    : 'Select requests to approve once or deny together.';
-  const [approve, deny] = form.querySelectorAll('.bulk-actions button');
+  if (all) {
+    all.closest('label').hidden = false;
+    mark(all, boxes);
+  }
+  const selected = boxes.filter(box => box.checked).length;
+  const [approve, deny] = form.querySelectorAll('.bulk-decide button');
   approve.disabled = deny.disabled = !selected;
   approve.textContent = selected ? `Approve ${selected} once` : 'Approve selected once';
   deny.textContent = selected ? `Deny ${selected}` : 'Deny selected';
@@ -235,17 +239,10 @@ function syncBulk() {
 document.addEventListener('change', event => {
   const form = event.target.closest?.('#bulk-approvals');
   if (!form) return;
-  if (event.target.matches('[data-select-all]')) {
-    for (const box of form.querySelectorAll('input[name="id"]')) box.checked = event.target.checked;
-  }
-  syncBulk();
-});
-document.addEventListener('click', event => {
-  const button = event.target.closest?.('#bulk-approvals [data-select]');
-  if (!button) return;
-  for (const row of button.form.querySelectorAll('tbody tr')) {
-    const { select, value } = button.dataset;
-    row.querySelector('input[name="id"]').checked = select === 'all' || row.dataset[select] === value;
+  const scope = event.target.matches('[data-select-all]') ? form
+    : event.target.matches('[data-select-group]') ? event.target.closest('tbody') : null;
+  if (scope) {
+    for (const box of scope.querySelectorAll('input[name="id"]')) box.checked = event.target.checked;
   }
   syncBulk();
 });

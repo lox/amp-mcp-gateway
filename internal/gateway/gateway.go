@@ -733,32 +733,28 @@ func (g *Gateway) bulkDecide(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, fmt.Sprintf("/approvals?decided=%s&count=%d&skipped=%d", decided, count, skipped), http.StatusSeeOther)
 }
 
-// selectGroup is a quick selection of pending requests sharing a connection or
-// thread. Short ends a thread ID, telling apart threads with the same title.
-type selectGroup struct {
-	Kind, Value, Short string
-	Count              int
+// threadGroup is the pending requests from one Amp thread, newest first.
+type threadGroup struct {
+	Thread, Project string
+	Influenced      bool
+	Operations      []store.OperationSummary
 }
 
-// selectGroups lists connections and threads that more than one, but not
-// every, pending request shares, in first-seen order.
-func selectGroups(pending []store.OperationSummary) []selectGroup {
-	var groups []selectGroup
-	index := map[[2]string]int{}
+// threadGroups groups pending requests by thread, in order of each thread's
+// newest request. Requests without a thread form one group.
+func threadGroups(pending []store.OperationSummary) []threadGroup {
+	var groups []threadGroup
+	index := map[string]int{}
 	for _, o := range pending {
-		for _, key := range [][2]string{{"connection", o.Connection}, {"thread", o.AmpThreadID}} {
-			if key[1] == "" {
-				continue
-			}
-			if i, ok := index[key]; ok {
-				groups[i].Count++
-				continue
-			}
-			index[key] = len(groups)
-			groups = append(groups, selectGroup{Kind: key[0], Value: key[1], Short: key[1][max(0, len(key[1])-7):], Count: 1})
+		i, ok := index[o.AmpThreadID]
+		if !ok {
+			i, index[o.AmpThreadID] = len(groups), len(groups)
+			groups = append(groups, threadGroup{Thread: o.AmpThreadID, Project: o.AmpProjectID})
 		}
+		groups[i].Influenced = groups[i].Influenced || o.Influenced
+		groups[i].Operations = append(groups[i].Operations, o)
 	}
-	return slices.DeleteFunc(groups, func(g selectGroup) bool { return g.Count < 2 || g.Count == len(pending) })
+	return groups
 }
 
 func (g *Gateway) dashboard(w http.ResponseWriter, r *http.Request, m *upstream.Manager) {
@@ -768,7 +764,7 @@ func (g *Gateway) dashboard(w http.ResponseWriter, r *http.Request, m *upstream.
 	case "/approvals":
 		var pending []store.OperationSummary
 		pending, err = g.store.ListStatus(r.Context(), "pending")
-		data["Operations"], data["SelectGroups"] = pending, selectGroups(pending)
+		data["Operations"], data["ThreadGroups"] = pending, threadGroups(pending)
 		q := r.URL.Query()
 		if decided := q.Get("decided"); decided == "approved" || decided == "denied" {
 			count, _ := strconv.Atoi(q.Get("count"))

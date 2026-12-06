@@ -196,9 +196,10 @@ func TestTrustApprovesCoveredPendingRequests(t *testing.T) {
 	// Trusting the tool covers one sibling; the connection also covers the
 	// other tool. Neither covers the stale request or another thread.
 	for _, want := range []string{
-		`value="thread-tool">Approve &amp; trust write for this thread<span class="trust-covers" title="Also approves 1 other pending request this trust covers"> · +1 pending</span>`,
-		`value="thread">Approve &amp; trust all notes tools for this thread<span class="trust-covers" title="Also approves 2 other pending requests this trust covers"> · +2 pending</span>`,
-		`value="project">Approve &amp; trust all notes tools for this project<span class="trust-covers" title="Also approves 3 other pending requests this trust covers"> · +3 pending</span>`,
+		`value="thread-tool">Approve &amp; trust write for this thread<span class="trust-covers">+1</span>`,
+		`value="thread">Approve &amp; trust all notes tools for this thread<span class="trust-covers">+2</span>`,
+		"Trusting this thread also approves 2 other pending requests it covers.",
+		`value="project">Approve &amp; trust all notes tools for this project<span class="trust-covers">+3</span>`,
 	} {
 		if !strings.Contains(page, want) {
 			t.Fatalf("card missing %q", want)
@@ -247,12 +248,17 @@ func TestBulkDecisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	h, cookie := adminUI(t, g, nil)
-	// Only the thread two requests share is a useful group: every request
-	// shares the connection, and the other thread has one pending request.
+	// Each thread's requests sit together under its own select-thread box.
 	page := formRequest(h, cookie, "GET", "/approvals", nil).Body.String()
-	if !strings.Contains(page, `data-select="thread" data-value="`+thread.ThreadID+`" title="Thread `+thread.ThreadID+`">Thread · 63723ba (2)</button>`) ||
-		strings.Contains(page, `data-select="connection"`) || strings.Contains(page, `data-value="`+other.ThreadID+`"`) {
-		t.Fatalf("unexpected quick selections:\n%s", page)
+	groups := strings.Split(page, "data-select-group")
+	if len(groups) != 3 {
+		t.Fatalf("want two thread groups:\n%s", page)
+	}
+	for _, group := range groups[1:] {
+		one, other := strings.Contains(group, `value="bulk-one"`), strings.Contains(group, `value="bulk-other"`)
+		if one == other || one != strings.Contains(group, `value="bulk-two"`) {
+			t.Fatalf("requests not grouped by thread:\n%s", page)
+		}
 	}
 	for _, values := range []url.Values{{"decision": {"approve"}}, {"decision": {"trust"}, "id": {"bulk-one"}}} {
 		if w := formRequest(h, cookie, "POST", "/approvals/bulk", values); w.Code != 400 {
