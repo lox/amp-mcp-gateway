@@ -207,7 +207,11 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 		}
 		j.Status, j.Error, j.Completed = status, message, time.Now().Unix()
 		// A failed write leaves the last durable checkpoint for restart recovery.
+		// The claim lock orders an unknown outcome before or after a claim's
+		// unknown-outcome check, so no review starts after it is durable.
+		s.mu.Lock()
 		persistErr = s.update(finishCtx, j)
+		s.mu.Unlock()
 	}()
 	var err error
 	gh, err = s.github.session(ctx, a, j.Repository)
