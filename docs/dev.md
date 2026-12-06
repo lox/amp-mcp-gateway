@@ -86,7 +86,11 @@ For a new write, the `structuredContent` field of the MCP response looks like:
 ```
 
 After approval, poll the same ID until it reaches `succeeded`, `failed`, `denied`,
-`expired` or `unknown`. A successful result includes the upstream MCP response in
+`expired` or `unknown`. Because approval can take hours, the gateway skill tells
+agents to give the owner a resume message and end their turn instead. Once an
+operation that waited for approval is decided, its page also shows that message
+as a **Continue in Amp** prompt to copy into the submitting thread. This resumes
+the agent without giving the gateway any Amp write access. A successful result includes the upstream MCP response in
 `result`; the demo's `result.structuredContent` contains the original text and
 `"fixture": true`. `ready` and `running` are intermediate states. If you repeat
 these examples, use new IDs only for deliberately new operations.

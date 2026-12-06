@@ -384,7 +384,7 @@ func (g *Gateway) mcpHandler() http.Handler {
 		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 		return nil, map[string]any{"tools": out}, nil
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "call_tools", Description: "Submit exactly one operation. Never resubmit with a new request_id after an ambiguous response. Pending writes need browser approval; poll get_operation."}, func(ctx context.Context, r *mcp.CallToolRequest, in callInput) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "call_tools", Description: "Submit exactly one operation. Never resubmit with a new request_id after an ambiguous response. Pending writes need browser approval: give the user approval_url and a message to send back once they decide, then end your turn instead of polling get_operation for long. For short-lived credential results, ask them to resume right after approving and check redeem_by before redeeming."}, func(ctx context.Context, r *mcp.CallToolRequest, in callInput) (*mcp.CallToolResult, any, error) {
 		// The SDK's generic decoding uses float64. Decode the original request
 		// again so exact approvals and upstream calls retain JSON number precision.
 		decoder := json.NewDecoder(bytes.NewReader(r.Params.Arguments))
@@ -862,6 +862,11 @@ func (g *Gateway) operation(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	data := map[string]any{"Operation": o, "Title": name, "ResultBlocks": blocks, "RawResult": prettyJSON(o.Result), "Arguments": prettyJSON(args), "Events": events, "Next": next}
+	// An agent told to wait for this approval may have ended its turn; give the
+	// owner a fixed message to resume it. The ID is validated at submission.
+	if o.Status != "pending" && o.AmpThreadID != "" && slices.ContainsFunc(events, func(e store.Event) bool { return e.Kind == "pending" }) {
+		data["ContinuePrompt"] = "Gateway operation `" + o.ID + "` is no longer waiting for approval. Call get_operation with that ID, then continue."
+	}
 	attempts, err := g.store.HTTPAttempts(r.Context(), o.ID)
 	if err != nil {
 		http.Error(w, "HTTP journal unavailable", http.StatusServiceUnavailable)

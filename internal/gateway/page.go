@@ -307,6 +307,19 @@ document.getElementById('secret-form').addEventListener('submit', event => {
 {{else}}<a href="/audit">← Audit</a><div class="heading"><h1>{{$.Title}}</h1></div>
 <p class="sub"><code>{{.Tool}}</code> · {{.Account}} <small>(configured account label)</small></p>
 {{if .AmpThreadID}}<p class="attribution"><a href="https://ampcode.com/threads/{{.AmpThreadID}}" title="Thread {{.AmpThreadID}}">{{or ($.AmpNames.Thread .AmpThreadID) "Open Amp thread"}} ↗</a> · Amp identity verified. Not human approval or model attestation.</p>{{end}}
+{{with $.ContinuePrompt}}<section class="card continue" aria-labelledby="continue-title"><h2 id="continue-title">Continue in Amp</h2><p class="help">The agent may have stopped waiting for this approval. Send this to its thread so it reads the outcome.</p><pre id="continue-prompt">{{.}}</pre><div class="actions"><button type="button" class="primary" data-copy="continue-prompt">Copy prompt</button><a class="button" href="https://ampcode.com/threads/{{$.Operation.AmpThreadID}}" target="_blank" rel="noopener">Open thread ↗</a></div></section>
+<script>
+document.addEventListener('click', async event => {
+ const button = event.target.closest('[data-copy]');
+ if (!button) return;
+ try {
+  await navigator.clipboard.writeText(document.getElementById(button.dataset.copy).textContent);
+  button.textContent = 'Copied';
+ } catch {
+  button.textContent = 'Select the text to copy';
+ }
+});
+</script>{{end}}
 {{template "operation-status" $}}<p class="help live-error" role="alert" hidden></p>
 <details class="card"><summary>Request details</summary><dl><dt>Request ID</dt><dd><code>{{.ID}}</code></dd><dt>Tool</dt><dd><code>{{.Tool}}</code></dd><dt>Connection</dt><dd>{{.Connection}}</dd></dl><h3>Exact arguments</h3><pre>{{$.Arguments}}</pre></details>
 <details class="card"><summary>Identity &amp; audit</summary><dl><dt>Amp user</dt><dd><code>{{.AmpUserID}}</code> (verified)</dd>{{if .AmpWorkspaceID}}<dt>Amp workspace</dt><dd><code>{{.AmpWorkspaceID}}</code> (verified)</dd>{{end}}{{if .AmpProjectID}}<dt>Amp project</dt><dd>{{with $.AmpNames.Project .AmpProjectID}}<strong>{{.}}</strong><br>{{end}}<code>{{.AmpProjectID}}</code> (verified)</dd>{{end}}{{if .AmpThreadID}}<dt>Amp thread</dt><dd>{{with $.AmpNames.Thread .AmpThreadID}}<strong>{{.}}</strong><br>{{end}}<code>{{.AmpThreadID}}</code> (verified)</dd>{{end}}{{if .AmpThreadContext}}<dt>Thread visibility</dt><dd><code>{{.AmpThreadVisibility}}</code> (verified at submission)</dd><dt>Multiplayer</dt><dd>{{if .AmpThreadMultiplayer}}Active{{else}}Inactive{{end}} (verified at submission)</dd><dt>Non-owner influence</dt><dd>{{if .AmpThreadNonOwnerCanInfluence}}Allowed{{else}}Not allowed{{end}} (verified at submission)</dd>{{end}}{{if .Private}}<dt>Connection access</dt><dd>Private solo threads only</dd>{{end}}{{if .ApprovalScope}}<dt>Standing approval</dt><dd>This {{.ApprovalScope}} · <code>{{.ApprovalGrant}}</code></dd>{{end}}<dt>Upstream account</dt><dd>{{.Account}} <small>(configured label, not verified identity)</small></dd><dt>Calling model</dt><dd>{{if .Model}}{{.Model}} — client-reported, unverified{{else}}Unknown — not supplied by client{{end}}</dd><dt>Request digest</dt><dd><code>{{.Digest}}</code></dd></dl></details>{{end}}</section>{{end}}

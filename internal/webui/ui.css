@@ -1632,6 +1632,12 @@
   :where(html.dashboard) .operation .attribution {
     @apply text-[14px] m-[22px_0];
   }
+  :where(html.dashboard) .continue {
+    @apply my-6;
+  }
+  :where(html.dashboard) .continue pre {
+    @apply p-3 whitespace-pre-wrap;
+  }
   :where(html.dashboard) .operation .result pre {
     background: #f7f9f5;
     border: 1px solid #e7ebe5;
