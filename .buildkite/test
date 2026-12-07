@@ -20,6 +20,16 @@ if [[ ! "$shard" =~ ^[0-9]+$ || ! "$shards" =~ ^[1-9][0-9]*$ ]] || (( shard >= s
   exit 1
 fi
 
+if (( shard == 0 )); then
+  echo "--- :go: gofmt -l cmd internal"
+  unformatted="$(gofmt -l cmd internal)"
+  if [[ -n "$unformatted" ]]; then
+    echo "Unformatted Go files:" >&2
+    echo "$unformatted" >&2
+    exit 1
+  fi
+fi
+
 all="$(go list ./...)"
 if [[ -z "$all" ]]; then
   echo "go list ./... returned no packages." >&2

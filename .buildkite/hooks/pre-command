@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+# Report unquoted old and new paths on renames when pipeline upload runs git diff --name-only.
+git config --local diff.renames false
+git config --local core.quotePath false

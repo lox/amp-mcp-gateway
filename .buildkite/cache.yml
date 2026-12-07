@@ -1,14 +1,14 @@
 # Buildkite Cache definitions for npm downloads and Go module/build caches.
 # The cluster registry scopes entries by pipeline and allows only main builds to save;
-# branch and pull request builds restore main's entries (getting exact hits on Go-only
-# edits and falling back when lockfiles change) without attempting writes.
+# branch and pull request builds restore main's entries (getting exact hits on source-only
+# edits and falling back when mise.toml or lockfiles change) without attempting writes.
 caches:
   - name: npm_cache
     cache_key:
       - v1
       - { agent: os }
-      - { agent: arch }
-      - { checksum: mise.toml, fallback_limit: true }
+      - { agent: arch, fallback_limit: true }
+      - { checksum: mise.toml }
       - { checksum: package-lock.json }
     target_paths:
       - ~/.npm
@@ -17,8 +17,8 @@ caches:
     cache_key:
       - v1
       - { agent: os }
-      - { agent: arch }
-      - { checksum: mise.toml, fallback_limit: true }
+      - { agent: arch, fallback_limit: true }
+      - { checksum: mise.toml }
       - { checksum: go.sum }
     target_paths:
       - ~/.cache/go-mod
@@ -28,9 +28,9 @@ caches:
       - v1
       - { agent: os }
       - { agent: arch }
-      - { agent: step }
-      - { env: GO_CACHE_SHARD }
-      - { checksum: mise.toml, fallback_limit: true }
+      - test
+      - { env: GO_CACHE_SHARD, fallback_limit: true }
+      - { checksum: mise.toml }
       - { checksum: go.sum }
     target_paths:
       - ~/.cache/go-build

@@ -22,10 +22,15 @@ description = "Run Go race tests and vet (CI shards this in .buildkite/test)"
 wait_for = ["css"]
 run = "go test -trimpath -vet=all -race ./..."
 
+[tasks.check-web]
+description = "Build embedded CSS and check browser JavaScript"
+depends = ["css"]
+run = "node --check internal/gateway/assets/live.js && node --check internal/gateway/assets/notifications.js && node --check internal/gateway/assets/reviews.js && node --test tests/live.test.js tests/gateway/*.test.js"
+
 [tasks.lint]
 description = "Check Go formatting and browser JavaScript"
-depends = ["css"]
-run = "test -z \"$(gofmt -l cmd internal)\" && node --check internal/gateway/assets/live.js && node --check internal/gateway/assets/notifications.js && node --check internal/gateway/assets/reviews.js && node --test tests/live.test.js tests/gateway/*.test.js"
+depends = ["check-web"]
+run = "test -z \"$(gofmt -l cmd internal)\""
 
 [tasks.build]
 depends = ["css"]
