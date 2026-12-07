@@ -166,7 +166,7 @@ func (m *Manager) oauthConfig(c Connection) *oauth2.Config {
 	return &oauth2.Config{ClientID: o.ClientID, ClientSecret: secret, Endpoint: oauth2.Endpoint{AuthURL: o.AuthURL, TokenURL: o.TokenURL, AuthStyle: o.AuthStyle}, RedirectURL: m.baseURL + "/connections/" + c.ID + "/callback", Scopes: append([]string(nil), o.Scopes...)}
 }
 
-var getenv = func(key string) string { return strings.TrimSpace(os.Getenv(key)) }
+func getenv(key string) string { return strings.TrimSpace(os.Getenv(key)) }
 
 func randomString(n int) (string, error) {
 	b := make([]byte, n)

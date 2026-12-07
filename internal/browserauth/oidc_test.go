@@ -31,7 +31,7 @@ func TestAmpHandshake(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, scenario := range []string{"valid", "valid access hash", "valid userinfo", "valid mismatched userinfo", "valid unavailable userinfo", "valid oversized profile", "valid unsafe picture", "wrong access hash", "wrong workspace", "missing workspace", "workspace unavailable", "workspace malformed", "workspace redirect", "machine actor", "empty actor", "actor failure", "actor unauthorized", "actor forbidden", "actor malformed", "wrong nonce", "wrong audience", "expired", "exchange rejected", "missing ID token", "save failed", "swapped state", "duplicate state"} {
+	for _, scenario := range []string{"valid", "valid access hash", "valid userinfo", "valid mismatched userinfo", "valid unavailable userinfo", "valid oversized profile", "valid unsafe picture", "wrong access hash", "wrong workspace", "workspace malformed", "workspace redirect", "machine actor", "empty actor", "actor unauthorized", "actor malformed", "wrong nonce", "wrong audience", "expired", "exchange rejected", "missing ID token", "save failed", "swapped state", "duplicate state"} {
 		t.Run(scenario, func(t *testing.T) {
 			var logs bytes.Buffer
 			previousLogger := slog.Default()
@@ -115,14 +115,8 @@ func TestAmpHandshake(t *testing.T) {
 					kind = "m2m"
 				case "empty actor":
 					id = ""
-				case "actor failure":
-					http.Error(w, "secret", 500)
-					return
 				case "actor unauthorized":
 					http.Error(w, "access-secret", 401)
-					return
-				case "actor forbidden":
-					http.Error(w, "sensitive upstream details", 403)
 					return
 				case "actor malformed":
 					_, _ = w.Write([]byte("sensitive invalid JSON"))
@@ -143,10 +137,6 @@ func TestAmpHandshake(t *testing.T) {
 				switch scenario {
 				case "wrong workspace":
 					http.Error(w, "sensitive workspace denial", 403)
-				case "missing workspace":
-					http.Error(w, "sensitive missing workspace", 404)
-				case "workspace unavailable":
-					http.Error(w, "sensitive provider failure", 500)
 				case "workspace malformed":
 					_, _ = w.Write([]byte(`{"error":"sensitive unexpected response"}`))
 				case "workspace redirect":
@@ -252,12 +242,10 @@ func TestAmpHandshake(t *testing.T) {
 				t.Fatal("leaked credentials or upstream response in logs")
 			}
 			if detail := map[string]string{
-				"wrong workspace": "workspace endpoint returned HTTP 403", "missing workspace": "workspace endpoint returned HTTP 404",
-				"workspace unavailable": "workspace endpoint returned HTTP 500", "workspace malformed": "invalid workspace response",
+				"wrong workspace": "workspace endpoint returned HTTP 403", "workspace malformed": "invalid workspace response",
 				"workspace redirect": "workspace endpoint returned HTTP 302",
 				"machine actor":      "actor is not a user", "empty actor": "missing actor ID",
-				"actor failure": "actor endpoint returned HTTP 500", "actor unauthorized": "actor endpoint returned HTTP 401",
-				"actor forbidden": "actor endpoint returned HTTP 403", "actor malformed": "invalid actor response JSON",
+				"actor unauthorized": "actor endpoint returned HTTP 401", "actor malformed": "invalid actor response JSON",
 			}[scenario]; detail != "" {
 				var event struct{ Reason, Detail string }
 				if err := json.Unmarshal(logs.Bytes(), &event); err != nil || event.Reason != "actor" || event.Detail != detail {

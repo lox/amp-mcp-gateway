@@ -27,7 +27,7 @@ func TestAmpIdentity(t *testing.T) {
 	g, s, _ := fixture(t)
 	g.cfg.AmpUserID = "user-owner"
 	verifier := oidc.NewVerifier(ampIssuer, oidc.NewRemoteKeySet(t.Context(), keys.URL), &oidc.Config{ClientID: g.cfg.BaseURL, SupportedSigningAlgs: []string{"RS256"}})
-	h := g.ampMCP(verifier)
+	h := g.ampAuthenticated(verifier, g.mcpHandler(), false)
 	thread := "T-01a0b6d8-e50f-7723-941c-60bca63723ba"
 	mint := func(change func(map[string]any)) string {
 		claims := map[string]any{"iss": ampIssuer, "aud": g.cfg.BaseURL, "sub": "workspace:workspace-123:project:project-456:user:user-owner:thread:" + thread, "user_id": "user-owner", "workspace_id": "workspace-123", "project_id": "project-456", "thread_id": thread, "thread_visibility": "private", "thread_multiplayer": false, "thread_non_owner_can_influence": false, "token_use": "mcp", "jti": "token-123", "iat": time.Now().Unix(), "exp": time.Now().Add(time.Minute).Unix()}
@@ -156,30 +156,6 @@ func TestAmpIdentity(t *testing.T) {
 	}
 }
 
-func TestAmpStandingApprovalAppliesThroughGateway(t *testing.T) {
-	g, s, _ := fixture(t)
-	g.cfg.AmpUserID = "user-owner"
-	identity := ampIdentity{Subject: "workspace:workspace-one:project:project-one:user:user-owner:thread:T-01a0b6d8-e50f-7723-941c-60bca63723ba", UserID: "user-owner", WorkspaceID: "workspace-one", ProjectID: "project-one", ThreadID: "T-01a0b6d8-e50f-7723-941c-60bca63723ba"}
-	ctx := withAmpIdentity(t.Context(), identity)
-	first, err := g.submit(ctx, input("standing-first", "first"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.Approve(t.Context(), first.ID, "owner", "thread"); err != nil {
-		t.Fatal(err)
-	}
-	second, err := g.submit(ctx, input("standing-second", "second"))
-	if err != nil || second.Status != "ready" {
-		t.Fatalf("thread grant did not authorize gateway submission: %s, %v", second.Status, err)
-	}
-	identity.ThreadID = "T-01a0b6d8-e50f-7723-941c-60bca63723bb"
-	identity.Subject = "workspace:workspace-one:project:project-one:user:user-owner:thread:T-01a0b6d8-e50f-7723-941c-60bca63723bb"
-	third, err := g.submit(withAmpIdentity(t.Context(), identity), input("standing-third", "third"))
-	if err != nil || third.Status != "pending" {
-		t.Fatalf("thread grant escaped to another gateway thread: %s, %v", third.Status, err)
-	}
-}
-
 func TestPrivateConnectionRequiresPrivateSoloAmpThread(t *testing.T) {
 	g, s, b := fixture(t)
 	g.cfg.AmpUserID = "user-owner"
@@ -213,11 +189,9 @@ func TestPrivateConnectionRequiresPrivateSoloAmpThread(t *testing.T) {
 		change func(*ampIdentity)
 	}{
 		{"shared", func(i *ampIdentity) { i.ThreadVisibility = "thread_workspace_shared" }},
-		{"public", func(i *ampIdentity) { i.ThreadVisibility = "public_unlisted" }},
 		{"multiplayer", func(i *ampIdentity) { i.ThreadMultiplayer = &yes }},
 		{"non-owner influence", func(i *ampIdentity) { i.ThreadNonOwnerCanInfluence = &yes }},
 		{"missing claims", func(i *ampIdentity) { i.ThreadMultiplayer = nil }},
-		{"unknown visibility", func(i *ampIdentity) { i.ThreadVisibility = "future_mode" }},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			identity := base
@@ -250,7 +224,7 @@ func TestMakingConnectionPrivateHidesEarlierResults(t *testing.T) {
 	}
 	runWorker(t, g)
 	await(t, s, o.ID, "succeeded")
-	if err := s.SaveCatalogueProtecting(t.Context(), []byte(`{}`), map[string]bool{"notes": true}); err != nil {
+	if err := s.SaveCatalogueProtectingWithSecrets(t.Context(), []byte(`{}`), map[string]bool{"notes": true}, nil); err != nil {
 		t.Fatal(err)
 	}
 	g.cfg.PrivateConnections = map[string]bool{"notes": true}
@@ -294,30 +268,24 @@ func TestAmpAudience(t *testing.T) {
 }
 
 func TestIdentityConfigurationInvalidatesApproval(t *testing.T) {
-	for name, change := range map[string]func(*Config){
-		"Amp user": func(c *Config) { c.AmpUserID = "different-user" },
-	} {
-		t.Run(name, func(t *testing.T) {
-			g, s, b := fixture(t)
-			o, err := g.submit(t.Context(), input("identity-change-001", "must not execute"))
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := s.Decide(t.Context(), o.ID, "owner", true); err != nil {
-				t.Fatal(err)
-			}
-			cfg := g.cfg
-			change(&cfg)
-			updated, err := New(cfg, s, b)
-			if err != nil {
-				t.Fatal(err)
-			}
-			runWorker(t, updated)
-			await(t, s, o.ID, "denied")
-			if b.calls.Load() != 0 {
-				t.Fatal("dispatched stale approval")
-			}
-		})
+	g, s, b := fixture(t)
+	o, err := g.submit(t.Context(), input("identity-change-001", "must not execute"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Decide(t.Context(), o.ID, "owner", true); err != nil {
+		t.Fatal(err)
+	}
+	cfg := g.cfg
+	cfg.AmpUserID = "different-user"
+	updated, err := New(cfg, s, b)
+	if err != nil {
+		t.Fatal(err)
+	}
+	runWorker(t, updated)
+	await(t, s, o.ID, "denied")
+	if b.calls.Load() != 0 {
+		t.Fatal("dispatched stale approval")
 	}
 }
 

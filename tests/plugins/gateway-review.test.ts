@@ -32,18 +32,17 @@ test.each([{}, undefined])('pending link-only dialog handles confirmation %j', a
   expect(output.next).toContain(answer ? 'Approved is not proof of approval' : 'Stop.')
 })
 
-test.each(['ready', 'running', 'succeeded', 'failed', 'denied', 'expired', 'unknown'])('%s skips approval even with an approval URL', async status => {
-  let calls = 0
-  const output = JSON.parse(await tool().execute({ ...pending, status }, { ui: { confirm: async () => { calls++; return {} } } }))
-  expect(calls).toBe(0)
-  expect(output.status).toBe('check_operation')
-  expect(output.next).toContain('Read get_operation with this same ID')
-  expect(output.decisionSubmitted).toBe(false)
-})
-
-test('ready needs neither tool name nor approval URL', async () => {
-  const output = JSON.parse(await tool().execute({ operation_id: pending.operation_id, status: 'ready' }, {}))
-  expect(output.status).toBe('check_operation')
+test('non-pending statuses skip approval with or without pending-only fields', async () => {
+  for (const status of ['ready', 'running', 'succeeded', 'failed', 'denied', 'expired', 'unknown']) {
+    let calls = 0
+    for (const input of [{ ...pending, status }, { operation_id: pending.operation_id, status }]) {
+      const output = JSON.parse(await tool().execute(input, { ui: { confirm: async () => { calls++; return {} } } }))
+      expect(output.status).toBe('check_operation')
+      expect(output.next).toContain('Read get_operation with this same ID')
+      expect(output.decisionSubmitted).toBe(false)
+    }
+    expect(calls).toBe(0)
+  }
 })
 
 test('missing status, unknown status and substituted links fail before any dialog', async () => {

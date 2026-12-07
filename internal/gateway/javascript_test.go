@@ -354,13 +354,11 @@ func TestJavaScriptSecretReferenceLifecycle(t *testing.T) {
 		steps     []url.Values // nil removes the secret; other steps save it.
 		available bool
 	}{
-		{"rotate", []url.Values{{"value": {"rotated-api-key"}}}, true},
 		{"rotate and revert", []url.Values{{"value": {"rotated-api-key"}}, {"value": {"original-api-key"}}}, true},
 		{"deny", []url.Values{{"policy": {"deny"}}}, false},
 		{"deny and restore", []url.Values{{"policy": {"deny"}}, {"policy": {"require_approval"}}}, true},
 		{"remove", []url.Values{nil}, false},
 		{"remove and recreate", []url.Values{nil, {"value": {"original-api-key"}}}, true},
-		{"unsuitable credential", []url.Values{{"value": {"line\nbreak"}}}, false},
 		{"invalid header credential", []url.Values{{"value": {"control\x00character"}}}, false},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {

@@ -69,13 +69,6 @@ func (identity ampIdentity) allows(private bool) bool {
 	return !private || identity.privateThread()
 }
 
-// AmpMCP authenticates each HTTP request using Amp's signed workload identity.
-// All threads created by the configured Amp user share this owner's authority.
-func (g *Gateway) AmpMCP(ctx context.Context) (http.Handler, error) {
-	mcpHandler, _, err := g.AmpHandlers(ctx)
-	return mcpHandler, err
-}
-
 // AmpHandlers authenticates MCP and credential-redemption requests with one verifier.
 func (g *Gateway) AmpHandlers(ctx context.Context) (http.Handler, http.Handler, error) {
 	if g.cfg.AmpUserID == "" {
@@ -174,10 +167,6 @@ func CanonicalOrigin(raw string) (string, error) {
 		host = "[" + host + "]"
 	}
 	return "https://" + host, nil
-}
-
-func (g *Gateway) ampMCP(verifier *oidc.IDTokenVerifier) http.Handler {
-	return g.ampAuthenticated(verifier, g.mcpHandler(), false)
 }
 
 func (g *Gateway) ampAuthenticated(verifier *oidc.IDTokenVerifier, next http.Handler, allowExchanged bool) http.Handler {

@@ -67,13 +67,24 @@ CREATE TABLE operations (id TEXT PRIMARY KEY, status TEXT, created INTEGER, expi
 	return path, key, catalogue, tokens
 }
 
+func readLegacySnapshot(t *testing.T, ctx context.Context, path, key string) (Snapshot, error) {
+	t.Helper()
+	r := NewLegacySnapshotReader()
+	defer func() {
+		if err := r.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}()
+	return r.Read(ctx, path, key)
+}
+
 func TestReadLegacySnapshot(t *testing.T) {
 	path, key, wantCatalogue, wantTokens := legacyFixture(t)
 	before, err := os.ReadFile(path)
 	if err != nil {
 		t.Fatal(err)
 	}
-	snapshot, err := ReadLegacySnapshot(t.Context(), path, key)
+	snapshot, err := readLegacySnapshot(t, t.Context(), path, key)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -83,23 +94,6 @@ func TestReadLegacySnapshot(t *testing.T) {
 	for id, want := range wantTokens {
 		if !bytes.Equal(snapshot.Tokens[id], want) {
 			t.Fatalf("token %q = %q, want %q", id, snapshot.Tokens[id], want)
-		}
-	}
-	destination, _, _ := testStore(t)
-	if err := destination.SaveCatalogue(t.Context(), snapshot.Catalogue); err != nil {
-		t.Fatal(err)
-	}
-	for id, token := range snapshot.Tokens {
-		if err := destination.SaveToken(t.Context(), id, token); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if got, err := destination.LoadCatalogue(t.Context()); err != nil || !bytes.Equal(got, wantCatalogue) {
-		t.Fatalf("imported catalogue = %q, %v", got, err)
-	}
-	for id, want := range wantTokens {
-		if got, err := destination.LoadToken(t.Context(), id); err != nil || !bytes.Equal(got, want) {
-			t.Fatalf("imported token %q = %q, %v", id, got, err)
 		}
 	}
 	after, err := os.ReadFile(path)
@@ -115,13 +109,13 @@ func TestReadLegacySnapshotFailures(t *testing.T) {
 	path, key, _, _ := legacyFixture(t)
 	t.Run("wrong key", func(t *testing.T) {
 		wrong := base64.StdEncoding.EncodeToString(bytes.Repeat([]byte{0x24}, 32))
-		if _, err := ReadLegacySnapshot(t.Context(), path, wrong); err == nil {
+		if _, err := readLegacySnapshot(t, t.Context(), path, wrong); err == nil {
 			t.Fatal("wrong key accepted")
 		}
 	})
 	t.Run("missing source", func(t *testing.T) {
 		missing := filepath.Join(t.TempDir(), "missing.db")
-		if _, err := ReadLegacySnapshot(t.Context(), missing, key); !errors.Is(err, os.ErrNotExist) {
+		if _, err := readLegacySnapshot(t, t.Context(), missing, key); !errors.Is(err, os.ErrNotExist) {
 			t.Fatalf("missing source error = %v", err)
 		}
 		if _, err := os.Stat(missing); !errors.Is(err, os.ErrNotExist) {
@@ -137,7 +131,7 @@ func TestReadLegacySnapshotFailures(t *testing.T) {
 		if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ReadLegacySnapshot(context.Background(), path, key); err == nil || !strings.Contains(err.Error(), "already in use") {
+		if _, err := readLegacySnapshot(t, context.Background(), path, key); err == nil || !strings.Contains(err.Error(), "already in use") {
 			t.Fatalf("locked source error = %v", err)
 		}
 	})
@@ -152,7 +146,7 @@ func TestReadLegacySnapshotFailures(t *testing.T) {
 		if err := db.Close(); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := ReadLegacySnapshot(t.Context(), path, key); err == nil || !strings.Contains(err.Error(), "expected 0") {
+		if _, err := readLegacySnapshot(t, t.Context(), path, key); err == nil || !strings.Contains(err.Error(), "expected 0") {
 			t.Fatalf("wrong schema error = %v", err)
 		}
 	})

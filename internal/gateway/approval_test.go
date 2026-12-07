@@ -60,8 +60,7 @@ func TestTrustApprovalForm(t *testing.T) {
 		{"thread trusts the tool forever", url.Values{"trust": {"thread-tool"}, "shown-thread-tool": {"card"}}, 303, "tool:thread:never"},
 		{"project trusts the tool forever", url.Values{"trust": {"project-tool"}, "shown-project-tool": {"card"}}, 303, "tool:project:never"},
 		{"a page that did not show what trust also approves is refused", url.Values{"trust": {"thread"}}, 400, ""},
-		{"a stale page's exact 24-hour choice is refused, not widened", url.Values{"trust": {"thread"}, "shown-thread": {"card"}, "arguments": {"exact"}, "expiry": {"24h"}}, 400, ""},
-		{"a stale page's tool choice is refused", url.Values{"trust": {"project"}, "covers": {"tool"}}, 400, ""},
+		{"stale form selectors are refused, not widened", url.Values{"trust": {"thread"}, "shown-thread": {"card"}, "arguments": {"exact"}, "covers": {"tool"}, "expiry": {"24h"}}, 400, ""},
 		{"stale fields do not block approve once", url.Values{"trust": {"once"}, "arguments": {"exact"}, "expiry": {"24h"}}, 303, ""},
 		{"unknown trust", url.Values{"trust": {"connection"}}, 400, ""},
 	} {

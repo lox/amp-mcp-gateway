@@ -245,14 +245,9 @@ func (s *Store) SaveCatalogue(ctx context.Context, b []byte, events ...Event) er
 	return s.saveCatalogue(ctx, b, nil, nil, nil, events...)
 }
 
-// SaveCatalogueProtecting also makes existing results from private connections
-// unreadable to older binaries in the same transaction as the policy change.
-func (s *Store) SaveCatalogueProtecting(ctx context.Context, b []byte, privateConnections map[string]bool, events ...Event) error {
-	return s.saveCatalogue(ctx, b, privateConnections, nil, nil, events...)
-}
-
 // SaveCatalogueProtectingWithSecrets atomically replaces the current secret
-// integrations. Legacy catalogue saves preserve this separate storage.
+// integrations and marks existing results from private connections private.
+// Legacy catalogue saves preserve this separate storage.
 func (s *Store) SaveCatalogueProtectingWithSecrets(ctx context.Context, b []byte, privateConnections map[string]bool, secrets map[string][]byte, events ...Event) error {
 	return s.saveCatalogue(ctx, b, privateConnections, secrets, nil, events...)
 }

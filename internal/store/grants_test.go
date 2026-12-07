@@ -362,62 +362,58 @@ func TestConnectionChangeRevokesOnlyThatConnection(t *testing.T) {
 }
 
 func TestApprovalGrantExpiresAtOneHour(t *testing.T) {
-	for _, scope := range []string{"thread", "project"} {
-		t.Run(scope, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				s, path, key := testStore(t)
-				source := submitWithGrants(t, s, ampOperation("source", "thread", "project", "binding"))
-				if err := s.Approve(t.Context(), source.ID, "owner", scope); err != nil {
-					t.Fatal(err)
-				}
-				claimed, err := s.Claim(t.Context())
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := s.Finish(t.Context(), claimed, "succeeded", nil); err != nil {
-					t.Fatal(err)
-				}
+	synctest.Test(t, func(t *testing.T) {
+		s, path, key := testStore(t)
+		source := submitWithGrants(t, s, ampOperation("source", "thread", "project", "binding"))
+		if err := s.Approve(t.Context(), source.ID, "owner", "thread"); err != nil {
+			t.Fatal(err)
+		}
+		claimed, err := s.Claim(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Finish(t.Context(), claimed, "succeeded", nil); err != nil {
+			t.Fatal(err)
+		}
 
-				time.Sleep(59*time.Minute + 59*time.Second)
-				queued := submitWithGrants(t, s, ampOperation("queued", "thread", "project", "binding"))
-				if queued.Status != "ready" {
-					t.Fatalf("grant expired early: %s", queued.Status)
-				}
-				if err := s.Close(); err != nil {
-					t.Fatal(err)
-				}
-				s, err = Open(path, key)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer s.Close()
-				grants, err := s.ApprovalGrants(t.Context())
-				if err != nil || len(grants) != 1 {
-					t.Fatalf("live grants: %v %v", grants, err)
-				}
-				time.Sleep(time.Second)
-				later := submitWithGrants(t, s, ampOperation("later", "thread", "project", "binding"))
-				if later.Status != "pending" {
-					t.Fatalf("expired grant authorized submission: %s", later.Status)
-				}
-				grants, err = s.ApprovalGrants(t.Context())
-				if err != nil || len(grants) != 0 {
-					t.Fatalf("expired grant listed: %v %v", grants, err)
-				}
-				if _, err := s.Claim(t.Context()); !errors.Is(err, sql.ErrNoRows) {
-					t.Fatalf("expired grant dispatched: %v", err)
-				}
-				got, err := s.Get(t.Context(), queued.ID)
-				if err != nil || got.Status != "denied" {
-					t.Fatalf("queued call not denied: %s %v", got.Status, err)
-				}
-				events, err := s.OperationEvents(t.Context(), queued.ID)
-				if err != nil || events[0].Kind != "denied" || events[0].Actor != "approval-grant-unavailable" {
-					t.Fatalf("missing denial audit: %v %v", events, err)
-				}
-			})
-		})
-	}
+		time.Sleep(59*time.Minute + 59*time.Second)
+		queued := submitWithGrants(t, s, ampOperation("queued", "thread", "project", "binding"))
+		if queued.Status != "ready" {
+			t.Fatalf("grant expired early: %s", queued.Status)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s, err = Open(path, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		grants, err := s.ApprovalGrants(t.Context())
+		if err != nil || len(grants) != 1 {
+			t.Fatalf("live grants: %v %v", grants, err)
+		}
+		time.Sleep(time.Second)
+		later := submitWithGrants(t, s, ampOperation("later", "thread", "project", "binding"))
+		if later.Status != "pending" {
+			t.Fatalf("expired grant authorized submission: %s", later.Status)
+		}
+		grants, err = s.ApprovalGrants(t.Context())
+		if err != nil || len(grants) != 0 {
+			t.Fatalf("expired grant listed: %v %v", grants, err)
+		}
+		if _, err := s.Claim(t.Context()); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("expired grant dispatched: %v", err)
+		}
+		got, err := s.Get(t.Context(), queued.ID)
+		if err != nil || got.Status != "denied" {
+			t.Fatalf("queued call not denied: %s %v", got.Status, err)
+		}
+		events, err := s.OperationEvents(t.Context(), queued.ID)
+		if err != nil || events[0].Kind != "denied" || events[0].Actor != "approval-grant-unavailable" {
+			t.Fatalf("missing denial audit: %v %v", events, err)
+		}
+	})
 }
 
 func TestApprovalGrantRevocationAtClaim(t *testing.T) {

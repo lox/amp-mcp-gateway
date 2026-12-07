@@ -6,10 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"net"
-	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -125,24 +122,5 @@ func TestIdentityNamesOnApprovalAndAuditPages(t *testing.T) {
 				}
 			}
 		}
-	}
-	if os.Getenv("AMP_NAMES_PREVIEW") == "1" {
-		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/fixture/login" {
-				http.SetCookie(w, cookie)
-				http.Redirect(w, r, "/operations/review-names", http.StatusSeeOther)
-				return
-			}
-			h.ServeHTTP(w, r)
-		}))
-		server.Listener.Close()
-		server.Listener, err = net.Listen("tcp", "127.0.0.1:8096")
-		if err != nil {
-			t.Fatal(err)
-		}
-		server.Start()
-		defer server.Close()
-		t.Log("Names fixture ready on loopback :8096/fixture/login")
-		time.Sleep(30 * time.Minute)
 	}
 }

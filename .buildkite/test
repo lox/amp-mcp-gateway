@@ -41,12 +41,12 @@ assigned="$(
     BEGIN {
       # Measured seconds under -race on hosted agents (December 2026); unlisted packages weigh 1.
       m = "ampcode.com/lox/amp-mcp-gateway/"
-      w[m "internal/gateway"] = 21
-      w[m "internal/reviews"] = 17
-      w[m "internal/upstream"] = 13
-      w[m "internal/jsruntime"] = 10
-      w[m "internal/store"] = 8
-      w[m "cmd/mcp-gateway"] = 4
+      w[m "internal/gateway"] = 14
+      w[m "internal/upstream"] = 9
+      w[m "internal/jsruntime"] = 9
+      w[m "internal/reviews"] = 7
+      w[m "internal/store"] = 5
+      w[m "cmd/mcp-gateway"] = 3
     }
     NF {
       weight = ($0 in w) ? w[$0] : 1

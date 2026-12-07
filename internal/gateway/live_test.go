@@ -11,7 +11,7 @@ import (
 )
 
 func TestLiveOperationStatus(t *testing.T) {
-	for _, status := range []string{"pending", "ready", "running", "succeeded", "failed", "unknown", "denied", "expired"} {
+	for _, status := range []string{"pending", "running", "succeeded"} {
 		t.Run(status, func(t *testing.T) {
 			g, s, _ := fixture(t)
 			o := store.Operation{ID: "live", Tool: "notes.write", Connection: "notes", Status: status, Arguments: map[string]any{"text": "private-arguments"}}

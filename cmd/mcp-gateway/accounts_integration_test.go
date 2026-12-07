@@ -168,8 +168,8 @@ func TestRegistryWorkloadRoutingStillVerifiesSignedAccountClaims(t *testing.T) {
 	if approved, err := bob.store.Get(t.Context(), pendingBob.ID); err != nil || approved.Status != "ready" {
 		t.Fatalf("Bob's own approval was not persisted: %#v, %v", approved, err)
 	}
-	// Exercise routing from browserauth's authenticated subject, including the
-	// actual approval handler, rather than relying only on separate store objects.
+	// Exercise routing from browserauth's authenticated subject through the
+	// shared production mux, including /account and the approval handler.
 	browserRequest := func(subject, method, path string) *httptest.ResponseRecorder {
 		t.Helper()
 		auth, err := browserauth.New(t.Context(), browserauth.Config{
@@ -179,12 +179,11 @@ func TestRegistryWorkloadRoutingStillVerifiesSignedAccountClaims(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		mux := http.NewServeMux()
-		auth.Register(mux)
+		h := sharedAccountHandler(auth, r)
 		login := httptest.NewRequest("POST", "/login", strings.NewReader("password=fixture-password"))
 		login.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 		session := httptest.NewRecorder()
-		mux.ServeHTTP(session, login)
+		h.ServeHTTP(session, login)
 		if session.Code != http.StatusSeeOther {
 			t.Fatal("fixture login failed")
 		}
@@ -193,8 +192,14 @@ func TestRegistryWorkloadRoutingStillVerifiesSignedAccountClaims(t *testing.T) {
 			req.AddCookie(cookie)
 		}
 		w := httptest.NewRecorder()
-		auth.Require(http.HandlerFunc(r.browser)).ServeHTTP(w, req)
+		h.ServeHTTP(w, req)
 		return w
+	}
+	if w := browserRequest("amp-alice", "GET", "/account"); w.Code != 200 || !strings.Contains(w.Body.String(), "amp-alice") || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("owner account page: %d %s", w.Code, w.Body.String())
+	}
+	if w := browserRequest("unlinked-amp", "GET", "/account"); w.Code != 403 {
+		t.Fatalf("unlinked account page: %d", w.Code)
 	}
 	if w := browserRequest("amp-alice", "GET", "/operations/alice-private"); w.Code != 200 || !strings.Contains(w.Body.String(), "alice-private-result") {
 		t.Fatalf("owner browser lookup: %d %s", w.Code, w.Body.String())

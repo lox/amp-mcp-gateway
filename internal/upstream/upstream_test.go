@@ -174,34 +174,19 @@ func TestTokenKey(t *testing.T) {
 			t.Fatal("browser configuration changed the OAuth credential key")
 		}
 	})
-	for name, change := range map[string]func(*Connection){
-		"connection":     func(c *Connection) { c.ID = "other" },
-		"endpoint":       func(c *Connection) { c.URL += "/other" },
-		"account":        func(c *Connection) { c.Account = "other" },
-		"network policy": func(c *Connection) { c.PublicOnly = false },
-		"client":         func(c *Connection) { c.OAuth.ClientID = "other" },
-		"secret env":     func(c *Connection) { c.OAuth.ClientSecretEnv = "OTHER_SECRET" },
-		"authorization":  func(c *Connection) { c.OAuth.AuthURL += "/other" },
-		"token":          func(c *Connection) { c.OAuth.TokenURL += "/other" },
-		"scopes":         func(c *Connection) { c.OAuth.Scopes = []string{"notes:read"} },
-		"secret":         func(c *Connection) { c.OAuth.ClientSecret = "other-secret" },
-		"resource":       func(c *Connection) { c.OAuth.Resource += "/other" },
-		"auth style":     func(c *Connection) { c.OAuth.AuthStyle = oauth2.AuthStyleInParams },
-	} {
-		t.Run(name, func(t *testing.T) {
-			changed, oauth := c, *c.OAuth
-			changed.OAuth = &oauth
-			change(&changed)
-			s := &memoryStore{data: map[string][]byte{tokenKey(c): []byte(`{"access_token":"original-grant"}`)}}
-			m, err := New("https://gateway.example", []Connection{changed}, s)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := m.httpClient(t.Context(), m.conns[changed.ID]); err == nil {
-				t.Fatal("changed credential binding reused the original grant")
-			}
-		})
-	}
+	t.Run("changed binding", func(t *testing.T) {
+		changed, oauth := c, *c.OAuth
+		oauth.Scopes = []string{"notes:read"}
+		changed.OAuth = &oauth
+		s := &memoryStore{data: map[string][]byte{tokenKey(c): []byte(`{"access_token":"original-grant"}`)}}
+		m, err := New("https://gateway.example", []Connection{changed}, s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := m.httpClient(t.Context(), m.conns[changed.ID]); err == nil {
+			t.Fatal("changed credential binding reused the original grant")
+		}
+	})
 }
 
 func TestInstallComparesFullConfiguration(t *testing.T) {

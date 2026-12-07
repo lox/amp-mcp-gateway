@@ -17,10 +17,9 @@ func TestFocusedPages(t *testing.T) {
 	h, cookie := adminUI(t, g, m)
 	for _, tc := range []struct{ path, want, absent string }{
 		{"/approvals", "Nothing needs your approval", "Add MCP"},
-		{"/integrations", "Fly.io", "Nothing needs your approval"},
+		{"/integrations", "Reviews", "Chrome"},
 		{"/integrations/fly", "Connect Fly.io", "Nothing needs your approval"},
 		{"/connections", "Add MCP", "Nothing needs your approval"},
-		{"/integrations", "Reviews", "Chrome"},
 		{"/connections/notes/settings", "Connection settings", "Default permission for tools"},
 		{"/connections/notes/tools", "Default permission for tools", "Connection settings"},
 		{"/audit", "No matching requests", "Add MCP"},
