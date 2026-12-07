@@ -756,22 +756,24 @@ builds branches and pull requests; fork PRs are disabled. The pipeline uploads
 
 Go jobs use the `setup-go` plugin to install the Go version from `mise.toml`. Two
 parallel `test` shards split the packages by measured duration in `.buildkite/test`
-and run `go test -trimpath -vet=all -race`. In parallel, the `check` job installs
-the pinned Node version with the `mise` plugin, runs `mise run lint` (regenerating
-CSS, checking Go formatting and checking/testing browser JavaScript), verifies the
-committed CSS is unchanged, and builds the gateway binary. A separate `check-plugin`
+and run `go test -trimpath -vet=all -race` (with shard 0 also checking `gofmt`). In
+parallel, the `check` job installs only the pinned Node version with the `mise`
+plugin, runs `mise run check-web` (regenerating CSS and checking/testing browser
+JavaScript), and verifies the committed CSS is unchanged. A separate `check-plugin`
 job installs the pinned Bun version with `mise` and runs `mise run check-plugin`,
-testing the preview widget without contacting the gateway. Toolchains install into
-job-local `/mise` on each ephemeral agent, while Buildkite Cache (`.buildkite/cache.yml`)
-stores the npm download cache and per-step/shard Go module and build caches (`-trimpath`
-keeps `GOCACHE` reusable across checkout paths). Non-PR `main` builds save and refresh
-those cache entries and branch or pull request builds restore them; cache misses fall
-back to normal downloads and compilation. A
-parallel job builds the Docker image with Buildkite's hosted Docker builder, which
-keeps BuildKit layers and cache mounts between builds. Pull requests only verify
-that the image builds. Non-PR `main` builds push it to Fly's registry, tagged with
-the immutable Git commit. The deploy job installs only `flyctl` with the `mise`
-plugin and deploys that exact image after all checks pass.
+testing the preview widget and review model definitions without contacting the
+gateway. Toolchains install into job-local `/mise` on each ephemeral agent, while
+Buildkite Cache (`.buildkite/cache.yml`) stores the npm download cache and per-shard
+Go module and build caches (`-trimpath` keeps `GOCACHE` reusable across checkout
+paths). Non-PR `main` builds save and refresh those cache entries and branch or pull
+request builds restore them; cache misses fall back to normal downloads and
+compilation. A parallel job builds the Docker image with Buildkite's hosted Docker
+builder, which keeps BuildKit layers and cache mounts between builds. Pull requests
+and feature branches use `if_changed` rules to skip unaffected checks and image
+builds (such as documentation-only changes), while default-branch, merge-queue and
+tag builds run every step unconditionally. Non-PR `main` builds push the image to
+Fly's registry, tagged with the immutable Git commit. The deploy job installs only
+`flyctl` with the `mise` plugin and deploys that exact image after all checks pass.
 
 Only non-PR `main` builds publish deployment images or deploy. Image creation runs
 alongside checks so compilation stays off the deployment critical path; publishing
