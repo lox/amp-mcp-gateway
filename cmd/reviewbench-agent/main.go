@@ -10,11 +10,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/reviews"
@@ -116,11 +118,18 @@ func execute(ctx context.Context, repo, prompt string) (string, error) {
 	}
 	// The image installs the pinned mode plugin in /root/.config/amp/plugins.
 	cmd := exec.CommandContext(ctx, "amp", "--execute", "--stream-json", "--mode", mode, "--visibility", "private",
-		"--settings-file", settingsFile, "--log-file", "/dev/null", "--no-ide", "--plugin-ready-timeout", "30")
+		"--settings-file", settingsFile, "--log-file", cmp(os.Getenv("RB_AMP_LOG_FILE"), "/dev/null"), "--no-ide", "--plugin-ready-timeout", "30")
+	// The CLI's plugin runtime inherits stdout and can outlive amp, keeping
+	// the pipe open; WaitDelay closes it after a timeout, as the gateway does.
+	cmd.Cancel = func() error { return cmd.Process.Signal(syscall.SIGTERM) }
+	cmd.WaitDelay = 10 * time.Second
 	cmd.Dir = repo
 	cmd.Env = append(os.Environ(), "NO_COLOR=1")
 	cmd.Stdin = strings.NewReader(prompt)
-	cmd.Stderr = os.Stderr
+	// Wrapping os.Stderr makes exec copy it through its own pipe; with the
+	// file passed directly, WaitDelay did not unblock the stdout read while a
+	// plugin child held the pipe (checked with a fake CLI).
+	cmd.Stderr = struct{ io.Writer }{os.Stderr}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return "", err
@@ -170,7 +179,10 @@ func threadMode(ctx context.Context, thread string) (string, error) {
 	var err error
 	for attempt := 0; attempt < 5; attempt++ {
 		var out []byte
-		if out, err = exec.CommandContext(ctx, "amp", "threads", "export", thread, "--log-file", "/dev/null").Output(); err == nil {
+		exportCtx, cancel := context.WithTimeout(ctx, 30*time.Second) // An export can hang; never block the stream reader.
+		out, err = exec.CommandContext(exportCtx, "amp", "threads", "export", thread, "--log-file", "/dev/null").Output()
+		cancel()
+		if err == nil {
 			var t struct {
 				Meta struct {
 					ThreadAgent struct {

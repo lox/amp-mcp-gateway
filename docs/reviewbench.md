@@ -14,7 +14,8 @@ the container rather than in an orb (there is nothing to clone from), and the
 prompt says the checkout is already at head. It fails the PR unless the thread
 records plugin mode `reviewbot-v1` (locally run plugin modes report their base
 mode, `medium`, in the stream, so the stream's label is not checked). Each finding's message is
-`[severity] title: message Suggested fix: suggestion`.
+`[severity] title: message Suggested fix: suggestion`. Set `RB_AMP_LOG_FILE` to keep
+the Amp CLI's log, for example when a run hangs.
 
 ## Build and try
 
