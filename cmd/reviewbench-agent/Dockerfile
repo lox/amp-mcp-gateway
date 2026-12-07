@@ -10,8 +10,10 @@ COPY internal ./internal
 RUN CGO_ENABLED=0 go build -trimpath -o /reviewbench-agent ./cmd/reviewbench-agent
 
 FROM node:22.20.0-bookworm-slim AS amp-cli
-# Same pinned CLI as the gateway image.
-RUN npm install --prefix /amp --no-audit --no-fund @ampcode/cli@0.0.1793995239-gedfe82 \
+# Newer than the gateway's pin: 0.0.1793995239-gedfe82 hung after executor
+# bootstrap, before its first stream event, on 2 of 12 concurrent local launches;
+# this release started all 36 in the same test.
+RUN npm install --prefix /amp --no-audit --no-fund @ampcode/cli@0.0.1796544052-gbc7ca7 \
     && /amp/node_modules/@ampcode/cli/bin/amp --version
 
 FROM debian:bookworm-slim
