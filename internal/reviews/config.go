@@ -8,7 +8,6 @@ import (
 	"maps"
 	"slices"
 	"strings"
-	"time"
 )
 
 // Configuration is the sole persisted source of review policy and credentials.
@@ -337,12 +336,7 @@ func (s *Service) saveIntegration(ctx context.Context, in Integration, credentia
 	if err != nil {
 		return err
 	}
-	if err := ctx.Err(); err != nil {
-		return err
-	}
-	saveCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer cancel()
-	if err := s.store.SaveToken(saveCtx, configKey, b); err != nil {
+	if err := s.store.SaveToken(ctx, configKey, b); err != nil {
 		return err
 	}
 	s.config = next

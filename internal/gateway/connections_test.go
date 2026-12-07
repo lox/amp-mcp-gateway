@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -74,29 +76,35 @@ func TestSecretsPersistOutsideLegacyIntegrations(t *testing.T) {
 	if _, err := New(Config{AmpUserID: "owner", BaseURL: "http://localhost", Connections: legacy.Connections, Integrations: legacy.Integrations, Tools: legacy.Tools, ToolDefaults: legacy.ToolDefaults}, s, b); err != nil {
 		t.Fatalf("rollback configuration did not start: %v", err)
 	}
-	for _, preRelease := range [][]byte{
+	for i, preRelease := range [][]byte{
 		[]byte(`{"Integrations":[{"ID":"deploy_key","Provider":"secret","Account":"Deployment key","Credential":"private-value","Policy":"require_approval"}]}`),
 		[]byte(`{"Secrets":[{"ID":"deploy_key","Provider":"secret","Account":"Deployment key","Credential":"private-value","Policy":"require_approval"}]}`),
 	} {
-		if err := s.SaveCatalogue(t.Context(), preRelease); err != nil {
+		ms, err := store.Open(filepath.Join(t.TempDir(), fmt.Sprintf("pre-release-%d.db", i)), base64.StdEncoding.EncodeToString(make([]byte, 32)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ms.Close() })
+		if err := ms.SaveCatalogue(t.Context(), preRelease); err != nil {
 			t.Fatal(err)
 		}
 		var restored Config
-		if err := LoadCatalogue(t.Context(), &restored, s); err != nil || len(restored.Integrations) != 1 || restored.Integrations[0] != secret {
-			t.Fatalf("pre-release secret field not migrated: %#v, %v", restored.Integrations, err)
+		if err := LoadCatalogue(t.Context(), &restored, ms); err != nil || len(restored.Integrations) != 1 || restored.Integrations[0] != secret {
+			t.Fatalf("pre-release secret field %d not migrated: %#v, %v", i, restored.Integrations, err)
 		}
-		migrated, err := s.LoadCatalogue(t.Context())
+		migrated, err := ms.LoadCatalogue(t.Context())
 		if err != nil || strings.Contains(string(migrated), secret.Credential) || strings.Contains(string(migrated), "Secrets") {
-			t.Fatalf("migrated catalogue retained secrets: %s, %v", migrated, err)
+			t.Fatalf("migrated catalogue %d retained secrets: %s, %v", i, migrated, err)
 		}
-	}
-	// Simulate a browser-managed configuration save by the previous release.
-	if err := s.SaveCatalogue(t.Context(), raw); err != nil {
-		t.Fatal(err)
-	}
-	var restored Config
-	if err := LoadCatalogue(t.Context(), &restored, s); err != nil || len(restored.Integrations) != 1 || restored.Integrations[0] != secret {
-		t.Fatalf("secret did not survive rollback save: %#v, %v", restored.Integrations, err)
+		// Simulate a browser-managed configuration save by the previous release.
+		if err := ms.SaveCatalogue(t.Context(), raw); err != nil {
+			t.Fatal(err)
+		}
+		restored = Config{}
+		if err := LoadCatalogue(t.Context(), &restored, ms); err != nil || len(restored.Integrations) != 1 || restored.Integrations[0] != secret {
+			t.Fatalf("secret %d did not survive rollback save: %#v, %v", i, restored.Integrations, err)
+		}
+		s = ms
 	}
 	// The rolled-back release cannot see secret IDs and may reuse one for a connection.
 	legacy.Connections = []upstream.Connection{
@@ -110,7 +118,7 @@ func TestSecretsPersistOutsideLegacyIntegrations(t *testing.T) {
 	if err := s.SaveCatalogue(t.Context(), rollbackCollision); err != nil {
 		t.Fatal(err)
 	}
-	restored = Config{AmpUserID: "owner", BaseURL: "http://localhost"}
+	restored := Config{AmpUserID: "owner", BaseURL: "http://localhost"}
 	if err := LoadCatalogue(t.Context(), &restored, s); err != nil {
 		t.Fatal(err)
 	}

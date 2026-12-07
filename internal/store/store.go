@@ -197,9 +197,18 @@ func (s *Store) LoadToken(ctx context.Context, id string) ([]byte, error) {
 }
 
 // SaveToken implements upstream.TokenStore, persisting rotation before dispatch.
+// An explicit transaction ensures cancellation either rolls back before commit
+// or lets Commit finish without reporting a committed write as cancelled.
 func (s *Store) SaveToken(ctx context.Context, id string, b []byte) error {
-	_, err := s.db.ExecContext(ctx, "INSERT INTO tokens VALUES (?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", id, s.seal("token:"+id, b))
-	return err
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "INSERT INTO tokens VALUES (?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", id, s.seal("token:"+id, b)); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // LoadCatalogue retrieves the encrypted browser-managed configuration, including credentials.

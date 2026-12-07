@@ -323,7 +323,7 @@ func assertSourceBytes(t *testing.T, f migrationFixture, before map[string][]byt
 }
 
 func TestMigratePrivateCatalogue(t *testing.T) {
-	raw := []byte(`{"Connections":[{"ID":"notes","BearerToken":"fixture-secret"}],"ToolDefaults":{"notes":"deny","legacy":"private","other":"allow"},"PrivateConnectionPolicies":[{"ID":"notes","Default":"require_approval"}],"PrivateToolDefaults":["legacy"],"Tools":[{"ID":"notes.read","Connection":"notes","Policy":"deny","PrivatePolicy":"allow"},{"ID":"notes.write","Connection":"notes","Policy":"deny","PrivatePolicy":""},{"ID":"legacy.read","Connection":"legacy","Policy":"private","Private":true},{"ID":"legacy.block","Connection":"legacy","Policy":"private","Private":true,"PrivatePolicy":"deny"},{"ID":"other.delete","Connection":"other","Policy":"deny"}]}`)
+	raw := []byte(`{"Connections":[{"ID":"notes","BearerToken":"fixture-secret"}],"ToolDefaults":{"notes":"deny","legacy_default":"private","legacy_list":"deny","other":"allow"},"PrivateConnectionPolicies":[{"ID":"notes","Default":"require_approval"}],"PrivateToolDefaults":["legacy_list"],"Tools":[{"ID":"notes.read","Connection":"notes","Policy":"deny","PrivatePolicy":"allow"},{"ID":"notes.write","Connection":"notes","Policy":"deny","PrivatePolicy":""},{"ID":"tool_policy.read","Connection":"tool_policy","Policy":"private"},{"ID":"tool_flag.read","Connection":"tool_flag","Policy":"deny","Private":true},{"ID":"tool_flag.block","Connection":"tool_flag","Policy":"private","Private":true,"PrivatePolicy":"deny"},{"ID":"other.delete","Connection":"other","Policy":"deny"}]}`)
 	got, err := migrateCatalogue(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -332,7 +332,10 @@ func TestMigratePrivateCatalogue(t *testing.T) {
 	if err := json.Unmarshal(got, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Connections[0].BearerToken != "fixture-secret" || !cfg.PrivateConnections["notes"] || !cfg.PrivateConnections["legacy"] || cfg.PrivateConnections["other"] || cfg.ToolDefaults["notes"] != "require_approval" || cfg.ToolDefaults["legacy"] != "allow" || cfg.ToolDefaults["other"] != "allow" || cfg.Tools[0].Policy != "allow" || cfg.Tools[1].Policy != "" || cfg.Tools[2].Policy != "allow" || cfg.Tools[3].Policy != "deny" || cfg.Tools[4].Policy != "deny" {
+	if cfg.Connections[0].BearerToken != "fixture-secret" ||
+		!cfg.PrivateConnections["notes"] || !cfg.PrivateConnections["legacy_default"] || !cfg.PrivateConnections["legacy_list"] || !cfg.PrivateConnections["tool_policy"] || !cfg.PrivateConnections["tool_flag"] || cfg.PrivateConnections["other"] ||
+		cfg.ToolDefaults["notes"] != "require_approval" || cfg.ToolDefaults["legacy_default"] != "allow" || cfg.ToolDefaults["legacy_list"] != "allow" || cfg.ToolDefaults["other"] != "allow" ||
+		cfg.Tools[0].Policy != "allow" || cfg.Tools[1].Policy != "" || cfg.Tools[2].Policy != "allow" || cfg.Tools[3].Policy != "allow" || cfg.Tools[4].Policy != "deny" || cfg.Tools[5].Policy != "deny" {
 		t.Fatalf("migration changed credentials, privacy or effective policies: %s", got)
 	}
 	for _, obsolete := range []string{"PrivateToolDefaults", "PrivateConnectionPolicies", "PrivatePolicy", `"Private":`, `"private"`} {
