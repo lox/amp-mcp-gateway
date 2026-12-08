@@ -168,11 +168,17 @@ func (g *Gateway) reviewPolicies(w http.ResponseWriter, r *http.Request) {
 					break
 				}
 			}
+			// g.tools omits inactive JavaScript tools, so derive the current
+			// effective policy from the saved one.
+			beforeEffective := before.Policy
+			if beforeEffective == "" && before.ID != "" {
+				beforeEffective = g.cfg.defaultPolicy(d.Connection)
+			}
 			afterEffective := t.Policy
 			if afterEffective == "" {
 				afterEffective = d.Default
 			}
-			rows = append(rows, map[string]string{"ID": t.ID, "Before": policyLabel(before.Policy), "After": policyLabel(t.Policy), "BeforeEffective": policyLabel(g.tools[t.ID].Policy), "AfterEffective": policyLabel(afterEffective)})
+			rows = append(rows, map[string]string{"ID": t.ID, "Before": policyLabel(before.Policy), "After": policyLabel(t.Policy), "BeforeEffective": policyLabel(beforeEffective), "AfterEffective": policyLabel(afterEffective)})
 		}
 		inheritedPrivate := false
 		for _, connection := range g.cfg.Connections {
