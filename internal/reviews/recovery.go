@@ -146,7 +146,7 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 	if !authorized {
 		return nil
 	}
-	if j.Phase == "preflight" && (j.Attempts < 3 || j.CheckID == 0) {
+	if j.Phase == "preflight" {
 		j.Status, j.Error, j.Completed = "queued", "", 0
 		if j.Attempts >= 3 {
 			j.Status, j.Error, j.Completed = "failed", exhausted, time.Now().Unix()
@@ -182,7 +182,7 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 	}
 	// Out of attempts before anything was dispatched: close the known check
 	// rather than leave the account paused on it.
-	if (j.Phase == "preflight" || j.Phase == "creating_check") && j.CheckID != 0 && !j.Stopped {
+	if j.Phase == "creating_check" && j.CheckID != 0 && !j.Stopped {
 		return s.recoverClose(ctx, gh, j, "failure", exhausted)
 	}
 	if j.CheckID == 0 {

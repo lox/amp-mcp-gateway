@@ -117,6 +117,8 @@ type fakeGitHub struct {
 	rejectCreate, rejectPublish int
 	// bigFile adds a file with this many added lines to the comparison.
 	bigFile int
+	// onToken runs on each installation token request; true fails it with a 503.
+	onToken func() bool
 	// suitePadding lists this many other Apps' checks before ours in a suite.
 	suitePadding int
 }
@@ -145,6 +147,15 @@ func newGitHub(t *testing.T) (*fakeGitHub, *GitHub) {
 				appID = 1
 			}
 			if strings.HasSuffix(r.URL.Path, "/access_tokens") {
+				if hook := f.onToken; hook != nil {
+					f.mu.Unlock()
+					fail := hook()
+					f.mu.Lock()
+					if fail {
+						http.Error(w, "unavailable", 503)
+						return
+					}
+				}
 				var input struct{ Repositories []string }
 				_ = json.NewDecoder(r.Body).Decode(&input)
 				if !slices.Equal(input.Repositories, []string{"repo"}) {
@@ -1284,6 +1295,47 @@ func TestDeployAfterCheckCreationRequeuesWithSameCheck(t *testing.T) {
 	}
 	if got := history(t, s)[0]; got.Status != "succeeded" || got.CheckID != j.CheckID || f.created != 1 || got.Error != "" || got.Completed == 0 {
 		t.Fatalf("rerun: %s (%q), check %d, created %d", got.Status, got.Error, got.CheckID, f.created)
+	}
+}
+
+func TestRequeuedReviewStoppedBeforeDispatchIsNotRerun(t *testing.T) {
+	f, gh := newGitHub(t)
+	shutdown, deploy := context.WithCancel(t.Context())
+	amp := &fakeAmp{onProject: deploy}
+	s, _, _, _ := fixtureService(t, "user", amp, gh, semaphore.NewWeighted(4))
+	a := fixtureApp(t, "lox")
+	if err := s.Save(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, s, a, fixturePull("lox/repo", 44), "deploy", "pull_request", "opened", nil)
+	if err := s.Step(shutdown); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Maintain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	id := history(t, s)[0].ID
+	// The second attempt is cancelled while GitHub is unreachable, so it
+	// cannot close its existing check.
+	amp.onProject = nil
+	f.mu.Lock()
+	f.onToken = func() bool { _ = s.Cancel(t.Context(), id, false); return true }
+	f.mu.Unlock()
+	if err := s.Step(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	f.onToken = nil
+	f.mu.Unlock()
+	if j := history(t, s)[0]; j.Status != "unknown" || !j.Stopped {
+		t.Fatalf("stopped attempt: %s (%s), stopped %v", j.Status, j.Error, j.Stopped)
+	}
+	if err := s.Maintain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	j := history(t, s)[0]
+	if j.Status != "cancelled" || f.checks[j.CheckID]["conclusion"] != "cancelled" || f.created != 1 {
+		t.Fatalf("cancelled review: %s, conclusion %v, created %d", j.Status, f.checks[j.CheckID]["conclusion"], f.created)
 	}
 }
 

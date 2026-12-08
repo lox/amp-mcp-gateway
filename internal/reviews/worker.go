@@ -97,7 +97,11 @@ func (s *Service) Step(ctx context.Context) error {
 	// so stop also records a stop that arrives after a shutdown.
 	var stop atomic.Bool
 	s.activeID, s.activeCancel = j.ID, func() { stop.Store(true); cancelCause(errStopped) }
+	// preflight means no check exists yet; a requeued attempt keeps its check.
 	j.Status, j.Phase = "running", "preflight"
+	if j.CheckID != 0 {
+		j.Phase = "creating_check"
+	}
 	// An earlier interrupted attempt's end and message no longer apply.
 	j.Completed, j.Error = 0, ""
 	j.Attempts++
