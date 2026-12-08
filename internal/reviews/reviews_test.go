@@ -1328,8 +1328,8 @@ func TestRequeuedReviewStoppedBeforeDispatchIsNotRerun(t *testing.T) {
 	f.onToken = nil
 	f.mu.Unlock()
 	j := history(t, s)[0]
-	if j.Status != "unknown" || !j.Stopped {
-		t.Fatalf("stopped attempt: %s (%s), stopped %v", j.Status, j.Error, j.Stopped)
+	if j.Status != "unknown" || !j.Stopped || j.Phase != "creating_check" {
+		t.Fatalf("stopped attempt: %s (%s), stopped %v, phase %s", j.Status, j.Error, j.Stopped, j.Phase)
 	}
 	// Workers before this fix stored the same attempt as preflight.
 	j.Phase = "preflight"
