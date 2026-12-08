@@ -1103,112 +1103,131 @@ func TestLaunchWithoutThreadResolvesFromAmpThreadList(t *testing.T) {
 
 func TestRestartMidReviewPublishesThreadAnswer(t *testing.T) {
 	review, _ := (&fakeAmp{}).Execute(t.Context(), "", reviewMode, Job{}, func(string) error { return nil }, func(string, StreamUsage) {})
+	// A deploy cancels the worker; a failure elsewhere in Run cancels it with
+	// that error as the cause. Neither is a timeout or an owner stop.
+	causes := map[string]error{"deploy": nil, "worker-error": errors.New("storage failed")}
 	for _, valid := range []bool{true, false} {
-		t.Run(fmt.Sprint("valid-", valid), func(t *testing.T) {
-			f, gh := newGitHub(t)
-			amp := &fakeAmp{}
-			shutdown, stop := context.WithCancel(t.Context())
-			amp.execute = func(ctx context.Context, _ string, _ Job, onThread func(string) error) (string, error) {
-				if err := onThread(testThread); err != nil {
-					return "", err
+		for name, cause := range causes {
+			t.Run(fmt.Sprint(name, "-valid-", valid), func(t *testing.T) {
+				f, gh := newGitHub(t)
+				amp := &fakeAmp{}
+				shutdown, stop := context.WithCancelCause(t.Context())
+				amp.execute = func(ctx context.Context, _ string, _ Job, onThread func(string) error) (string, error) {
+					if err := onThread(testThread); err != nil {
+						return "", err
+					}
+					// The gateway stops; the detached thread keeps working.
+					stop(cause)
+					<-ctx.Done()
+					return "", errors.Join(errAmbiguous, ctx.Err())
 				}
-				// A deploy stops the gateway; the detached thread keeps working.
-				stop()
-				<-ctx.Done()
-				return "", errors.Join(errAmbiguous, ctx.Err())
-			}
-			s, _, _, _ := fixtureService(t, "user", amp, gh, semaphore.NewWeighted(4))
-			a := fixtureApp(t, "lox")
-			if err := s.Save(t.Context(), a); err != nil {
-				t.Fatal(err)
-			}
-			deliver(t, s, a, fixturePull("lox/repo", 44), "deploy", "pull_request", "opened", nil)
-			if err := s.Step(shutdown); err != nil {
-				t.Fatal(err)
-			}
-			maintain := func() Job {
-				t.Helper()
-				if err := s.Maintain(t.Context()); err != nil {
+				s, _, _, _ := fixtureService(t, "user", amp, gh, semaphore.NewWeighted(4))
+				a := fixtureApp(t, "lox")
+				if err := s.Save(t.Context(), a); err != nil {
 					t.Fatal(err)
 				}
-				return history(t, s)[0]
-			}
-			// The thread is still working: wait without stopping it or closing the check.
-			if j := maintain(); j.Status != "unknown" || j.Threads[0].Archived || f.finished != 0 {
-				t.Fatalf("status %s, archived %v, closes %d", j.Status, j.Threads[0].Archived, f.finished)
-			}
-			amp.stopped, amp.answer = true, "I ran out of time before finishing."
-			if valid {
-				amp.answer = review
-			}
-			j := maintain()
-			check := f.checks[j.CheckID]
-			output, _ := check["output"].(map[string]any)
-			if valid && (j.Status != "succeeded" || j.Result == nil || len(j.Result.Findings) == 0 || check["conclusion"] != j.Conclusion || output["annotations"] == nil) {
-				t.Fatalf("thread answer not published: %s, conclusion %v, output %v", j.Status, check["conclusion"], output)
-			}
-			if !valid && (j.Status != "failed" || check["conclusion"] != "failure" || output["annotations"] != nil) {
-				t.Fatalf("invalid answer not failed cleanly: %s, conclusion %v", j.Status, check["conclusion"])
-			}
-			// Nothing waits on the owner afterwards.
-			amp.execute = nil
-			if err := s.Rerun(t.Context(), j.ID, "rerun", false); err != nil {
-				t.Fatal(err)
-			}
-			if err := s.Step(t.Context()); err != nil {
-				t.Fatal(err)
-			}
-			if got := history(t, s)[0]; got.Status != "succeeded" {
-				t.Fatalf("account did not resume: %s", got.Status)
-			}
-		})
+				deliver(t, s, a, fixturePull("lox/repo", 44), "deploy", "pull_request", "opened", nil)
+				if err := s.Step(shutdown); err != nil {
+					t.Fatal(err)
+				}
+				maintain := func() Job {
+					t.Helper()
+					if err := s.Maintain(t.Context()); err != nil {
+						t.Fatal(err)
+					}
+					return history(t, s)[0]
+				}
+				// The thread is still working: wait without stopping it or closing the check.
+				if j := maintain(); j.Status != "unknown" || j.Threads[0].Archived || f.finished != 0 {
+					t.Fatalf("status %s, archived %v, closes %d", j.Status, j.Threads[0].Archived, f.finished)
+				}
+				amp.stopped, amp.answer = true, "I ran out of time before finishing."
+				if valid {
+					amp.answer = review
+				}
+				j := maintain()
+				check := f.checks[j.CheckID]
+				output, _ := check["output"].(map[string]any)
+				if valid && (j.Status != "succeeded" || j.Result == nil || len(j.Result.Findings) == 0 || check["conclusion"] != j.Conclusion || output["annotations"] == nil) {
+					t.Fatalf("thread answer not published: %s, conclusion %v, output %v", j.Status, check["conclusion"], output)
+				}
+				if !valid && (j.Status != "failed" || check["conclusion"] != "failure" || output["annotations"] != nil) {
+					t.Fatalf("invalid answer not failed cleanly: %s, conclusion %v", j.Status, check["conclusion"])
+				}
+				// Nothing waits on the owner afterwards.
+				amp.execute = nil
+				if err := s.Rerun(t.Context(), j.ID, "rerun", false); err != nil {
+					t.Fatal(err)
+				}
+				if err := s.Step(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				if got := history(t, s)[0]; got.Status != "succeeded" {
+					t.Fatalf("account did not resume: %s", got.Status)
+				}
+			})
+		}
 	}
 }
 
 func TestStoppedReviewNeverPublishesLateAnswer(t *testing.T) {
 	review, _ := (&fakeAmp{}).Execute(t.Context(), "", reviewMode, Job{}, func(string) error { return nil }, func(string, StreamUsage) {})
-	f, gh := newGitHub(t)
-	amp := &fakeAmp{}
-	var s *Service
-	amp.execute = func(ctx context.Context, _ string, j Job, onThread func(string) error) (string, error) {
-		if err := onThread(testThread); err != nil {
-			return "", err
-		}
-		// The owner cancels; the CLI detaches before a terminal result.
-		if err := s.Cancel(t.Context(), j.ID, false); err != nil {
-			return "", err
-		}
-		<-ctx.Done()
-		return "", errors.Join(errAmbiguous, ctx.Err())
-	}
-	s, _, _, _ = fixtureService(t, "user", amp, gh, semaphore.NewWeighted(4))
-	a := fixtureApp(t, "lox")
-	if err := s.Save(t.Context(), a); err != nil {
-		t.Fatal(err)
-	}
-	deliver(t, s, a, fixturePull("lox/repo", 44), "stop", "pull_request", "opened", nil)
-	if err := s.Step(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if j := history(t, s)[0]; j.Status != "unknown" || !j.Stopped || f.finished != 0 {
-		t.Fatalf("stopped review: %s, stopped %v, closes %d", j.Status, j.Stopped, f.finished)
-	}
-	// The detached thread is stopped at once rather than left to finish.
-	if err := s.Maintain(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	if j := history(t, s)[0]; !j.Threads[0].Archived || f.finished != 0 {
-		t.Fatalf("thread archived %v, closes %d", j.Threads[0].Archived, f.finished)
-	}
-	// It finished with a valid review anyway: close the check, publish nothing.
-	amp.stopped, amp.answer = true, review
-	if err := s.Maintain(t.Context()); err != nil {
-		t.Fatal(err)
-	}
-	j := history(t, s)[0]
-	output, _ := f.checks[j.CheckID]["output"].(map[string]any)
-	if j.Status != "cancelled" || j.Result != nil || f.checks[j.CheckID]["conclusion"] != "cancelled" || output["annotations"] != nil {
-		t.Fatalf("late answer handled as %s, conclusion %v, output %v", j.Status, f.checks[j.CheckID]["conclusion"], output)
+	for _, timeout := range []bool{false, true} {
+		t.Run(fmt.Sprint("timeout-", timeout), func(t *testing.T) {
+			f, gh := newGitHub(t)
+			amp := &fakeAmp{}
+			var s *Service
+			amp.execute = func(ctx context.Context, _ string, j Job, onThread func(string) error) (string, error) {
+				if err := onThread(testThread); err != nil {
+					return "", err
+				}
+				// The owner cancels, or the job deadline passes; the CLI
+				// detaches before a terminal result.
+				if !timeout {
+					if err := s.Cancel(t.Context(), j.ID, false); err != nil {
+						return "", err
+					}
+				}
+				<-ctx.Done()
+				return "", errors.Join(errAmbiguous, ctx.Err())
+			}
+			s, _, _, _ = fixtureService(t, "user", amp, gh, semaphore.NewWeighted(4))
+			a := fixtureApp(t, "lox")
+			if err := s.Save(t.Context(), a); err != nil {
+				t.Fatal(err)
+			}
+			deliver(t, s, a, fixturePull("lox/repo", 44), "stop", "pull_request", "opened", nil)
+			ctx := t.Context()
+			if timeout {
+				// An expiring parent deadline ends the job as its own timeout does.
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, time.Second)
+				defer cancel()
+			}
+			if err := s.Step(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if j := history(t, s)[0]; j.Status != "unknown" || !j.Stopped || f.finished != 0 {
+				t.Fatalf("stopped review: %s, stopped %v, closes %d", j.Status, j.Stopped, f.finished)
+			}
+			// The detached thread is stopped at once rather than left to finish.
+			if err := s.Maintain(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if j := history(t, s)[0]; !j.Threads[0].Archived || f.finished != 0 {
+				t.Fatalf("thread archived %v, closes %d", j.Threads[0].Archived, f.finished)
+			}
+			// It finished with a valid review anyway: close the check, publish nothing.
+			amp.stopped, amp.answer = true, review
+			if err := s.Maintain(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			j := history(t, s)[0]
+			output, _ := f.checks[j.CheckID]["output"].(map[string]any)
+			if j.Status != "cancelled" || j.Result != nil || f.checks[j.CheckID]["conclusion"] != "cancelled" || output["annotations"] != nil {
+				t.Fatalf("late answer handled as %s, conclusion %v, output %v", j.Status, f.checks[j.CheckID]["conclusion"], output)
+			}
+		})
 	}
 }
 

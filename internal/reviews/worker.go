@@ -143,7 +143,12 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 			return
 		}
 		if ctx.Err() != nil {
-			shutdown, stopped := errors.Is(context.Cause(ctx), context.Canceled), errors.Is(context.Cause(ctx), errStopped)
+			// Only an explicit stop and the job deadline decide the review.
+			// Anything else ended the worker: a deploy cancels it, and a
+			// failure elsewhere in Run cancels it with that error as the cause.
+			cause := context.Cause(ctx)
+			stopped := errors.Is(cause, errStopped)
+			shutdown := !stopped && !errors.Is(cause, context.DeadlineExceeded)
 			// A timeout may still publish a saved first review; nothing else
 			// that a stop or timeout ended may publish later.
 			keepFirst := j.Phase == "escalating" && j.Result != nil && !stopped
