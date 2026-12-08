@@ -205,7 +205,7 @@ func TestPolicyProposalRunningAndQueuedOperations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := g.proposePolicies(t.Context(), policyInput{Changes: []policyChange{{Connection: "notes", Default: "allow", Tools: map[string]string{"notes.write": "require_approval"}}}})
+	result, err := g.proposePolicies(t.Context(), policyInput{Changes: []policyChange{{Connection: "notes", Default: "allow"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestPolicyProposalRunningAndQueuedOperations(t *testing.T) {
 
 func TestPolicyProposalCapacity(t *testing.T) {
 	g, _, _ := fixture(t)
-	in := policyInput{Changes: []policyChange{{Connection: "notes", Default: "allow", Tools: map[string]string{"notes.write": "require_approval"}}}}
+	in := policyInput{Changes: []policyChange{{Connection: "notes", Default: "allow"}}}
 	for range 32 {
 		if _, err := g.proposePolicies(t.Context(), in); err != nil {
 			t.Fatal(err)
@@ -261,7 +261,7 @@ func TestCatalogueSaveConsumesPolicyProposals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.proposePolicies(t.Context(), policyInput{Changes: []policyChange{{Connection: "notes", Default: "allow", Tools: map[string]string{"notes.write": "require_approval"}}}}); err != nil {
+	if _, err := g.proposePolicies(t.Context(), policyInput{Changes: []policyChange{{Connection: "notes", Default: "allow"}}}); err != nil {
 		t.Fatal(err)
 	}
 	g.mu.Lock()
