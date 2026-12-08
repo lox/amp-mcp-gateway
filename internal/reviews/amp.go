@@ -63,6 +63,8 @@ var (
 	errCancelled = errors.New("Amp review cancelled")
 	// errStopped is the cause of an explicit job stop, as opposed to shutdown.
 	errStopped = errors.New("review stopped")
+	// ErrFinishing means a stop arrived after the review began recording its outcome.
+	ErrFinishing = errors.New("review is finishing; refresh to see its outcome")
 	// errTimedOut is the cause of a job reaching its own time limit.
 	errTimedOut = errors.New("review timed out")
 	// errUnauthorized means the integration was paused or reconfigured.

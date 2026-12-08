@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"math"
@@ -232,6 +233,9 @@ func (g *Gateway) registerReviews(mux *http.ServeMux) {
 		switch r.PathValue("action") {
 		case "cancel":
 			err = g.Reviews.Cancel(r.Context(), r.PathValue("id"), r.PostForm.Get("acknowledge") == "on")
+			if errors.Is(err, reviews.ErrFinishing) {
+				message = "This review is already finishing and can no longer be stopped. Refresh to see its outcome."
+			}
 		case "close-check":
 			err = g.Reviews.CloseCheck(r.Context(), r.PathValue("id"))
 			message = "Could not close the GitHub check. It may already be closed or the repository is no longer approved; refresh to see its state."

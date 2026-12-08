@@ -67,25 +67,47 @@ func (s *Service) recoverLaunch(ctx context.Context, gh *githubSession, key stri
 		}
 		return nil
 	}
-	message := "Amp did not start this review: no thread was created. Rerun it once the cause is fixed."
-	if !closed {
-		// Checkpoint first: a lost close is confirmed on a later pass, not resent.
-		if err := s.checkpoint(ctx, j, "finishing"); err != nil {
-			if errors.Is(err, errUnauthorized) {
-				return nil // Paused or reconfigured: write nothing to GitHub.
-			}
-			return err
-		}
-		closing := *j
-		closing.Result = nil
-		if err := gh.finish(ctx, closing, "failure", message); err != nil {
-			if !errors.Is(err, errGitHubRejected) {
-				return nil
-			}
-			message = err.Error()
-		}
+	conclusion, message := "failure", "Amp did not start this review: no thread was created. Rerun it once the cause is fixed."
+	if j.Stopped {
+		conclusion, message = "cancelled", "Review stopped or timed out before Amp started it."
 	}
-	j.Status, j.Error, j.Completed = "failed", message, time.Now().Unix()
+	if closed {
+		j.Status, j.Error, j.Completed = "failed", message, time.Now().Unix()
+		if j.Stopped {
+			j.Status = "cancelled"
+		}
+		return s.update(ctx, j)
+	}
+	return s.recoverClose(ctx, gh, j, conclusion, message)
+}
+
+const exhausted = "Restart recovery attempts exhausted"
+
+// recoverClose closes a review's check with a conclusion and never findings,
+// then records the matching outcome. It checkpoints first, so a lost close is
+// confirmed on a later pass rather than resent, and writes nothing to GitHub
+// once the integration is paused or reconfigured.
+func (s *Service) recoverClose(ctx context.Context, gh *githubSession, j *Job, conclusion, message string) error {
+	if err := s.checkpoint(ctx, j, "finishing"); err != nil {
+		if errors.Is(err, errUnauthorized) {
+			return nil
+		}
+		return err
+	}
+	status := "failed"
+	if conclusion == "cancelled" {
+		status = "cancelled"
+	}
+	closing := *j
+	closing.Result = nil
+	if err := gh.finish(ctx, closing, conclusion, message); err != nil {
+		if !errors.Is(err, errGitHubRejected) {
+			return nil
+		}
+		// Definite rejection: the check stays open, so record a failure.
+		status, message = "failed", err.Error()
+	}
+	j.Status, j.Error, j.Completed = status, message, time.Now().Unix()
 	return s.update(ctx, j)
 }
 
@@ -104,24 +126,7 @@ func (s *Service) recoverAnswer(ctx context.Context, gh *githubSession, key stri
 	}
 	result, err := ParseResult(text)
 	if err != nil {
-		// Checkpoint first: a lost close is confirmed on a later pass, not resent.
-		if err := s.checkpoint(ctx, j, "finishing"); err != nil {
-			if errors.Is(err, errUnauthorized) {
-				return true, nil // Paused or reconfigured: write nothing to GitHub.
-			}
-			return true, err
-		}
-		message := "The review was interrupted, and its thread ended without a valid review. Rerun it."
-		closing := *j
-		closing.Result = nil
-		if err := gh.finish(ctx, closing, "failure", message); err != nil {
-			if !errors.Is(err, errGitHubRejected) {
-				return true, nil
-			}
-			message = err.Error()
-		}
-		j.Status, j.Error, j.Completed = "failed", message, time.Now().Unix()
-		return true, s.update(ctx, j)
+		return true, s.recoverClose(ctx, gh, j, "failure", "The review was interrupted, and its thread ended without a valid review. Rerun it.")
 	}
 	changed, err := gh.changed(ctx, *j)
 	if err != nil {
@@ -141,10 +146,10 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 	if !authorized {
 		return nil
 	}
-	if j.Phase == "preflight" {
-		j.Status = "queued"
+	if j.Phase == "preflight" && (j.Attempts < 3 || j.CheckID == 0) {
+		j.Status, j.Error, j.Completed = "queued", "", 0
 		if j.Attempts >= 3 {
-			j.Status, j.Error, j.Completed = "failed", "Restart recovery attempts exhausted", time.Now().Unix()
+			j.Status, j.Error, j.Completed = "failed", exhausted, time.Now().Unix()
 		}
 		return s.update(ctx, j)
 	}
@@ -170,13 +175,15 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 				break
 			}
 		}
-		if j.CheckID != 0 && !j.Stopped { // No Amp dispatch occurred before this checkpoint.
-			j.Status = "queued"
-			if j.Attempts >= 3 {
-				j.Status = "unknown"
-			}
+		if j.CheckID != 0 && !j.Stopped && j.Attempts < 3 { // No Amp dispatch occurred before this checkpoint.
+			j.Status, j.Error, j.Completed = "queued", "", 0
 			return s.update(ctx, j)
 		}
+	}
+	// Out of attempts before anything was dispatched: close the known check
+	// rather than leave the account paused on it.
+	if (j.Phase == "preflight" || j.Phase == "creating_check") && j.CheckID != 0 && !j.Stopped {
+		return s.recoverClose(ctx, gh, j, "failure", exhausted)
 	}
 	if j.CheckID == 0 {
 		return nil
@@ -276,27 +283,11 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 			j.Status, j.Phase, j.Error, j.Completed = "succeeded", "completed", "", time.Now().Unix()
 			return s.update(ctx, j)
 		}
-		// Checkpoint first: a lost close is confirmed below on a later pass
-		// rather than resent.
-		j.Phase = "finishing"
-		if err := s.update(ctx, j); err != nil {
-			return err
-		}
-		status, message := "cancelled", "PR closed, draft or superseded during review; Amp thread confirmed stopped."
+		message := "PR closed, draft or superseded during review; Amp thread confirmed stopped."
 		if j.Stopped {
 			message = "Review stopped or timed out; Amp thread confirmed stopped."
 		}
-		closing := *j
-		closing.Result = nil
-		if err := gh.finish(ctx, closing, "cancelled", message); err != nil {
-			if !errors.Is(err, errGitHubRejected) {
-				return nil
-			}
-			// Definite rejection: the check stays open, so record a failure.
-			status, message = "failed", err.Error()
-		}
-		j.Status, j.Error, j.Completed = status, message, time.Now().Unix()
-		return s.update(ctx, j)
+		return s.recoverClose(ctx, gh, j, "cancelled", message)
 	}
 	if (j.Phase == "publishing" || j.Phase == "completed") && j.Result != nil && check.Conclusion == j.Conclusion {
 		j.Status, j.Phase, j.Error, j.Completed = "succeeded", "completed", "", time.Now().Unix()

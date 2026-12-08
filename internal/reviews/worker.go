@@ -98,6 +98,8 @@ func (s *Service) Step(ctx context.Context) error {
 	var stop atomic.Bool
 	s.activeID, s.activeCancel = j.ID, func() { stop.Store(true); cancelCause(errStopped) }
 	j.Status, j.Phase = "running", "preflight"
+	// An earlier interrupted attempt's end and message no longer apply.
+	j.Completed, j.Error = 0, ""
 	j.Attempts++
 	j.Attempted = time.Now().UnixNano()
 	if j.Started == 0 {
@@ -147,6 +149,8 @@ func (s *Service) review(ctx context.Context, a App, j *Job, stop *atomic.Bool) 
 	j.Escalation = nil
 	status, message := "failed", "Review could not complete. Inspect its gateway history before rerunning."
 	var gh *githubSession
+	// rejected means GitHub definitely refused the publication: do not resend.
+	rejected := false
 	defer func() {
 		finishCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
@@ -188,7 +192,15 @@ func (s *Service) review(ctx context.Context, a App, j *Job, stop *atomic.Bool) 
 		}
 		// If publishing might have succeeded, do not overwrite it or replay
 		// annotations. Leave a visible unknown outcome for recovery/operator.
-		if status != "unknown" && j.CheckID != 0 && gh != nil {
+		// A requeued attempt already has a check, which it must close even if
+		// it ended before opening its own GitHub session.
+		if status != "unknown" && j.CheckID != 0 && !rejected && gh == nil {
+			var err error
+			if gh, err = s.github.session(finishCtx, a, j.Repository); err != nil && !errors.Is(err, errGitHubRejected) {
+				status, message = "unknown", "Could not reach GitHub to close the review's check; recovery closes it."
+			}
+		}
+		if status != "unknown" && j.CheckID != 0 && !rejected && gh != nil {
 			conclusion := "failure"
 			if status == "cancelled" {
 				conclusion = "cancelled"
@@ -486,11 +498,11 @@ func (s *Service) review(ctx context.Context, a App, j *Job, stop *atomic.Bool) 
 		status, message = "unknown", "GitHub result publication outcome unknown; annotations will not be replayed."
 		if errors.Is(err, errGitHubRejected) {
 			status, message = "failed", err.Error()
-			gh = nil // Do not resend a rejected publication in the finalizer.
+			rejected = true
 		}
 		return
 	}
-	j.Status, j.Completed, j.Phase = "succeeded", time.Now().Unix(), "completed"
+	j.Status, j.Completed, j.Phase, j.Error = "succeeded", time.Now().Unix(), "completed", ""
 	if err := s.update(ctx, j); err != nil {
 		j.Status = "unknown"
 		status = "unknown"
@@ -654,7 +666,7 @@ func (s *Service) Cancel(ctx context.Context, id string, acknowledge bool) error
 	}
 	if s.activeID == id {
 		if s.activeCancel == nil {
-			return errors.New("review is finishing; refresh to see its outcome")
+			return ErrFinishing
 		}
 		s.activeCancel()
 		return nil

@@ -123,14 +123,7 @@ func (s *Service) Webhook(w http.ResponseWriter, r *http.Request) {
 		// a subsequently reopened PR or a newer head based on arrival order.
 	case "check_run":
 		if event.Action == "rerequested" && event.Check.App.ID == a.AppID {
-			old, getErr := s.get(r.Context(), event.Check.ExternalID)
-			if getErr != nil {
-				// The TypeScript service used numeric IDs. Prefix imported IDs
-				// with this authenticated App, never search another tenant/App.
-				if id, e := strconv.ParseInt(event.Check.ExternalID, 10, 64); e == nil && id > 0 {
-					old, getErr = s.get(r.Context(), "legacy-"+a.ID+"-"+strconv.FormatInt(id, 10))
-				}
-			}
+			old, getErr := s.checkJob(r.Context(), a, event.Check.ExternalID)
 			if getErr != nil || old.RepositoryID != event.Repository.ID || old.Repository != strings.ToLower(event.Repository.FullName) {
 				http.Error(w, "check is not owned by this integration", 403)
 				return
@@ -153,20 +146,35 @@ func (s *Service) Webhook(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusAccepted)
 }
 
+// checkJob finds the review a check names. The TypeScript service used
+// numeric IDs: prefix imported IDs with this authenticated App, never
+// searching another tenant or App.
+func (s *Service) checkJob(ctx context.Context, a App, external string) (Job, error) {
+	j, err := s.get(ctx, external)
+	if err != nil {
+		if id, e := strconv.ParseInt(external, 10, 64); e == nil && id > 0 {
+			j, err = s.get(ctx, "legacy-"+a.ID+"-"+strconv.FormatInt(id, 10))
+		}
+	}
+	return j, err
+}
+
+// rerunSuite is called with s.mu held. It releases the lock while it reads
+// the suite from GitHub, so slow requests never block the account's worker
+// or owner actions, then revalidates the integration before enqueueing.
 func (s *Service) rerunSuite(ctx context.Context, a App, repository string, repositoryID, suite int64, delivery string) error {
-	gh, err := s.github.session(ctx, a, repository)
+	s.mu.Unlock()
+	checks, err := s.suiteChecks(ctx, a, repository, suite)
+	s.mu.Lock()
 	if err != nil {
 		return err
 	}
-	var response struct {
-		Checks []checkRun `json:"check_runs"`
-	}
-	if err := gh.request(ctx, "GET", fmt.Sprintf("/check-suites/%d/check-runs?filter=all&per_page=100", suite), nil, &response); err != nil {
-		return err
+	if current, ok := s.config.resolve(a.ID, a.InstallationID, repository); !ok || current.binding() != a.binding() {
+		return errors.New("review configuration changed")
 	}
 	latest := map[int]Job{}
-	for _, check := range response.Checks {
-		j, err := s.get(ctx, check.ExternalID)
+	for _, check := range checks {
+		j, err := s.checkJob(ctx, a, check.ExternalID)
 		if err != nil || check.App.ID != a.AppID || j.App != a.ID || j.CheckID != check.ID || j.RepositoryID != repositoryID {
 			continue
 		}
@@ -177,7 +185,33 @@ func (s *Service) rerunSuite(ctx context.Context, a App, repository string, repo
 	for number, j := range latest {
 		// One delivery can rerun several pull requests; each keeps its own
 		// idempotency key so a redelivery reruns none twice.
-		err = errors.Join(err, s.rerun(ctx, j.ID, fmt.Sprintf("%s/%d", delivery, number), false, j.CheckID, a.ID))
+		// A redelivery finds already-queued reruns; only other errors count.
+		if e := s.rerun(ctx, j.ID, fmt.Sprintf("%s/%d", delivery, number), false, j.CheckID, a.ID); !errors.Is(e, store.ErrReviewConflict) {
+			err = errors.Join(err, e)
+		}
 	}
 	return err
+}
+
+// suiteChecks lists every check run in a suite, or fails rather than return
+// a partial list.
+func (s *Service) suiteChecks(ctx context.Context, a App, repository string, suite int64) ([]checkRun, error) {
+	gh, err := s.github.session(ctx, a, repository)
+	if err != nil {
+		return nil, err
+	}
+	var checks []checkRun
+	for page := 1; page <= 10; page++ {
+		var response struct {
+			Checks []checkRun `json:"check_runs"`
+		}
+		if err := gh.request(ctx, "GET", fmt.Sprintf("/check-suites/%d/check-runs?filter=all&per_page=100&page=%d", suite, page), nil, &response); err != nil {
+			return nil, err
+		}
+		checks = append(checks, response.Checks...)
+		if len(response.Checks) < 100 {
+			return checks, nil
+		}
+	}
+	return nil, errors.New("check suite has more than 1,000 check runs")
 }

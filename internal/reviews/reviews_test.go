@@ -22,6 +22,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -116,6 +117,8 @@ type fakeGitHub struct {
 	rejectCreate, rejectPublish int
 	// bigFile adds a file with this many added lines to the comparison.
 	bigFile int
+	// suitePadding lists this many other Apps' checks before ours in a suite.
+	suitePadding int
 }
 
 func fixturePull(repo string, id int64) pull {
@@ -236,10 +239,15 @@ func newGitHub(t *testing.T) (*fakeGitHub, *GitHub) {
 			write(f.checks[id])
 		case parts[2] == "check-suites":
 			checks := []map[string]any{}
+			for i := range f.suitePadding {
+				checks = append(checks, map[string]any{"id": 900000 + i, "external_id": "other", "app": map[string]int64{"id": 1}})
+			}
 			for _, c := range f.checks {
 				checks = append(checks, c)
 			}
-			write(map[string]any{"check_runs": checks})
+			page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+			start := min(max(page-1, 0)*100, len(checks))
+			write(map[string]any{"check_runs": checks[start:min(start+100, len(checks))]})
 		case parts[2] == "commits":
 			checks := []map[string]any{}
 			if r.URL.Query().Get("filter") == "all" {
@@ -1274,8 +1282,43 @@ func TestDeployAfterCheckCreationRequeuesWithSameCheck(t *testing.T) {
 	if err := s.Step(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if got := history(t, s)[0]; got.Status != "succeeded" || got.CheckID != j.CheckID || f.created != 1 {
-		t.Fatalf("rerun: %s, check %d, created %d", got.Status, got.CheckID, f.created)
+	if got := history(t, s)[0]; got.Status != "succeeded" || got.CheckID != j.CheckID || f.created != 1 || got.Error != "" || got.Completed == 0 {
+		t.Fatalf("rerun: %s (%q), check %d, created %d", got.Status, got.Error, got.CheckID, f.created)
+	}
+}
+
+func TestDeployInterruptionsExhaustedCloseKnownCheck(t *testing.T) {
+	f, gh := newGitHub(t)
+	amp := &fakeAmp{}
+	s, _, _, _ := fixtureService(t, "user", amp, gh, semaphore.NewWeighted(4))
+	a := fixtureApp(t, "lox")
+	if err := s.Save(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, s, a, fixturePull("lox/repo", 44), "deploy", "pull_request", "opened", nil)
+	// Every attempt is interrupted after its check exists, before dispatch.
+	for attempt := 1; attempt <= 3; attempt++ {
+		shutdown, deploy := context.WithCancel(t.Context())
+		amp.onProject = deploy
+		if err := s.Step(shutdown); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Maintain(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	j := history(t, s)[0]
+	if j.Status != "failed" || j.Attempts != 3 || f.created != 1 || f.checks[j.CheckID]["conclusion"] != "failure" {
+		t.Fatalf("exhausted review: %s after %d attempts, created %d, conclusion %v", j.Status, j.Attempts, f.created, f.checks[j.CheckID]["conclusion"])
+	}
+	// The account is not left paused behind it.
+	amp.onProject = nil
+	deliver(t, s, a, fixturePull("lox/repo", 44), "next", "pull_request", "reopened", nil)
+	if err := s.Step(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := history(t, s)[0]; got.Status != "succeeded" {
+		t.Fatalf("account still paused: %s", got.Status)
 	}
 }
 
@@ -1301,8 +1344,14 @@ func TestRerunAllChecksRerunsLatestReview(t *testing.T) {
 	if got := deliver(t, s, a, p, "other-app", "check_suite", "rerequested", suite(a.AppID+1)); got != 202 || len(history(t, s)) != 1 {
 		t.Fatalf("foreign suite: %d, %d reviews", got, len(history(t, s)))
 	}
+	// Our check is on the suite's second page.
+	f.suitePadding = 150
 	if got := deliver(t, s, a, p, "rerun-all", "check_suite", "rerequested", suite(a.AppID)); got != 202 {
 		t.Fatalf("rerun all: %d", got)
+	}
+	// A redelivery finds the rerun already queued and is still accepted.
+	if got := deliver(t, s, a, p, "rerun-all", "check_suite", "rerequested", suite(a.AppID)); got != 202 || len(history(t, s)) != 2 {
+		t.Fatalf("redelivery: %d, %d reviews", got, len(history(t, s)))
 	}
 	if err := s.Step(t.Context()); err != nil {
 		t.Fatal(err)
