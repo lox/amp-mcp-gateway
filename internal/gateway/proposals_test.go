@@ -303,3 +303,47 @@ func TestPolicyProposalShowsInactiveToolsEffectivePolicy(t *testing.T) {
 		t.Fatalf("inactive tool's effective change not shown: %d %s", w.Code, w.Body.String())
 	}
 }
+
+func TestPolicyProposalMatchesToolsByConnection(t *testing.T) {
+	g, s, b := fixture(t)
+	g.cfg.AmpUserID = "verified-user"
+	definition := &jsintegration.Definition{Origin: "https://api.example.com", Source: `export function write(a) {return a}`, Tools: []jsintegration.Tool{{Name: "write", Handler: "write", Description: "Write", InputSchema: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}}}}
+	g.cfg.Connections = append(g.cfg.Connections, upstream.Connection{ID: "js", BearerToken: "fake-token", JavaScript: definition})
+	// An inactive JavaScript tool saved first shares an ID with the active
+	// notes tool, which is blocked.
+	inactive := Tool{ID: "notes.write", Connection: "js", Name: "write", Description: "Write", InputSchema: definition.Tools[0].InputSchema, Policy: "require_approval", Artifact: "stale"}
+	g.cfg.Tools[0].Policy = "deny"
+	g.cfg.Tools = append([]Tool{inactive}, g.cfg.Tools...)
+	var err error
+	if g, err = New(g.cfg, s, b); err != nil {
+		t.Fatal(err)
+	}
+	if g.tools["notes.write"].Connection != "notes" {
+		t.Fatal("fixture: the notes tool is not the active one")
+	}
+	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, cookie := adminUI(t, g, m)
+	ctx := withAmpIdentity(t.Context(), ampIdentity{UserID: "verified-user", ThreadID: "T-01a0b6d8-e50f-7723-941c-60bca63723ba"})
+	result, err := g.proposePolicies(ctx, policyInput{Changes: []policyChange{{Connection: "notes", Tools: map[string]string{"notes.write": "allow"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(result.ReviewURL)
+	if w := formRequest(h, cookie, "GET", u.Path, nil); w.Code != 200 || !strings.Contains(w.Body.String(), "<strong>Block → Allow</strong>") {
+		t.Fatalf("permission increase not shown: %d %s", w.Code, w.Body.String())
+	}
+	if w := formRequest(h, cookie, "POST", u.Path+"/apply", nil); w.Code != 303 {
+		t.Fatalf("apply: %d %s", w.Code, w.Body.String())
+	}
+	for _, tool := range g.cfg.Tools {
+		if tool.ID == "notes.write" && tool.Connection == "js" && tool.Policy != "require_approval" {
+			t.Fatalf("other connection's tool changed to %s", tool.Policy)
+		}
+		if tool.ID == "notes.write" && tool.Connection == "notes" && tool.Policy != "allow" {
+			t.Fatalf("proposed tool not applied: %s", tool.Policy)
+		}
+	}
+}
