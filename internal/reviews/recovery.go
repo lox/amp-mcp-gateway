@@ -146,6 +146,11 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 	if !authorized {
 		return nil
 	}
+	// Workers before c250259 stored a requeued attempt that already had a
+	// check as preflight; recover it as the check phase it really is.
+	if j.Phase == "preflight" && j.CheckID != 0 {
+		j.Phase = "creating_check"
+	}
 	if j.Phase == "preflight" {
 		j.Status, j.Error, j.Completed = "queued", "", 0
 		if j.Attempts >= 3 {

@@ -201,12 +201,16 @@ func (s *Service) suiteChecks(ctx context.Context, a App, repository string, sui
 		return nil, err
 	}
 	var checks []checkRun
-	for page := 1; page <= 10; page++ {
+	// An eleventh page is read only to confirm the tenth was the last.
+	for page := 1; page <= 11; page++ {
 		var response struct {
 			Checks []checkRun `json:"check_runs"`
 		}
 		if err := gh.request(ctx, "GET", fmt.Sprintf("/check-suites/%d/check-runs?filter=all&per_page=100&page=%d", suite, page), nil, &response); err != nil {
 			return nil, err
+		}
+		if page == 11 && len(response.Checks) > 0 {
+			break
 		}
 		checks = append(checks, response.Checks...)
 		if len(response.Checks) < 100 {

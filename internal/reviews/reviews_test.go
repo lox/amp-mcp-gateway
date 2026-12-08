@@ -1327,13 +1327,19 @@ func TestRequeuedReviewStoppedBeforeDispatchIsNotRerun(t *testing.T) {
 	f.mu.Lock()
 	f.onToken = nil
 	f.mu.Unlock()
-	if j := history(t, s)[0]; j.Status != "unknown" || !j.Stopped {
+	j := history(t, s)[0]
+	if j.Status != "unknown" || !j.Stopped {
 		t.Fatalf("stopped attempt: %s (%s), stopped %v", j.Status, j.Error, j.Stopped)
+	}
+	// Workers before this fix stored the same attempt as preflight.
+	j.Phase = "preflight"
+	if err := s.update(t.Context(), &j); err != nil {
+		t.Fatal(err)
 	}
 	if err := s.Maintain(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	j := history(t, s)[0]
+	j = history(t, s)[0]
 	if j.Status != "cancelled" || f.checks[j.CheckID]["conclusion"] != "cancelled" || f.created != 1 {
 		t.Fatalf("cancelled review: %s, conclusion %v, created %d", j.Status, f.checks[j.CheckID]["conclusion"], f.created)
 	}
@@ -1396,8 +1402,8 @@ func TestRerunAllChecksRerunsLatestReview(t *testing.T) {
 	if got := deliver(t, s, a, p, "other-app", "check_suite", "rerequested", suite(a.AppID+1)); got != 202 || len(history(t, s)) != 1 {
 		t.Fatalf("foreign suite: %d, %d reviews", got, len(history(t, s)))
 	}
-	// Our check is on the suite's second page.
-	f.suitePadding = 150
+	// Our check is the last of exactly 1,000, on the suite's tenth page.
+	f.suitePadding = 999
 	if got := deliver(t, s, a, p, "rerun-all", "check_suite", "rerequested", suite(a.AppID)); got != 202 {
 		t.Fatalf("rerun all: %d", got)
 	}
