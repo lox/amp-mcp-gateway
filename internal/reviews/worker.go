@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
@@ -88,12 +89,14 @@ func (s *Service) Step(ctx context.Context) error {
 		s.mu.Unlock()
 		return err
 	}
-	timeoutCtx, cancelTimeout := context.WithTimeout(ctx, time.Duration(j.TimeoutMinutes)*time.Minute)
+	// Each cause is this job's own: a parent's deadline or error is a shutdown.
+	timeoutCtx, cancelTimeout := context.WithTimeoutCause(ctx, jobTimeout(j), errTimedOut)
 	jobCtx, cancelCause := context.WithCancelCause(timeoutCtx)
 	// activeCancel is an explicit stop: owner cancellation, revoked
-	// configuration or a superseded PR. Shutdown and timeout lack this cause.
-	cancel := func() { cancelCause(errStopped); cancelTimeout() }
-	s.activeID, s.activeCancel = j.ID, cancel
+	// configuration or a superseded PR. A context keeps only its first cause,
+	// so stop also records a stop that arrives after a shutdown.
+	var stop atomic.Bool
+	s.activeID, s.activeCancel = j.ID, func() { stop.Store(true); cancelCause(errStopped) }
 	j.Status, j.Phase = "running", "preflight"
 	j.Attempts++
 	j.Attempted = time.Now().UnixNano()
@@ -102,11 +105,19 @@ func (s *Service) Step(ctx context.Context) error {
 	}
 	err = s.update(ctx, &j)
 	s.mu.Unlock()
-	defer func() { cancel(); s.mu.Lock(); s.activeID, s.activeCancel = "", nil; s.mu.Unlock() }()
+	defer func() {
+		cancelCause(nil)
+		cancelTimeout()
+		s.mu.Lock()
+		if s.activeID == j.ID {
+			s.activeID, s.activeCancel = "", nil
+		}
+		s.mu.Unlock()
+	}()
 	if err != nil {
 		return err
 	}
-	if err := s.review(jobCtx, a, &j); err != nil {
+	if err := s.review(jobCtx, a, &j, &stop); err != nil {
 		return err
 	}
 	// Archive a published review straight away: its orb otherwise keeps
@@ -132,23 +143,29 @@ func (s *Service) checkpoint(ctx context.Context, j *Job, phase string) error {
 	return s.update(ctx, j)
 }
 
-func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) {
+func (s *Service) review(ctx context.Context, a App, j *Job, stop *atomic.Bool) (persistErr error) {
 	j.Escalation = nil
 	status, message := "failed", "Review could not complete. Inspect its gateway history before rerunning."
 	var gh *githubSession
 	defer func() {
 		finishCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
 		defer cancel()
+		// From here a stop cannot change the outcome, so Cancel must not
+		// report one: it tells the owner the review is finishing instead.
+		s.mu.Lock()
+		stopped := stop.Load()
+		if s.activeID == j.ID {
+			s.activeCancel = nil
+		}
+		s.mu.Unlock()
 		if j.Status == "succeeded" {
 			return
 		}
 		if ctx.Err() != nil {
-			// Only an explicit stop and the job deadline decide the review.
+			// Only an explicit stop and this job's deadline decide the review.
 			// Anything else ended the worker: a deploy cancels it, and a
 			// failure elsewhere in Run cancels it with that error as the cause.
-			cause := context.Cause(ctx)
-			stopped := errors.Is(cause, errStopped)
-			shutdown := !stopped && !errors.Is(cause, context.DeadlineExceeded)
+			shutdown := !stopped && !errors.Is(context.Cause(ctx), errTimedOut)
 			// A timeout may still publish a saved first review; nothing else
 			// that a stop or timeout ended may publish later.
 			keepFirst := j.Phase == "escalating" && j.Result != nil && !stopped
@@ -158,7 +175,8 @@ func (s *Service) review(ctx context.Context, a App, j *Job) (persistErr error) 
 				// recovery requeues undispatched work and publishes a review once
 				// its threads stop. Unless explicitly stopped, likewise keep a
 				// saved first review recoverable.
-				if shutdown && j.Phase != "creating_check" {
+				// A check whose creation failed definitely stays closed.
+				if shutdown && (j.Phase != "creating_check" || j.CheckID != 0) {
 					status, message = "unknown", "Interrupted by a gateway restart; recovery finishes the review once its threads stop."
 				} else if keepFirst {
 					status, message = "unknown", "Interrupted during the second review; recovery publishes the first review once its threads stop."
@@ -559,6 +577,9 @@ func (s *Service) Maintain(ctx context.Context) error {
 	return nil
 }
 
+// jobTimeout is a review's own time limit. A variable only so tests can shorten it.
+var jobTimeout = func(j Job) time.Duration { return time.Duration(j.TimeoutMinutes) * time.Minute }
+
 // Amp allows about 60 usage reads per hour per user, shared with anything else
 // using the execution key, so a failed read waits rather than giving up.
 var usageRetries = []time.Duration{15 * time.Minute, time.Hour, 2 * time.Hour, 4 * time.Hour}
@@ -631,7 +652,10 @@ func (s *Service) Cancel(ctx context.Context, id string, acknowledge bool) error
 	if j.Status != "queued" && j.Status != "running" && !(j.Status == "unknown" && acknowledge) {
 		return fmt.Errorf("review is %s", j.Status)
 	}
-	if s.activeID == id && s.activeCancel != nil {
+	if s.activeID == id {
+		if s.activeCancel == nil {
+			return errors.New("review is finishing; refresh to see its outcome")
+		}
 		s.activeCancel()
 		return nil
 	}

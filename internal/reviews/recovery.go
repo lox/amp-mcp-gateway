@@ -152,8 +152,8 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 	if err != nil {
 		return nil
 	}
-	if j.CheckID == 0 && j.Phase == "creating_check" {
-		for page := 1; page <= 10; page++ {
+	if j.Phase == "creating_check" {
+		for page := 1; j.CheckID == 0 && page <= 10; page++ {
 			var response struct {
 				Checks []checkRun `json:"check_runs"`
 			}
@@ -166,7 +166,7 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 					break
 				}
 			}
-			if j.CheckID != 0 || len(response.Checks) < 100 {
+			if len(response.Checks) < 100 {
 				break
 			}
 		}

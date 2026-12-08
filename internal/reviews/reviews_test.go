@@ -42,6 +42,7 @@ type fakeAmp struct {
 	stopped    bool
 	usageErr   error
 	projectErr error
+	onProject  func()
 	launched   func(titles []string) ([]listedThread, bool, error)
 	answer     string
 	modes      []string
@@ -92,7 +93,12 @@ func (f *fakeAmp) Answer(context.Context, string, string) (string, error) {
 	defer f.mu.Unlock()
 	return f.answer, nil
 }
-func (f *fakeAmp) Project(context.Context, string, string) error { return f.projectErr }
+func (f *fakeAmp) Project(context.Context, string, string) error {
+	if f.onProject != nil {
+		f.onProject()
+	}
+	return f.projectErr
+}
 func (f *fakeAmp) Launched(_ context.Context, _ string, titles []string, _ time.Time) ([]listedThread, bool, error) {
 	if f.launched == nil {
 		return nil, false, nil
@@ -1105,7 +1111,7 @@ func TestRestartMidReviewPublishesThreadAnswer(t *testing.T) {
 	review, _ := (&fakeAmp{}).Execute(t.Context(), "", reviewMode, Job{}, func(string) error { return nil }, func(string, StreamUsage) {})
 	// A deploy cancels the worker; a failure elsewhere in Run cancels it with
 	// that error as the cause. Neither is a timeout or an owner stop.
-	causes := map[string]error{"deploy": nil, "worker-error": errors.New("storage failed")}
+	causes := map[string]error{"deploy": nil, "worker-error": errors.New("storage failed"), "worker-deadline": fmt.Errorf("persist outcome: %w", context.DeadlineExceeded)}
 	for _, valid := range []bool{true, false} {
 		for name, cause := range causes {
 			t.Run(fmt.Sprint(name, "-valid-", valid), func(t *testing.T) {
@@ -1172,23 +1178,37 @@ func TestRestartMidReviewPublishesThreadAnswer(t *testing.T) {
 
 func TestStoppedReviewNeverPublishesLateAnswer(t *testing.T) {
 	review, _ := (&fakeAmp{}).Execute(t.Context(), "", reviewMode, Job{}, func(string) error { return nil }, func(string, StreamUsage) {})
-	for _, timeout := range []bool{false, true} {
-		t.Run(fmt.Sprint("timeout-", timeout), func(t *testing.T) {
+	// An owner cancel, the job's own time limit, and an owner cancel that
+	// arrives after a deploy already ended the worker all stop the review.
+	for _, how := range []string{"cancel", "timeout", "cancel-after-deploy"} {
+		t.Run(how, func(t *testing.T) {
+			if how == "timeout" {
+				defer func(old func(Job) time.Duration) { jobTimeout = old }(jobTimeout)
+				jobTimeout = func(Job) time.Duration { return 500 * time.Millisecond }
+			}
 			f, gh := newGitHub(t)
 			amp := &fakeAmp{}
 			var s *Service
+			shutdown, deploy := context.WithCancel(t.Context())
 			amp.execute = func(ctx context.Context, _ string, j Job, onThread func(string) error) (string, error) {
 				if err := onThread(testThread); err != nil {
 					return "", err
 				}
-				// The owner cancels, or the job deadline passes; the CLI
-				// detaches before a terminal result.
-				if !timeout {
+				if how == "cancel-after-deploy" {
+					deploy()
+					<-ctx.Done()
+				}
+				if how != "timeout" {
 					if err := s.Cancel(t.Context(), j.ID, false); err != nil {
 						return "", err
 					}
 				}
-				<-ctx.Done()
+				// The CLI detaches before a terminal result.
+				select {
+				case <-ctx.Done():
+				case <-time.After(10 * time.Second):
+					return "", errors.New("review was never stopped")
+				}
 				return "", errors.Join(errAmbiguous, ctx.Err())
 			}
 			s, _, _, _ = fixtureService(t, "user", amp, gh, semaphore.NewWeighted(4))
@@ -1197,18 +1217,12 @@ func TestStoppedReviewNeverPublishesLateAnswer(t *testing.T) {
 				t.Fatal(err)
 			}
 			deliver(t, s, a, fixturePull("lox/repo", 44), "stop", "pull_request", "opened", nil)
-			ctx := t.Context()
-			if timeout {
-				// An expiring parent deadline ends the job as its own timeout does.
-				var cancel context.CancelFunc
-				ctx, cancel = context.WithTimeout(ctx, time.Second)
-				defer cancel()
-			}
-			if err := s.Step(ctx); err != nil {
+			if err := s.Step(shutdown); err != nil {
 				t.Fatal(err)
 			}
-			if j := history(t, s)[0]; j.Status != "unknown" || !j.Stopped || f.finished != 0 {
-				t.Fatalf("stopped review: %s, stopped %v, closes %d", j.Status, j.Stopped, f.finished)
+			j := history(t, s)[0]
+			if j.Status != "unknown" || !j.Stopped || len(j.Threads) != 1 || f.finished != 0 {
+				t.Fatalf("stopped review: %s (%s), stopped %v, threads %d, closes %d", j.Status, j.Error, j.Stopped, len(j.Threads), f.finished)
 			}
 			// The detached thread is stopped at once rather than left to finish.
 			if err := s.Maintain(t.Context()); err != nil {
@@ -1222,12 +1236,46 @@ func TestStoppedReviewNeverPublishesLateAnswer(t *testing.T) {
 			if err := s.Maintain(t.Context()); err != nil {
 				t.Fatal(err)
 			}
-			j := history(t, s)[0]
+			j = history(t, s)[0]
 			output, _ := f.checks[j.CheckID]["output"].(map[string]any)
 			if j.Status != "cancelled" || j.Result != nil || f.checks[j.CheckID]["conclusion"] != "cancelled" || output["annotations"] != nil {
 				t.Fatalf("late answer handled as %s, conclusion %v, output %v", j.Status, f.checks[j.CheckID]["conclusion"], output)
 			}
 		})
+	}
+}
+
+func TestDeployAfterCheckCreationRequeuesWithSameCheck(t *testing.T) {
+	f, gh := newGitHub(t)
+	shutdown, deploy := context.WithCancel(t.Context())
+	// A deploy lands while the project is confirmed, after the check exists
+	// and before anything is dispatched to Amp.
+	amp := &fakeAmp{onProject: deploy}
+	s, _, _, _ := fixtureService(t, "user", amp, gh, semaphore.NewWeighted(4))
+	a := fixtureApp(t, "lox")
+	if err := s.Save(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, s, a, fixturePull("lox/repo", 44), "deploy", "pull_request", "opened", nil)
+	if err := s.Step(shutdown); err != nil {
+		t.Fatal(err)
+	}
+	j := history(t, s)[0]
+	if j.Status != "unknown" || j.CheckID == 0 || f.finished != 0 {
+		t.Fatalf("interrupted review: %s (%s), check %d, closes %d", j.Status, j.Error, j.CheckID, f.finished)
+	}
+	if err := s.Maintain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := history(t, s)[0]; got.Status != "queued" || got.CheckID != j.CheckID {
+		t.Fatalf("not requeued with its check: %s, check %d", got.Status, got.CheckID)
+	}
+	amp.onProject = nil
+	if err := s.Step(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := history(t, s)[0]; got.Status != "succeeded" || got.CheckID != j.CheckID || f.created != 1 {
+		t.Fatalf("rerun: %s, check %d, created %d", got.Status, got.CheckID, f.created)
 	}
 }
 
