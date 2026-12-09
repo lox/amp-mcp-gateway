@@ -1,0 +1,1819 @@
+[
+  {
+    "pr_key": "AA-Factory_aafactory-prototype_17-a1978cb7",
+    "candidate_findings": [
+      {
+        "file": "aafactory/src/tests/test_chat/test_mock_chat.py",
+        "start_line": 13,
+        "end_line": 39,
+        "message": "[medium] Test calls its own mock, not `send_request_to_llm`: In `aafactory.chat.interface`, `send_request_to_open_ai` is the imported fetcher helper. The chat function is `send_request_to_llm`. The test replaces `send_request_to_open_ai` with an AsyncMock whose side effect appends to CHAT_HISTORY and returns a fixed tuple. It then awaits `chat_interface.send_request_to_open_ai(...)`, which is that same mock, and asserts the mock's output. No production code runs: prompt building, the elevenlabs/zonos branching, video generation and the CHAT_HISTORY update are all skipped. The test passes no matter how `send_request_to_llm` behaves, so it gives false confidence about the chat-history behavior the linked issue is about. Suggested fix: Patch the external calls (`send_request_to_open_ai` returning a text string, `send_request_to_elevenlabs`/`send_request_to_zonos`, `send_request_to_generate_video`). Then call `chat_interface.send_request_to_llm(...)` and assert on its return value, the CHAT_HISTORY it produces, and which voice mock was awaited.",
+        "status": "matched_tp",
+        "matched_golden_index": 1,
+        "covered_golden_indices": [
+          1
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "high",
+        "golden_category": "testing",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "high",
+        "result_category": "testing"
+      },
+      {
+        "file": "aafactory/src/tests/test_chat/test_mock_chat.py",
+        "start_line": 2,
+        "end_line": 33,
+        "message": "[medium] Avatar loader patch has no effect; the real DB is read: Line 2 binds `_load_avatar_infos_for_chat` to the real function at import time. `mocker.patch(\"aafactory.chat.interface._load_avatar_infos_for_chat\")` only replaces the module attribute, so the call on line 33 still runs the real loader. That loader opens TinyDB at DB_PATH (creating the file if it's missing) and calls `.get(\"avatar_name\")` on a settings row that can be None. On a clean checkout or in CI this raises AttributeError. Otherwise the test depends on whatever is in the developer's local DB. Suggested fix: Call `chat_interface._load_avatar_infos_for_chat()` so the patched attribute is used, or skip the loader and pass the avatar tuple straight to the function under test.",
+        "status": "matched_tp",
+        "matched_golden_index": 2,
+        "covered_golden_indices": [
+          2
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "high",
+        "golden_category": "testing",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "high",
+        "result_category": "testing"
+      },
+      {
+        "file": "aafactory/src/tests/test_chat/test_mock_chat.py",
+        "start_line": 5,
+        "end_line": 6,
+        "message": "[medium] pytest-mock and pytest-asyncio not declared as dependencies: The test needs the `mocker` fixture (pytest-mock) and `@pytest.mark.asyncio` (pytest-asyncio). Neither is in pyproject's dev dependencies or in poetry.lock as an installed package. With a plain `poetry install`, pytest reports that the `mocker` fixture is missing, or skips or fails the async test as unsupported. The test only passes in environments where someone installed these plugins by hand. Suggested fix: Add `pytest-mock` and `pytest-asyncio` to `[tool.poetry.group.dev.dependencies]` and update poetry.lock.",
+        "status": "matched_tp",
+        "matched_golden_index": 0,
+        "covered_golden_indices": [
+          0
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "high",
+        "golden_category": "reliability",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "high",
+        "result_category": "reliability"
+      },
+      {
+        "file": "aafactory/src/tests/test_chat/test_mock_chat.py",
+        "start_line": 29,
+        "end_line": 29,
+        "message": "[low] No Zonos test despite the PR description: The description says there are two tests, one for elevenlabs and one for zonos. Only one test exists, and it hardcodes `elevenlabs`. The `zonos` branch of `send_request_to_llm` has no coverage. Suggested fix: Parametrize the corrected test over `elevenlabs` and `zonos`, and assert that the matching voice function mock was awaited.",
+        "status": "matched_tp",
+        "matched_golden_index": 6,
+        "covered_golden_indices": [
+          6
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "testing",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "testing"
+      }
+    ]
+  },
+  {
+    "pr_key": "AY2526S2-CS2103T-W14-3_tp_152-e0a9ce03",
+    "candidate_findings": [
+      {
+        "file": "src/main/java/seedu/address/storage/JsonSerializableAddressBook.java",
+        "start_line": 29,
+        "end_line": 29,
+        "message": "[low] Order of merged notes can change after a restart: In memory, notes are kept in a `LinkedHashMap`, so when several notes fall on the same day (for example a note for 2026-03-24 and an every-Tuesday note) they are shown in the order they were added. When saving and loading, the notes go through a `HashMap`. After a restart, the merged planner note can list the same notes in a different order than the user saw before. Suggested fix: Use `new LinkedHashMap<>()` for `notes` in `JsonSerializableAddressBook` so the order survives saving and loading. Alternatively, sort the matching entries in a fixed order inside `updatePlannerNote`.",
+        "status": "matched_tp",
+        "matched_golden_index": 3,
+        "covered_golden_indices": [
+          3
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "low",
+        "golden_category": "reliability",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "low",
+        "result_category": "reliability"
+      }
+    ]
+  },
+  {
+    "pr_key": "DisciplinedSoftware_Codebase-Conversion_1-4b46d68c",
+    "candidate_findings": [
+      {
+        "file": "fortran_to_rust/benchmarker.py",
+        "start_line": 185,
+        "end_line": 186,
+        "message": "[high] Rust benchmark never calls the converted function: The Rust benchmark template comments out the call (`// {fn_lower}(...);  // uncomment once the Rust signature is known`) and only times `black_box(&array)` in a loop. `rust_ms` therefore measures an empty loop, and `speedup = fortran_ms / rust_ms` reports huge, made-up \"Rust is N× faster\" numbers. If the empty loop rounds to 0.000000 ms, it shows N/A instead. Either way, the performance section of the report and the final summary are meaningless. Suggested fix: Emit a real call, wrapped in `unsafe { }` the same way the accuracy example is, so it works with `pub unsafe fn`. Pass `black_box` on the inputs and output. If the call does not compile, report the benchmark as unavailable rather than giving a timing.",
+        "status": "matched_tp",
+        "matched_golden_index": 37,
+        "covered_golden_indices": [
+          37
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      },
+      {
+        "file": "fortran_to_rust/test_harness.py",
+        "start_line": 556,
+        "end_line": 560,
+        "message": "[high] Fortran and Rust print FUNCTION outputs in a different order: For `routine_kind == 'function'`, the Fortran driver adds the result `WRITE` after all the array print loops (line 471). The Rust FN template prints `_result` first and the arrays after it. For DDOT, DASUM, DNRM2 and IDAMAX, the outputs are compared index by index, so the return value is compared against an array element and the elements are shifted. A correct translation is reported as an accuracy FAIL, and the reported error values are wrong. Suggested fix: Print the outputs in the same order on both sides. For example, move `println!(\"{:.15e}\", _result as f64);` below `{rust_prints}` in `_RUST_EXAMPLE_TEMPLATE_FN`.",
+        "status": "matched_tp",
+        "matched_golden_index": 43,
+        "covered_golden_indices": [
+          43
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      },
+      {
+        "file": "fortran_to_rust/test_harness.py",
+        "start_line": 756,
+        "end_line": 769,
+        "message": "[high] Accuracy is reported as passed when no comparison ran: If no comparison is recorded in `errors`, `passed` is set to `fortran_ok_count > 0`. That covers several cases: the Rust example failed to build, the crate build failed so `crate_dir` was None, the output lengths differed, or both outputs were empty (for example DROTG, whose outputs are scalars and are never printed). In all of these, the function is marked passed. The Markdown and HTML reports show ✅ based only on `a.passed`, and non-interactive mode prints ✅ too. A conversion that does not compile or gives the wrong shape of output is presented as numerically verified. Suggested fix: Return `passed=False`, or a separate not-verified state that the reporters show as N/A, whenever `errors` is empty. Treat a length mismatch and empty output as failures.",
+        "status": "matched_tp",
+        "matched_golden_index": 7,
+        "covered_golden_indices": [
+          7
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "low",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "low",
+        "result_category": "correctness"
+      },
+      {
+        "file": "fortran_to_rust/strategies/hybrid.py",
+        "start_line": 215,
+        "end_line": 233,
+        "message": "[high] Default Hybrid f2c path emits an empty stub or uncompilable Rust: `_c_to_rust` drops every line that starts with `/*`. f2c writes subroutine prototypes as `/* Subroutine */ int dgemm_(...)`, so `in_body` never becomes true and DGEMM, the main demo target, becomes an empty `pub unsafe fn`. For functions such as DDOT (`doublereal ddot_(...)`), the C body goes through `_translate_c_line`, which adds `// TODO: verify` to raw C statements (`--dx;`, `goto L20;`, extra braces). That cannot compile. The devcontainer installs f2c, so this is the default path, and the result is still marked `success=True`. Suggested fix: Until a real C-to-Rust step exists, use the typed `_direct_fortran_to_rust` stub. Otherwise, run `quick_check` on the f2c-derived output and fall back to the direct stub if it fails, and set `success=False` or add a warning when the body is a stub.",
+        "status": "matched_tp",
+        "matched_golden_index": 3,
+        "covered_golden_indices": [
+          3
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "high",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "high",
+        "result_category": "correctness"
+      },
+      {
+        "file": "fortran_to_rust/strategies/llm_first.py",
+        "start_line": 100,
+        "end_line": 107,
+        "message": "[high] LLM-First returns success with code that does not compile, and the rule fallback never runs: After the repair rounds run out, the strategy still returns `success=True` with the source that failed to compile. The Hybrid fallback runs only when the LLM is unavailable or raises an error, not when compilation fails, which goes against the strategy's \"rule fallback\" design. `scaffold_crate` puts every module into one `lib.rs`, so one broken module makes `cargo build` fail. `build_ok=False` then skips the accuracy and benchmark checks for every function in the run. Suggested fix: If the last `quick_check` failed, either call `self._fallback.convert(routine)` or return `success=False`. Exclude modules that do not compile from `rust_sources` so the other functions still build. The Agentic strategy has the same gap, at agentic.py:141.",
+        "status": "matched_tp",
+        "matched_golden_index": 40,
+        "covered_golden_indices": [
+          40
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      },
+      {
+        "file": "fortran_to_rust/strategies/agentic.py",
+        "start_line": 133,
+        "end_line": 139,
+        "message": "[high] Agentic idiomisation output is shipped without a compile check: The polish pass runs after the compile-repair loop and replaces `rust_source` with the LLM's rewrite, and that rewrite is never compiled. The polish prompt does not ask for a top-level `pub fn {name}` or `u8` character arguments, and `_ensure_top_level_pub_fn` is not applied. Code that compiled can be swapped for code that does not, or that renames or wraps the function. That breaks the whole crate build. Suggested fix: Run `quick_check` on the polished source and keep it only if it compiles (and apply `_ensure_top_level_pub_fn`). Otherwise keep the version that was already checked.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "high",
+        "classifier_category": "correctness",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "high",
+        "result_category": "correctness"
+      },
+      {
+        "file": "fortran_to_rust/strategies/hybrid.py",
+        "start_line": 86,
+        "end_line": 89,
+        "message": "[high] Hybrid LLM polish output is used without stripping fences or compile-checking: `polish_unsafe_rust` output replaces the source directly. Unlike the other strategies, it is not passed through `_strip_fences`, and it is not compile-checked. LLMs often wrap code in markdown fences anyway, which is why `_strip_fences` exists. A fenced reply writes an invalid `.rs` file and makes the whole crate fail. This path runs for strategy 3 whenever an LLM key exists, and it is also the fallback for strategies 1 and 2. Suggested fix: Apply `_strip_fences` and `_ensure_top_level_pub_fn` to `polished`. Accept it only if `quick_check` passes.",
+        "status": "matched_tp",
+        "matched_golden_index": 42,
+        "covered_golden_indices": [
+          42
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      },
+      {
+        "file": "fortran_to_rust/test_harness.py",
+        "start_line": 395,
+        "end_line": 396,
+        "message": "[medium] Character arguments are always 'N', which makes about half of BLAS fail in the reference: Every CHARACTER argument gets `'N'`. That value is invalid for UPLO, SIDE and DIAG, so routines such as DSYMV, DSYR*, DTRMV/DTRSV, DTBMV, DTPMV, DSYMM, DSYRK, DTRMM and DTRSM (including dsymm and dtrsm in the 10-function sample) call XERBLA. XERBLA prints a message and STOPs, the float parse fails, and the routine is reported as \"No tests completed\". The accuracy check cannot test these routines at all. Suggested fix: Pick a valid value for each argument by name: UPLO='U', SIDE='L', DIAG='N', TRANS*='N'. Use the same values in the Rust example and the benchmark drivers.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "medium",
+        "classifier_category": "testing",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "medium",
+        "result_category": "testing"
+      },
+      {
+        "file": "fortran_to_rust/llm_client.py",
+        "start_line": 175,
+        "end_line": 177,
+        "message": "[medium] GitHub token is sent to any LLM_BASE_URL endpoint: With the default `github_models` provider, the key is found automatically from `gh auth token` or the Copilot `hosts.json`. Meanwhile, `base_url` follows `LLM_BASE_URL`, and `.env` in the current directory sets it automatically. A user who sets `LLM_BASE_URL` (for example, for a local or third-party server) without changing the provider sends their GitHub OAuth token as a Bearer header to that host. Suggested fix: Only use credentials found from gh or the Copilot store when `base_url` is the GitHub Models endpoint. Otherwise require an explicit `LLM_API_KEY`.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "medium",
+        "classifier_category": "security",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "medium",
+        "result_category": "security"
+      },
+      {
+        "file": "fortran_to_rust/fetcher.py",
+        "start_line": 120,
+        "end_line": 120,
+        "message": "[medium] GitHub raw URL uses uppercase filenames that do not exist: Files in Reference-LAPACK `BLAS/SRC` have lowercase names (`dgemm.f`, `lsame.f`). Raw URLs are case-sensitive, so `{fn.upper()}.f` always returns 404. The \"more reliable\" primary source never works, and every fetch falls back to netlib over plain http, or to the tarball or the embedded copy. Suggested fix: Use `f\"{fn}.f\"` (lowercase) for the GitHub raw URL.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "medium",
+        "classifier_category": "reliability",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "medium",
+        "result_category": "reliability"
+      },
+      {
+        "file": "convert.py",
+        "start_line": 36,
+        "end_line": 42,
+        "message": "[low] convert.py .env loader keeps quotes and stops the client loader from stripping them: convert.py fills `os.environ` from `.env` without removing quotes. `LLMClient._load_dotenv` would strip them, but it skips keys that already exist. As a result, `LLM_API_KEY=\"...\"` is sent with literal quotes and authentication fails. Suggested fix: Remove the duplicate loader in convert.py and rely on `_load_dotenv`, or strip the quotes the same way it does.",
+        "status": "matched_tp",
+        "matched_golden_index": 0,
+        "covered_golden_indices": [
+          0
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      }
+    ]
+  },
+  {
+    "pr_key": "Marvell-Consulting_statswales-frontend_626-30ba27a5",
+    "candidate_findings": []
+  },
+  {
+    "pr_key": "NCATSTranslator_translator-ingests_336-efb31e9c",
+    "candidate_findings": [
+      {
+        "file": "src/translator_ingest/ingests/gtopdb/gtopdb.py",
+        "start_line": 411,
+        "end_line": 413,
+        "message": "[critical] `break` ends the whole transform loop, dropping every later record: `transform_ingest_all` handles all records in one `for record in data:` loop and returns one KnowledgeGraph at the end. The new \"not applicable\" branches call `break`. These fire for Allosteric modulator + Neutral/None, Antagonist + Partial agonist, Fusion protein + Binding, Type None + Binding/Competitive, and Subunit-specific + Mixed. `break` leaves the loop instead of skipping the record, so the first such row (Allosteric modulator/Neutral rows exist in the real data) cuts the output short. All nodes and edges for the rest of interactions.csv are lost. The ingest still finishes without an error, so the truncation is invisible. Suggested fix: Replace every `print(\"not applicable\"); break` with `continue`, or drop those actions from the trigger lists. Add a small pytest that feeds a skipped row followed by a valid row and asserts the valid row's edges are emitted.",
+        "status": "matched_tp",
+        "matched_golden_index": 0,
+        "covered_golden_indices": [
+          0
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "high",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "high",
+        "result_category": "correctness"
+      },
+      {
+        "file": "src/translator_ingest/ingests/gtopdb/gtopdb.py",
+        "start_line": 528,
+        "end_line": 530,
+        "message": "[critical] `break` in the Antagonist, Fusion protein, Type None and Subunit-specific branches also truncates output: These branches have the same problem as the Allosteric one. Antagonist + Partial agonist (line 530), Fusion protein + Binding (710), Type None + Binding/Competitive (925) and Subunit-specific + Mixed (1063) each stop processing of all remaining records instead of skipping one row. Suggested fix: Use `continue` instead of `break` in each branch.",
+        "status": "novel_tp",
+        "covered_golden_indices": [
+          0
+        ],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "high",
+        "classifier_category": "correctness",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "high",
+        "result_category": "correctness"
+      },
+      {
+        "file": "src/translator_ingest/ingests/gtopdb/gtopdb.py",
+        "start_line": 257,
+        "end_line": 257,
+        "message": "[high] 'Agnoist' typo drops or mis-maps the main agonist records: The action lists contain `'Agnoist'`, but the data and the `elif record[\"Action\"] == \"Agonist\"` branches use `'Agonist'`, so those branches never run. (1) Type=Agonist + Action=Agonist matches no branch now that the old fallback branch is gone, so these rows are silently dropped. (2) Type=Allosteric modulator + Action=Agonist is dropped the same way. (3) Type=Activator + Action=Agonist falls into the 'not in list' branch, which no longer handles Agonist. It emits an affects/regulates edge with `causal_mechanism_qualifier=None` and no directly_physically_interacts_with edge. Compared with the base revision, this removes a large share of agonist edges or leaves them under-qualified. Suggested fix: Change `'Agnoist'` to `'Agonist'` in the activator, agonist and allosteric modulator lists (lines 167, 257, 331).",
+        "status": "matched_tp",
+        "matched_golden_index": 1,
+        "covered_golden_indices": [
+          1,
+          2,
+          3
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      },
+      {
+        "file": "src/translator_ingest/ingests/gtopdb/gtopdb.py",
+        "start_line": 167,
+        "end_line": 167,
+        "message": "[high] Activator list has the same 'Agnoist' typo: Activator + Agonist rows go to the fallback branch. They get an edge with no causal mechanism and lose the direct physical interaction edge that the spreadsheet mapping requires. Suggested fix: Change `'Agnoist'` to `'Agonist'`.",
+        "status": "novel_tp",
+        "covered_golden_indices": [
+          1
+        ],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "high",
+        "classifier_category": "correctness",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "high",
+        "result_category": "correctness"
+      },
+      {
+        "file": "src/translator_ingest/ingests/gtopdb/gtopdb.py",
+        "start_line": 100,
+        "end_line": 104,
+        "message": "[medium] Joining PubMed IDs can create empty `PMID:` publications: Koza's CSV reader returns missing values as empty strings, which `x.dropna()` keeps. When a group mixes rows with and without a PubMed ID, `\"|\".join` produces strings like `\"|12345\"` or `\"123||456\"`. Splitting these at line 148 yields an empty token, which becomes an invalid `PMID:` CURIE on the edge. Identical PMIDs from merged rows are also repeated. Suggested fix: Inside the agg, filter out empty values and dedupe, e.g. `lambda x: \"|\".join(sorted({p for v in x.dropna() for p in str(v).split(\"|\") if p.strip()}))`.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "medium",
+        "classifier_category": "correctness",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      }
+    ]
+  },
+  {
+    "pr_key": "PaulStSmith_figlet-comment-generator_32-1d0b6642",
+    "candidate_findings": [
+      {
+        "file": ".github/workflows/publish-vscode-extension.yml",
+        "start_line": 8,
+        "end_line": 9,
+        "message": "[medium] Narrowed publish path filters skip releases for shipped non-source changes: The `publish-vscode-extension.yml` trigger used to be `FIGLet.VSCodeExtension/**` and is now only `**/*.ts` and `**/*.tsx`. A merged PR that only touches `package.json` (commands, settings schema, activation events, dependency bumps), `package-lock.json` (security updates), README or marketplace text, webview CSS/HTML, or bundled `.flf` fonts will no longer publish. The other workflows changed the same way: `FIGLet/**/*.cs` skips the embedded `fonts/small.flf` and `FIGLet.csproj` version or target changes. `FIGPrint/**/*.cs` skips `.csproj` changes. `publish-vs-extension.yml` skips `.xaml`, `.vsixmanifest` and `.csproj`. `FIGLet.Python/**/*.py` skips `pyproject.toml`. `FIGLet.TS/**/*.ts` skips `package.json`. The workflows' own files were also dropped from the triggers. Shipped changes can sit unpublished until someone notices and runs `workflow_dispatch` by hand. Suggested fix: Go back to the directory-wide globs (for example `FIGLet.VSCodeExtension/**`). If some files really must be excluded, use explicit `!` negation patterns for docs and similar files instead of an extension allow-list.",
+        "status": "matched_tp",
+        "matched_golden_index": 3,
+        "covered_golden_indices": [
+          3
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "reliability",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "reliability"
+      }
+    ]
+  },
+  {
+    "pr_key": "PierreJanineh_TechDebtMCP_135-16a54f0f",
+    "candidate_findings": [
+      {
+        "file": "src/core/customRulesEngine.ts",
+        "start_line": 137,
+        "end_line": 137,
+        "message": "[medium] Length and flag caps do not prevent ReDoS, yet the PR closes the ReDoS issue: `validatePattern` and `executePattern` now cap pattern length at 1,000 characters and allow only the flags `gimsuy`. Neither limit stops catastrophic backtracking. A 6-character pattern such as `(a+)+$` or `(\\w+\\s?)*$` passes validation and runs synchronously with `RegExp.exec` on every line. The 500,000-character input cap also doesn't help: `executePattern` matches line by line, and one line of about 30–40 `a` characters followed by `!` is enough to block the Node event loop for seconds to minutes. That hangs the whole MCP server. The PR marks #127 as closed and the docs present these limits as a ReDoS guard, so the real exposure stays hidden. Suggested fix: Add a real backtracking mitigation. Options: reject nested quantifiers with a safe-regex check, run matching in a worker with a timeout, or use a linear-time engine such as re2. If that is out of scope, drop the claim that ReDoS is fixed and keep #127 open.",
+        "status": "matched_fp",
+        "matched_golden_index": 16,
+        "covered_golden_indices": [
+          16,
+          17
+        ],
+        "golden_tp_fp": "fp",
+        "golden_severity": "medium",
+        "golden_category": "security",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "fp",
+        "result_severity": "medium",
+        "result_category": "security"
+      },
+      {
+        "file": "src/core/customRulesEngine.ts",
+        "start_line": 266,
+        "end_line": 272,
+        "message": "[low] Flag normalization copied in validatePattern and executePattern: The strip, dedupe, and default-to-`g` logic appears twice: once in `executePattern` and again in `validatePattern`. The comment says validation must compile with the same flags that execution uses. If one copy changes and the other does not, validation can accept patterns that fail at runtime, or reject patterns that would run. Suggested fix: Move the logic into one private static `normalizeFlags(flags?: string): string` helper and call it from both places.",
+        "status": "matched_tp",
+        "matched_golden_index": 7,
+        "covered_golden_indices": [
+          7
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "low",
+        "golden_category": "maintainability",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "low",
+        "result_category": "maintainability"
+      }
+    ]
+  },
+  {
+    "pr_key": "allan-mobley-jr_gimmes_468-e1477f8b",
+    "candidate_findings": [
+      {
+        "file": "src/gimmes/strategy/staleness.py",
+        "start_line": 79,
+        "end_line": 79,
+        "message": "[high] Volume floor is always met, so the staleness filter never skips anything: `check_staleness` only receives candidates that already passed `filter_markets`. That filter requires `volume_24h or volume >= scanner.min_volume`, which defaults to 100 and uses the same fallback expression. So `volume >= volume_floor` (10) is true for every candidate, `new_count` is reset to 0 on every cycle, and no market ever reaches the threshold. The filter now skips nothing, including markets with no trading at all: when `volume_24h` is 0, the code compares lifetime `volume`, a cumulative snapshot that is never 0 once a market has traded. The PR expects the filter to drop truly idle markets, but it skips none under the default config. The unit tests pass only because they call `check_staleness` directly with volumes below 10. Suggested fix: Measure activity from this cycle, not from a cumulative snapshot. For example, treat a market as active when `volume_24h > 0` with no fallback to lifetime `volume`, or when the stored volume or open interest went up since the last cycle (`volume > entry['volume']`). Also add a test that runs `filter_markets` and then `check_staleness` with default config and confirms an idle market is eventually skipped.",
+        "status": "matched_tp",
+        "matched_golden_index": 4,
+        "covered_golden_indices": [
+          4
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      }
+    ]
+  },
+  {
+    "pr_key": "ardevd_jadx-collaboration_3-853179dc",
+    "candidate_findings": [
+      {
+        "file": "src/main/kotlin/uk/oshawk/jadx/collaboration/Plugin.kt",
+        "start_line": 44,
+        "end_line": 44,
+        "message": "[high] Pull/push are not serialized: each trigger starts its own thread: The PR says it replaces ad-hoc threads with a shared single-thread executor, but all four entry points still call `kotlin.concurrent.thread { ... }`. The old code ran on the EDT, which serialized operations as a side effect. Now two quick clicks, or a pull and a push close together, run `pull()` and `push()` at the same time. Both read and write `repository.local` and the remote repository file, run the pre-pull and post-push scripts at the same time, and mutate the shared `JadxCodeData` comment and rename lists. The last writer overwrites the other operation's changes, so updates are lost and the local and remote repositories can get out of sync. Suggested fix: Add the executor the description promises: `private val backgroundExecutor = Executors.newSingleThreadExecutor { r -> Thread(r, \"$ID-background\").apply { isDaemon = true } }`. Submit all four actions to it, for example `backgroundExecutor.submit { pull() }`.",
+        "status": "matched_tp",
+        "matched_golden_index": 0,
+        "covered_golden_indices": [
+          0
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "high",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "high",
+        "result_category": "correctness"
+      },
+      {
+        "file": "src/main/kotlin/uk/oshawk/jadx/collaboration/Plugin.kt",
+        "start_line": 572,
+        "end_line": 575,
+        "message": "[high] Deferred project update lets the next operation turn freshly pulled items into deletions: `pull()` and `push()` now call `writeLocalRepository` and then only queue `localRepositoryToProject` with `uiRun` (`invokeLater` when called off the EDT). Until that queued update runs, the on-disk local repository has the remote items but the project does not. The next operation starts with `projectToLocalRepository`. Its merge marks every local-repository item that is missing from the project as deleted (`oldLocalRepositoryItem!!.deleted(updatedVersionVector)`) with a bumped version vector. A push then sends those deletions to the remote and wipes collaborators' renames and comments. Because there is no serialization this is easy to hit, and a single-thread executor alone would still leave the window open, because the EDT update is not awaited. Suggested fix: Wait for the project update before the operation counts as finished. Run `localRepositoryToProject` with `SwingUtilities.invokeAndWait` (or a synchronous call when already on the EDT), then show the info dialog asynchronously. That way the next queued operation always sees an up-to-date project.",
+        "status": "matched_tp",
+        "matched_golden_index": 3,
+        "covered_golden_indices": [
+          3
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "high",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "high",
+        "result_category": "correctness"
+      }
+    ]
+  },
+  {
+    "pr_key": "brexhq_CrabTrap_15-5ef0884c",
+    "candidate_findings": [
+      {
+        "file": "web/src/components/AuditTrail.tsx",
+        "start_line": 105,
+        "end_line": 105,
+        "message": "[medium] Expanded rows keep stale details after the entry finishes: `entryDetails[detailKey]` is filled once and never cleared or refreshed. After that, `detailEntry` replaces the list entry for the response status, response headers and body, error, and LLM fields in the expanded panel. Audit rows are written before the response arrives and filled in later by `UpdateResponse`. If someone expands a request that is still running or waiting for approval, the panel keeps the empty response and status from that moment, even after a list refetch shows a newer summary row. Before this change, the panel used the list entry directly, so it updated whenever the list did. Suggested fix: Drop or refetch the cached detail when it no longer matches the list entry, for example when `response_status`, `duration_ms` or `decision` differ. Or skip the cache while `response_status` is 0. A simpler option is to fetch again each time the row is expanded.",
+        "status": "matched_tp",
+        "matched_golden_index": 21,
+        "covered_golden_indices": [
+          21
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      },
+      {
+        "file": "internal/admin/api.go",
+        "start_line": 325,
+        "end_line": 329,
+        "message": "[medium] Every list request now also runs an unbounded COUNT(*): `handleAuditLog` now calls `a.reader.Count` before every page fetch. That includes the default unfiltered view and every 'load more'. `Count` runs `SELECT COUNT(*) FROM audit_log` with only the user's filters. On a busy gateway the audit table only grows, so this scans the whole matching set on each request. The page query itself is bounded by `LIMIT`. This works against the PR's goal of a lighter list endpoint, and a failed count now turns the whole list into a 500. Suggested fix: Work out `has_more` by asking for `limit+1` rows and returning `limit` of them, and drop the exact `total`. If the UI needs a total, cap it (for example count over a `LIMIT`ed subquery) or compute it only on the first page.",
+        "status": "matched_tp",
+        "matched_golden_index": 19,
+        "covered_golden_indices": [
+          19
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "performance",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "performance"
+      }
+    ]
+  },
+  {
+    "pr_key": "brianc_node-postgres_3650-b922f0dd",
+    "candidate_findings": [
+      {
+        "file": "packages/pg/lib/client.js",
+        "start_line": 709,
+        "end_line": 737,
+        "message": "[medium] Queries hit by query_timeout never publish error/asyncEnd on pg:query: When `readTimeout` is set, `Client.query` saves the original callback as `queryCallback` and replaces `query.callback` with a wrapper that clears the timer. The new tracing code then swaps in the traced callback (line 728). If the timer fires, its handler calls `queryCallback(error)` directly, which skips the traced callback, and then sets `query.callback = () => {}`. The traced callback is never called, so subscribers never get `error`, `asyncStart`, or `asyncEnd` for that query. Any span opened in `start` stays open. Services that use `query_timeout` (common in production) will build up open spans and report no error for exactly the slow queries they most need to see. Suggested fix: Install the traced callback before the timeout wrapper captures `query.callback`, so the timeout handler's `queryCallback(error)` goes through `tracedCb`. One way is to move the tracing setup above the `if (readTimeout)` block. Add a unit test that uses `query_timeout` and checks that `error` and `asyncEnd` fire.",
+        "status": "matched_tp",
+        "matched_golden_index": 0,
+        "covered_golden_indices": [
+          0
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      },
+      {
+        "file": "packages/pg-pool/index.js",
+        "start_line": 219,
+        "end_line": 227,
+        "message": "[low] pg:pool:connect traced function only assigns the callback, so pool work runs outside its context: `traceCallback` publishes `start` and `end`, and runs any bound stores, only while the traced function runs. Here that function only does `response.callback = tracedCb`. The real work (`newClient` → `client.connect`, waiting in the pending queue) happens after `traceCallback` returns, outside the pool span's async context. As a result, `pg:connection` spans from new pool clients do not nest under `pg:pool:connect`, and `end` fires right away, before any acquisition work has happened. Suggested fix: Wrap the rest of `connect()` (the queueing and `newClient` logic) in the traced function, and return `result` afterwards. Then the pool span is active while the pool acquires or creates the client.",
+        "status": "matched_tp",
+        "matched_golden_index": 3,
+        "covered_golden_indices": [
+          3
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      }
+    ]
+  },
+  {
+    "pr_key": "cmik_apilix_12-0c34439a",
+    "candidate_findings": [
+      {
+        "file": "client/src/utils/snapshotEngine.ts",
+        "start_line": 43,
+        "end_line": 44,
+        "message": "[high] Snapshot files grow without limit; one is written after every edit: After every debounced save (300 ms after any edit, and at every launch), the store writes a full copy of the workspace to `snapshots/{id}.json`. `createSnapshot` trims only the `history.json` index to 50 entries (`slice(0, MAX_SNAPSHOTS)`). It never deletes the snapshot files that fall out of the index. Each file holds every collection, environment and cookie. With normal editing, the userData folder keeps growing (thousands of files, possibly gigabytes), and every save does extra disk work. Suggested fix: In `createSnapshot`, after computing `updated`, delete the snapshot files for entries past `MAX_SNAPSHOTS` with `StorageDriver`/`deleteFile`. Also skip the snapshot when the data matches the latest one, or take snapshots far less often than every 300 ms save.",
+        "status": "matched_tp",
+        "matched_golden_index": 20,
+        "covered_golden_indices": [
+          20
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "reliability",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "reliability"
+      },
+      {
+        "file": "client/src/store.tsx",
+        "start_line": 650,
+        "end_line": 670,
+        "message": "[high] Open tabs are no longer saved or restored across restarts: The old provider saved `tabSession` (open tabs and the active tab) to localStorage and rebuilt the tabs at startup. The new persistence effect writes only `WorkspaceData`, which has no tab fields. `HYDRATE_WORKSPACE` never restores tabs. The migration also drops the legacy `tabSession` and then deletes the legacy key. After upgrading, every user loses their open tabs on every restart. Suggested fix: Add the tab session (tab refs plus `activeTabId`) to the saved workspace data or a per-workspace file. Rebuild it in `HYDRATE_WORKSPACE`/`SWITCH_WORKSPACE` the way the removed initializer did, and carry `legacy.tabSession` through the migration.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "high",
+        "classifier_category": "correctness",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "high",
+        "result_category": "correctness"
+      },
+      {
+        "file": "client/src/utils/sync/s3Adapter.ts",
+        "start_line": 28,
+        "end_line": 37,
+        "message": "[high] S3 sync (the default provider) always fails: `s3Adapter` calls `window.electronAPI.getPresignedUrl`. Neither `preload.js` nor `main.js` exposes or handles it, so every push or pull throws \"S3 presigned URL generation requires Electron\", even inside Electron. The adapter also reads `config.keyId` and `config.secret`, but the Sync tab saves the credentials as `accessKeyId` and `secretAccessKey`. So even with an IPC handler, the credentials would arrive as undefined. The Sync tab opens with S3 selected, so this is the first option users try. Suggested fix: Either add a `get-presigned-url` IPC handler in `main.js`, expose it in `preload.js`, and use the same field names in `PROVIDER_FIELDS` and the adapter; or remove the S3 provider from the UI until it is implemented.",
+        "status": "matched_tp",
+        "matched_golden_index": 19,
+        "covered_golden_indices": [
+          19
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "high",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "high",
+        "result_category": "correctness"
+      },
+      {
+        "file": "server/index.js",
+        "start_line": 1096,
+        "end_line": 1096,
+        "message": "[high] Git sync gets stuck when the remote already has history: `ensureRepo` runs `git init` on a fresh local repo, and push commits on top of an empty branch. If the remote already has commits (for example a GitHub repo created with a README, or a second device that pushed first), the push is rejected as non-fast-forward. The following `git pull remote branch --no-rebase` then fails with \"refusing to merge unrelated histories\". The local repo stays in that state, so push and pull for the workspace fail every time until the user manually deletes `userData/git-sync/workspaces/{id}`. Suggested fix: When the local repo is new, fetch the remote branch first and base the local branch on it (`fetch` then `checkout -B branch FETCH_HEAD` when it exists). Or pass `--allow-unrelated-histories` on pull, and fetch and merge before committing on push.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "medium",
+        "classifier_category": "reliability",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "medium",
+        "result_category": "reliability"
+      },
+      {
+        "file": "client/src/components/WorkspaceManagerModal.tsx",
+        "start_line": 277,
+        "end_line": 277,
+        "message": "[high] Sync credentials are stored in plain text: The comments in the code and in the adapters say tokens and AWS secrets are \"stored encrypted\", and the PR adds `encryptValue`/`decryptValue` backed by `safeStorage`. Neither function is ever called. `saveConfig` passes the raw form fields to `writeSyncConfig`, which writes them in plain text to `userData/sync-config.json` and also to localStorage (`apilix_sync_config`). Git tokens, AWS secret keys and JWTs then sit unencrypted on disk, where other local software or backups can read them. Suggested fix: In `saveConfig`/`writeSyncConfig`, encrypt fields marked `secret` with `encryptValue`, and decrypt them in `readSyncConfig`. Don't mirror secret fields into localStorage.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "high",
+        "classifier_category": "security",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "high",
+        "result_category": "security"
+      },
+      {
+        "file": "client/src/utils/syncEngine.ts",
+        "start_line": 49,
+        "end_line": 50,
+        "message": "[medium] Sync conflict detection never runs: `pull` reports a conflict only when `syncConfig.lastSynced` is set. Every caller in the Sync tab builds `{ workspaceId, provider, config: fields }` without `lastSynced`, and nothing ever saves it. So `localTs` is always null, no `ConflictError` is ever thrown, and the keep-local/keep-remote UI never shows. Pull always replaces local data, and push always overwrites the remote, without warning. Even if `lastSynced` were set, the code compares RFC 1123 `Last-Modified` strings with ISO strings by plain string order, which gives wrong answers. Suggested fix: Save `lastSynced` after each successful push or pull, pass it in `SyncConfig`, and compare parsed dates (`Date.parse`) instead of raw strings.",
+        "status": "matched_tp",
+        "matched_golden_index": 3,
+        "covered_golden_indices": [
+          3,
+          4
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "high",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "high",
+        "result_category": "correctness"
+      },
+      {
+        "file": "client/src/store.tsx",
+        "start_line": 642,
+        "end_line": 642,
+        "message": "[medium] A failure during storage setup leaves the app on \"Loading…\" forever: Nothing renders until `storageReady` is true, and only `HYDRATE_WORKSPACE` sets it. `init()` is called without a try/catch. In Electron, `writeManifest`/`writeWorkspace` let IPC write errors through (for example a permission or disk-full error, or a userData path that `assertInsideUserData` rejects). The promise then rejects silently, and the user is left on a permanent loading screen with no error message. Suggested fix: Wrap `init()` in try/catch. On failure, still dispatch `HYDRATE_WORKSPACE` with an in-memory default workspace (or show an error), so the app becomes usable.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "medium",
+        "classifier_category": "reliability",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "medium",
+        "result_category": "reliability"
+      },
+      {
+        "file": "client/src/store.tsx",
+        "start_line": 649,
+        "end_line": 668,
+        "message": "[medium] Edits made just before a workspace switch are lost: The save effect runs on a 300 ms debounce, and its cleanup clears the pending timer. When `SWITCH_WORKSPACE`/`CREATE_WORKSPACE` changes `activeWorkspaceId` inside that window, the pending save for the old workspace is cancelled. The next run saves the new workspace instead. The last changes to the old workspace are never written to disk. Suggested fix: Before switching, save the current workspace data for the old ID in the switch handlers. Or have the effect cleanup save immediately when `activeWorkspaceId` changes, instead of just cancelling.",
+        "status": "matched_tp",
+        "matched_golden_index": 6,
+        "covered_golden_indices": [
+          6
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "high",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "high",
+        "result_category": "correctness"
+      },
+      {
+        "file": "server/package.json",
+        "start_line": 17,
+        "end_line": 17,
+        "message": "[medium] Server lockfile and package.json no longer match: `server/package-lock.json` now lists `bcryptjs` and `jsonwebtoken` as root dependencies, but `server/package.json` declares neither (it adds only `simple-git`). `npm ci` refuses to install with a mismatched lockfile, and `npm install` will drop the packages again. The description claims these dependencies were added for `server/team/*`, but that directory does not exist, so they are also unused. Suggested fix: Remove `bcryptjs`/`jsonwebtoken` from the lockfile (regenerate it from `package.json`), or declare them in `package.json` if code that uses them is actually added.",
+        "status": "matched_tp",
+        "matched_golden_index": 0,
+        "covered_golden_indices": [
+          0
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "high",
+        "golden_category": "reliability",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "high",
+        "result_category": "reliability"
+      }
+    ]
+  },
+  {
+    "pr_key": "gagneurlab_PROTRIDER_10-b462b109",
+    "candidate_findings": [
+      {
+        "file": "src/protrider/pipeline.py",
+        "start_line": 509,
+        "end_line": 509,
+        "message": "[high] Training silently skipped when an existing checkpoint fails to load: `model_was_loaded` is computed as `checkpoint_path.exists() and q is not None`. When `load_model` fails, for example because the protein count, covariates or `h_dim` changed, it returns `(None, None)`. `find_latent_dim` then sets `q`, the checkpoint file still exists, so `model_was_loaded` is True and training is skipped. The outlier calls then come from an untrained, PCA-initialised model, and the stale checkpoint is never replaced. Every rerun into the same `out_dir` repeats this. Suggested fix: Track loading explicitly: set `model_was_loaded = model is not None` right after the `load_model` call, before `find_latent_dim` can assign `q`, and use that flag here.",
+        "status": "matched_tp",
+        "matched_golden_index": 16,
+        "covered_golden_indices": [
+          16
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      },
+      {
+        "file": "src/protrider/pipeline.py",
+        "start_line": 445,
+        "end_line": 448,
+        "message": "[high] Checkpointing is still on by default, so stale models are reused: The PR says commenting out `checkpoint_path` makes checkpointing opt-in, but `run()` falls back to `<out_dir>/model.pt`. Every run writes that file, and every later run with the same `out_dir` loads it and skips training. If the user changes the input values (same shape), `n_epochs`, `lr`, `find_q_method`, presence/absence settings and so on, they silently get results from the old model. The checkpoint stores no data or config fingerprint to detect this. The README also documents this auto-reuse as the default. Suggested fix: Only save or load a checkpoint when `config.checkpoint_path` is set; remove the `out_dir/model.pt` fallback. Alternatively, store a hash of the input data and relevant config in the checkpoint and refuse to reuse it when they differ.",
+        "status": "matched_tp",
+        "matched_golden_index": 3,
+        "covered_golden_indices": [
+          3
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      },
+      {
+        "file": "src/protrider/model/model_helper.py",
+        "start_line": 74,
+        "end_line": 74,
+        "message": "[high] Latent-dimension search crashes with UnboundLocalError when training diverges: In `train_and_eval_q`, a non-finite loss sets `auc_prec_rec = np.nan`, but the function returns `auprc`, which was never assigned on that path. Grid search (`gs`) or binary search (`bs`) with an unstable learning rate or data that yields a NaN loss now crashes the whole run. The old code skipped that latent dimension instead. Suggested fix: Assign `auprc = np.nan` in the non-finite branch, and use a NaN-safe argmax when choosing `q`, e.g. ignore NaN values in `max(enc2auprc, key=...)`.",
+        "status": "matched_tp",
+        "matched_golden_index": 0,
+        "covered_golden_indices": [
+          0
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      },
+      {
+        "file": "src/protrider/stats.py",
+        "start_line": 217,
+        "end_line": 229,
+        "message": "[medium] Per-protein t-fit mixes mu/sigma and degrees of freedom from different fits: With `use_common_df=False`, mu and sigma come from each protein's free first-pass fit. The df stored with them is then changed: clamped up to 3, or replaced by a fallback `df0`. That fallback is computed inside the loop from the partially filled `df` array, so the first ~10 non-converged proteins always get 10 and later ones get a median that depends on processing order. P-values are then computed from a t-distribution whose scale and location were not fitted for that df, which miscalibrates the outlier calls. `config.yaml` sets `common_degrees_freedom: False`, while the dataclass default is True, so CLI users get this path by default. Suggested fix: Compute the fallback `df0` once after the loop. Refit mu and sigma with `_fit_t_base(..., df=df[j])` for any protein whose df was clamped or replaced. Make the `config.yaml` default match the dataclass default (`True`).",
+        "status": "matched_tp",
+        "matched_golden_index": 7,
+        "covered_golden_indices": [
+          7
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      }
+    ]
+  },
+  {
+    "pr_key": "k1LoW_gh-copilot-review_9-f9828193",
+    "candidate_findings": [
+      {
+        "file": "internal/github/github.go",
+        "start_line": 76,
+        "end_line": 116,
+        "message": "[high] Freshness uses commit committer date instead of whether the head commit was reviewed: A commit's `committer.date` is the time it was made locally, not when it was pushed. Here is a common failure: a developer commits at 10:00, Copilot reviews an earlier push at 10:30, and the developer pushes the 10:00 commit at 11:00. The review's `submitted_at` is later than the head commit's committer date, so the function returns fresh and the tool skips the request. Rebases and cherry-picks that keep old dates, and clock skew, cause the same result. Users end up with new code that Copilot never reviewed, and the tool tells them the review is up to date. Suggested fix: Read the PR's `head.sha` from `repos/{o}/{r}/pulls/{n}`, also decode each review's `commit_id`, and treat the review as fresh only when a Copilot review's `commit_id` equals the head SHA. That is the behavior the PR description promises.",
+        "status": "matched_tp",
+        "matched_golden_index": 2,
+        "covered_golden_indices": [
+          2
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      },
+      {
+        "file": "internal/github/github.go",
+        "start_line": 84,
+        "end_line": 100,
+        "message": "[high] Only the first page of commits and reviews is read, so the head commit and latest review can be wrong: `c.rest.Get` makes one request, and both list endpoints return 30 items per page by default. If a PR has more than 30 commits, `commits[len(commits)-1]` is the 30th commit, not the head, so the check compares against an old date and can return fresh even though newer commits exist. If a PR has more than 30 reviews, the newest Copilot reviews are never seen, so the result is wrong in the other direction too. Suggested fix: Get the head commit straight from the PR object (`head.sha`, or `pulls/{n}` plus that commit). Page through the reviews endpoint, for example with `per_page=100` and the Link header or `gh api --paginate`. Alternatively, sort reviews newest-first through GraphQL `reviews(last: N)`.",
+        "status": "matched_tp",
+        "matched_golden_index": 0,
+        "covered_golden_indices": [
+          0,
+          1
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      }
+    ]
+  },
+  {
+    "pr_key": "konturio_disaster-ninja-fe_1230-d169e9da",
+    "candidate_findings": [
+      {
+        "file": "src/core/logical_layers/renderers/GenericRenderer.ts",
+        "start_line": 235,
+        "end_line": 242,
+        "message": "[high] Remount calls the layer atom like a function instead of dispatching its actions: `mountedLayersAtom` stores Reatom v2 `LayerAtom`s. Elsewhere the codebase uses them through action creators, e.g. `store.dispatch(layer.enable())` or `layerActions.disable()`. `layer('disable')` invokes the atom's reducer with a string, which either throws inside the `styledata` callback or does nothing. It never dispatches `disable`/`enable`, so the layers wiped by `setStyle` are never mounted again. Users lose every overlay (analytics, events, drawn geometry, etc.) whenever a Kontur basemap is applied. The unit test passes only because it mocks the atom as `vi.fn()`. Suggested fix: Dispatch the real actions, e.g. `store.dispatch(layersToRemount.flatMap(([, l]) => [l.disable(), l.enable()]))`, or call each renderer's unmount and mount again. Update the test to use a real logical layer atom, or to check that the action creators are dispatched.",
+        "status": "matched_tp",
+        "matched_golden_index": 0,
+        "covered_golden_indices": [
+          0
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "high",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "high",
+        "result_category": "correctness"
+      },
+      {
+        "file": "src/core/logical_layers/renderers/GenericRenderer.ts",
+        "start_line": 229,
+        "end_line": 234,
+        "message": "[high] Style is reloaded on startup and on every legend/source update, not only when the basemap changes: `_updateMap` runs from `willMount`, `willLegendUpdate` and `willSourceUpdate`. On app boot the map is already created with the enabled basemap's URL (`boot.ts` `getBaseMapUrl`). Mounting that same basemap layer now calls `setStyle` again with the same URL. MapLibre's diff drops every user-added layer and source, then all other layers are torn down and remounted. This repeats when the basemap layer's legend or source state updates. The result is extra network and render work on every load, flicker, and loss of overlays (see the remount bug). Suggested fix: Only switch when the URL actually changes, e.g. track the last applied style URL or compare against the map's current style, and skip `setStyle` and the remount otherwise.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "high",
+        "classifier_category": "performance",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "high",
+        "result_category": "performance"
+      },
+      {
+        "file": "src/core/logical_layers/renderers/GenericRenderer.ts",
+        "start_line": 231,
+        "end_line": 238,
+        "message": "[high] Layers mounted while the style is loading are lost: `layersToRemount` is captured before `setStyle`, but the remount happens asynchronously on `styledata`. Any layer mounted in between is not in the list, so it is never restored. For example, layers enabled in the same batch at boot, or a layer whose source loads while the basemap style is fetched. Its MapLibre layers are wiped by the new style, yet the app still marks it as mounted, so it stays invisible until the user toggles it. Suggested fix: Read `mountedLayersAtom.getState()` inside the `styledata` callback (excluding `this.id`) instead of before `setStyle`.",
+        "status": "matched_tp",
+        "matched_golden_index": 7,
+        "covered_golden_indices": [
+          7
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "low",
+        "golden_category": "reliability",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "low",
+        "result_category": "reliability"
+      },
+      {
+        "file": "src/core/logical_layers/renderers/GenericRenderer.ts",
+        "start_line": 236,
+        "end_line": 237,
+        "message": "[medium] Each basemap switch leaks a new layersSettingsAtom subscription: `LayersOrderManager.init` pushes a new `layersSettingsAtom.subscribe` onto `_unsubscribe` every time it is called and never unsubscribes the previous one. Calling it on every style switch (and on the redundant switches above) piles up subscriptions over the session. Suggested fix: Call `layersOrderManager.destroy()` and clear `_unsubscribe` before re-initialising, or add a lightweight reset that only refreshes `_baseMapFirstLayerIdx` and runs pending tasks without re-subscribing.",
+        "status": "matched_tp",
+        "matched_golden_index": 1,
+        "covered_golden_indices": [
+          1
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "reliability",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "reliability"
+      }
+    ]
+  },
+  {
+    "pr_key": "mheuss_chronicle_14-04ac4c02",
+    "candidate_findings": [
+      {
+        "file": "chronicle-daemon/src/main.rs",
+        "start_line": 24,
+        "end_line": 33,
+        "message": "[high] Startup orphan sweep is O(files × rows) and blocks daemon startup: `main.rs` now awaits `storage.sweep_orphans()` before starting IPC, audio, or capture. `sweep_media_orphans` walks every screenshot and audio file and runs `SELECT COUNT(*) FROM <table> WHERE image_path/audio_path = ?1` for each one. The schema has no index on `image_path` or `audio_path` (001_initial_schema.sql only indexes timestamp, app, and source), so each lookup scans the whole table. At about 0.5 fps per display, 30 days of retention is around 1.3M screenshots, which comes to roughly 10^12 row comparisons. The daemon would sit unresponsive at startup for minutes to hours and record nothing during that time. Before this change the sweep was only ever called on demand. Suggested fix: Don't block startup on the sweep. Move it into a background task spawned after capture starts. Also make it linear: load all tracked paths into a `HashSet` once per table, or add indexes on `screenshots(image_path)` and `audio_segments(audio_path)` in a new migration.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "high",
+        "classifier_category": "performance",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "high",
+        "result_category": "performance"
+      },
+      {
+        "file": "chronicle-daemon/src/main.rs",
+        "start_line": 25,
+        "end_line": 32,
+        "message": "[high] Automatic startup sweep deletes all media whenever stored absolute paths stop matching: The sweep decides a file is an orphan when its canonical absolute path is not an exact string in the DB. The DB stores absolute canonical paths, for example `/Users/alice/.../screenshots/...`. If the data directory is reached by a different path after a username change, Migration Assistant, a restore from backup, or a change to HOME or a symlink, then no file matches any row. `delete_file` passes validation because the files are under the new root, so the sweep deletes every screenshot and audio recording. The DB rows remain and point at missing files. This used to need a manual sweep call. Now it runs unattended on every launch and cannot be undone. Suggested fix: Gate the destructive startup sweep. For example, skip deletion and log loudly when the share of untracked files is high or when DB paths don't share the current canonical base. Better still, store paths relative to the storage root and compare those.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "high",
+        "classifier_category": "reliability",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "high",
+        "result_category": "reliability"
+      },
+      {
+        "file": "chronicle-daemon/crates/storage/src/media.rs",
+        "start_line": 55,
+        "end_line": 74,
+        "message": "[low] validate_path's parent-directory fallback lets symlinks through, despite the doc comment: Suppose a path inside the root is a symlink to a file outside it. The first check canonicalizes it to the outside target and fails, but the fallback then accepts it because the symlink's parent is inside the root. `harden_file` (via `set_permissions`) and `write_file` (via `open`) follow the symlink, so they would chmod or overwrite the outside target. `delete_file` would read the target's metadata. The doc comment says symlinks cannot bypass the check. Reaching this needs write access to the 0o700 directory, so the impact is limited. Suggested fix: Use the parent fallback only when `symlink_metadata(path)` returns NotFound. Otherwise require the fully canonicalized path to be under the root, or reject symlinks outright.",
+        "status": "matched_fp",
+        "matched_golden_index": 7,
+        "covered_golden_indices": [
+          7
+        ],
+        "golden_tp_fp": "fp",
+        "golden_severity": "low",
+        "golden_category": "security",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "fp",
+        "result_severity": "low",
+        "result_category": "security"
+      },
+      {
+        "file": "chronicle-daemon/crates/storage/src/media.rs",
+        "start_line": 106,
+        "end_line": 111,
+        "message": "[low] move_file deletes the only copy of a recording if set_permissions fails: After `rename` the staging file no longer exists. If `set_permissions` fails, `move_file` removes `to`, which destroys the audio segment entirely instead of keeping it with looser permissions or leaving it in staging. Suggested fix: Rename it back to `from` on failure, or keep the file and return or log the permission error instead of deleting it.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "low",
+        "classifier_category": "correctness",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "low",
+        "result_category": "correctness"
+      }
+    ]
+  },
+  {
+    "pr_key": "renedierking_LANdalf_88-bc1698f4",
+    "candidate_findings": [
+      {
+        "file": "src/API/Services/DeviceMonitoringService.cs",
+        "start_line": 168,
+        "end_line": 174,
+        "message": "[medium] Cancelled pings are swallowed and reported as offline: `SendPingAsync` now receives `cancellationToken`. When the host stops during a monitoring cycle, each in-flight ping throws `OperationCanceledException`/`TaskCanceledException`. The generic `catch (Exception)` in `PingDeviceAsync` catches it, logs an 'Unexpected error pinging {IpAddress}' warning, and returns `false`. On every shutdown, that means one spurious warning per device. Each device previously marked online is also treated as having gone offline: `CheckDeviceAsync` changes its `IsOnline`/`OnlineSince` in memory and calls `UpdatePcDeviceAsync`. Because the token is already cancelled, that update most likely throws before saving, so this is mainly log noise and wrong in-memory state. However, cancellation is not treated as cancellation, as `ExecuteAsync` expects, and any caller whose token is cancelled in a way the DB layer does not check could persist a false offline status. Suggested fix: Before the generic catch, add `catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested) { throw; }` so cancellation reaches `ExecuteAsync`'s existing handler. Optionally, add a test that cancels during a ping.",
+        "status": "matched_tp",
+        "matched_golden_index": 0,
+        "covered_golden_indices": [
+          0
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "reliability",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "reliability"
+      }
+    ]
+  },
+  {
+    "pr_key": "scotthamilton77_agents-config_1-1fc78970",
+    "candidate_findings": [
+      {
+        "file": "src/user/.codex/AGENTS.md.template",
+        "start_line": 5,
+        "end_line": 11,
+        "message": "[high] Codex AGENTS.md relies on @-imports that Codex does not resolve: `~/.codex/AGENTS.md` is now only pointers: `Read the contents of @INSTRUCTIONS.md`, `@AGENT-PERSONA.md`, and so on. Claude Code and Gemini CLI expand `@file` imports relative to the memory file. Codex CLI does not; it loads AGENTS.md as plain text. The laws, constraints, workflow, orchestration and persona content therefore never reach the Codex model. The bare relative names also don't help if the model tries to read the files itself, because it would look in the project's working directory, not `~/.codex/`. Codex users get almost no instructions, with no error to tell them. Suggested fix: For Codex, have the installer produce a single `~/.codex/AGENTS.md` that inlines the persona, INSTRUCTIONS and CODEX-EXTENSIONS files, for example by concatenating them. At minimum, use absolute paths such as `~/.codex/INSTRUCTIONS.md` so the model can read them itself.",
+        "status": "matched_tp",
+        "matched_golden_index": 0,
+        "covered_golden_indices": [
+          0
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "high",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "high",
+        "result_category": "correctness"
+      },
+      {
+        "file": "scripts/install.sh",
+        "start_line": 4,
+        "end_line": 7,
+        "message": "[medium] New Bash 4 guard breaks install on stock macOS just for summary counters: Before this PR, the script ran under macOS's default `/bin/bash` 3.2. It now exits unless Bash 4+ is installed, for example via Homebrew. The only Bash 4 feature it uses is the `declare -A` associative arrays for the per-tool summary counters. Every macOS user without Homebrew bash is now blocked, and the extra code adds a dependency for a cosmetic feature. Suggested fix: Drop the guard and the associative arrays. Keep plain integer counters, reset them at the start of `install_tool`, and print each tool's summary at the end of `install_tool`. This works on Bash 3.2.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "medium",
+        "classifier_category": "reliability",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "medium",
+        "result_category": "reliability"
+      },
+      {
+        "file": "scripts/install.sh",
+        "start_line": 495,
+        "end_line": 496,
+        "message": "[medium] Claude-format agent definitions are installed into ~/.gemini/agents and ~/.codex/agents: Phase 3 copies every file in `.agents/agents/*.md` into each tool's directory. These files use Claude-only frontmatter: `model: sonnet|opus|haiku`, `color: ...`, and multi-line descriptions with `<example>` blocks. Gemini CLI subagents check `model` against Gemini model names and use a different schema, so these agents fail to load or point at nonexistent models. Codex ignores the directory entirely. Contrary to the PR body, this content is not portable, and users get broken or useless files in those tools. Suggested fix: Keep `agents/` Claude-specific (`src/user/.claude/agents/`), or run Phase 3 only when `tool == claude`, until tool-specific agent formats exist.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "medium",
+        "classifier_category": "correctness",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      }
+    ]
+  },
+  {
+    "pr_key": "scottlz0310_Mcp-Docker_29-e7705d26",
+    "candidate_findings": [
+      {
+        "file": "services/copilot-review-mcp/internal/auth/handler.go",
+        "start_line": 89,
+        "end_line": 93,
+        "message": "[high] PKCE is optional, so a bare authorization code yields the user's GitHub token: `/authorize` accepts requests that have no `code_challenge`. `/token` does no client authentication at all: no `client_id` or `client_secret` check, and the code comment says none is needed. When a session has no challenge, `ExchangeCode` skips verification. Anyone who obtains the internal code can therefore exchange it for the user's GitHub access token, which has `repo,user` scope. For example, another local app could listen on the localhost redirect port, or the code could leak through logs or browser history. The discovery document advertises S256 only, and OAuth 2.1 and the MCP authorization spec require PKCE for public clients. Accepting requests without it lets clients downgrade. Suggested fix: In `Authorize`, reject the request with `invalid_request` when `code_challenge` is empty, and still require `code_challenge_method=S256`. `ExchangeCode` can then always call `verifyPKCE`.",
+        "status": "matched_tp",
+        "matched_golden_index": 1,
+        "covered_golden_indices": [
+          1,
+          24,
+          29
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "security",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "security"
+      },
+      {
+        "file": "services/copilot-review-mcp/internal/auth/handler.go",
+        "start_line": 125,
+        "end_line": 133,
+        "message": "[medium] GitHub errors at /callback, including user denial, are never returned to the MCP client: If the user clicks Cancel on GitHub's consent screen, or GitHub reports an error, GitHub redirects to `/callback?error=access_denied&state=...` with no `code`. The handler only checks for missing code or state and answers with a plain-text `400` on the facade's own origin. It never redirects to the client's `redirect_uri` with `error` and `state`, which RFC 6749 §4.1.2.1 requires. The MCP client waiting on its localhost callback hangs until it times out, and the session is left orphaned. Suggested fix: Check `q.Get(\"error\")` first. If the session for `state` exists, redirect to its `RedirectURI` with `error`, `error_description` (if present), and `state`, then delete the session.",
+        "status": "matched_tp",
+        "matched_golden_index": 33,
+        "covered_golden_indices": [
+          33
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      },
+      {
+        "file": "services/copilot-review-mcp/internal/auth/handler.go",
+        "start_line": 230,
+        "end_line": 235,
+        "message": "[medium] GitHub rate-limit responses (403/429) are reported as invalid_token: `ValidateToken` only treats status >= 500 as an upstream error. When GitHub `/user` returns `403` (secondary rate limit) or `429`, the call fails with a plain error, and the middleware answers `401 invalid_token` with `WWW-Authenticate`. Rate limits are likely here because every uncached request makes an outbound call, and the cache TTL is only 5 minutes. MCP clients read the `401` as a revoked token and restart the full OAuth flow, even though the token is still valid. Suggested fix: Wrap `429`, and `403` when `X-RateLimit-Remaining: 0` or `Retry-After` is present, in `UpstreamError` so the middleware returns `503`. Keep `401` only for `401` responses.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "medium",
+        "classifier_category": "correctness",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      }
+    ]
+  },
+  {
+    "pr_key": "sdsykes_fastimage_165-8fc7cd32",
+    "candidate_findings": [
+      {
+        "file": "lib/fastimage/fastimage.rb",
+        "start_line": 470,
+        "end_line": 470,
+        "message": "[medium] Missing resolution metadata raises CannotParseImage under raise_on_failure: A format or file without resolution metadata (GIF, WebP, a PNG with no pHYs chunk, a BMP with zero PPM) makes `parse_resolution` return nil. `parse_packets` then raises `CannotParseImage`, and `fetch` re-raises it when `raise_on_failure: true`. So `FastImage.resolution('x.gif', raise_on_failure: true)` raises instead of returning nil as the new doc comment, the README and the PR description promise. Callers who enable strict mode to catch real fetch errors will get exceptions on ordinary valid images. Suggested fix: Handle `:resolution` like a property whose valid value can be nil. In `parse_packets`, when `@property == :resolution`, set `@resolution`/`@resolution_units` (possibly to nil) and skip the `raise CannotParseImage` branch. Alternatively, rescue `CannotParseImage` in `#resolution` the way `#size` does.",
+        "status": "matched_fp",
+        "matched_golden_index": 15,
+        "covered_golden_indices": [
+          15
+        ],
+        "golden_tp_fp": "fp",
+        "golden_severity": "low",
+        "golden_category": "reliability",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "fp",
+        "result_severity": "low",
+        "result_category": "reliability"
+      },
+      {
+        "file": "lib/fastimage/fastimage.rb",
+        "start_line": 258,
+        "end_line": 267,
+        "message": "[medium] Nil resolution is never cached, so every call refetches the image: `resolution` uses `fetch unless defined?(@resolution)`, but `@resolution` is only assigned when the parser returns a value. For any image without resolution data, each call to `fi.resolution` repeats the whole fetch. `fi.resolution_units` after a nil `fi.resolution` also triggers a second fetch, because it calls `resolution unless defined?(@resolution)`. For HTTP URIs that means repeated network requests and timeouts, which is exactly the pattern in the new `test_instance_resolution_returns_nil_for_format_without_resolution`. A non-rewindable IO source would also read past the data it already consumed. Suggested fix: Make sure the resolution fetch always defines `@resolution` and `@resolution_units`, even when they are nil. For example, assign `@resolution = @resolution_units = nil` before parsing when `@property == :resolution`, and cache the nil result instead of raising.",
+        "status": "matched_tp",
+        "matched_golden_index": 0,
+        "covered_golden_indices": [
+          0
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "performance",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "performance"
+      },
+      {
+        "file": "lib/fastimage/fastimage_parsing/jpeg.rb",
+        "start_line": 33,
+        "end_line": 45,
+        "message": "[medium] JPEG returns the JFIF density immediately and never consults EXIF: The JFIF APP0 segment comes before APP1/EXIF, and the parser returns as soon as it sees JFIF. Many encoders, including the libjpeg default, write JFIF with units=0 and density 1:1 while the real DPI (for example 300/inch) sits in EXIF. Those files come back as `[[1, 1], :no_units]`, so the EXIF resolution code is dead for any JPEG that has a JFIF header. That is a large share of real-world JPEGs. Suggested fix: When the JFIF units are 0 (aspect ratio only), store the JFIF result as a fallback and keep scanning. Return the EXIF resolution if one is found before SOF/SOS, otherwise return the JFIF fallback. Add a fixture with JFIF 1:1/no-units plus EXIF DPI.",
+        "status": "matched_tp",
+        "matched_golden_index": 11,
+        "covered_golden_indices": [
+          11
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "low",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "low",
+        "result_category": "correctness"
+      },
+      {
+        "file": "lib/fastimage/fastimage_parsing/jpeg.rb",
+        "start_line": 35,
+        "end_line": 38,
+        "message": "[medium] A short JFIF APP0 segment raises an unrescued NoMethodError: The parser reads `length` bytes and indexes `data[7].ord` and `data[8, 4].unpack` without checking that the segment is at least 12 bytes. A truncated or malformed APP0 whose payload starts with `JFIF\\0` but is shorter than 12 bytes makes `data[7]` nil, which raises `NoMethodError`. `fetch` does not rescue that error, so `FastImage.resolution` raises even with the default `raise_on_failure: false`. FastImage is normally used on untrusted remote images and is otherwise careful to fail softly. Suggested fix: Require `data.bytesize >= 12` before parsing, for example `if data.bytesize >= 12 && data[0, 5] == \"JFIF\\0\"`. Otherwise treat the segment as non-JFIF or raise `FastImage::CannotParseImage`.",
+        "status": "matched_tp",
+        "matched_golden_index": 1,
+        "covered_golden_indices": [
+          1
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "low",
+        "golden_category": "reliability",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "low",
+        "result_category": "reliability"
+      }
+    ]
+  },
+  {
+    "pr_key": "simnaut_emdash_2-41d75006",
+    "candidate_findings": [
+      {
+        "file": "packages/auth-atproto/src/routes/callback.ts",
+        "start_line": 127,
+        "end_line": 167,
+        "message": "[high] OAuth callbacks make every setup-time user an admin, with no existing-user check: Until `emdash:setup_complete` is true, the AT Protocol callback sets `isFirstUser` for every request and grants `Role.ADMIN`. The core GitHub/Google callback's `canSelfSignup` does the same (callback.ts L139-145). Neither checks whether users already exist. The passkey path rejects that case with `adapter.countUsers() > 0` → ADMIN_EXISTS. Neither OAuth path uses the database transaction the PR describes; `finalizeSetup` only runs after the user is created.\n\nSo, between deploy and setup completion, any internet user who completes an AT Protocol login (`/_emdash/api/auth/atproto/login` is public) or a GitHub/Google login becomes an admin. Concurrent callbacks each create another admin. This includes the time the real owner spends on the PDS consent page. The handle saved by `/setup/atproto-admin` is never compared with the authenticated DID, so the setup step doesn't restrict who gets admin. A GitHub callback can also mark setup complete before step 1 (migrations, seed, title) has run. Suggested fix: Gate first-user admin creation on (a) `countUsers() === 0` and (b) `setup_state.step` showing setup is in the admin step. Do the check and the user insert atomically: a transaction, or a conditional insert of `setup_complete`. For AT Protocol, also require the callback's DID to match the handle saved in setup state.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "high",
+        "classifier_category": "security",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "high",
+        "result_category": "security"
+      },
+      {
+        "file": "packages/auth-atproto/src/routes/login.ts",
+        "start_line": 27,
+        "end_line": 28,
+        "message": "[high] AT Protocol routes use request origin instead of public siteUrl: `login.ts`, `callback.ts`, `setup-admin.ts` and `client-metadata.ts` all use `new URL(request.url).origin` for the OAuth `client_id` and `redirect_uri`. The same PR adds `siteUrl` / `EMDASH_SITE_URL` and switches every other auth path to `getPublicOrigin()`, specifically for TLS-terminating proxies and Docker images whose domain is only known at runtime.\n\nIn those deployments, AT Protocol sees `http://internal-host`. The PDS rejects a non-loopback `http` client_id, or reports a redirect_uri mismatch. AT Protocol login and setup then fail for those users. Suggested fix: Export `getPublicOrigin` from `emdash/api/route-utils`. Use `getPublicOrigin(url, emdash.config)` as `baseUrl` in all four AT Protocol routes.",
+        "status": "matched_tp",
+        "matched_golden_index": 0,
+        "covered_golden_indices": [
+          0
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "high",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "high",
+        "result_category": "correctness"
+      },
+      {
+        "file": "packages/auth-atproto/src/db-store.ts",
+        "start_line": 51,
+        "end_line": 54,
+        "message": "[medium] Anonymous login requests leave OAuth state rows that are never cleaned up: `POST /_emdash/api/auth/atproto/login` is public. Each call to `client.authorize()` writes a `StoredState` row to `_plugin_storage` under `auth:atproto`. `createDbStore` only removes expired entries when `get()` is called with that exact key, which only happens if the callback completes. An abandoned or scripted login attempt (any valid handle works) leaves its row forever, so anonymous callers can grow the database without limit. Each attempt also triggers outbound handle and PDS lookups. Suggested fix: Delete expired state rows when a new state is written, for example by querying entries with `expiresAt < now` in `set()`. Also consider rate-limiting the login and setup-admin routes.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "medium",
+        "classifier_category": "reliability",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "medium",
+        "result_category": "reliability"
+      },
+      {
+        "file": "packages/auth-atproto/src/routes/callback.ts",
+        "start_line": 134,
+        "end_line": 149,
+        "message": "[medium] First AT Protocol user gets an unverified email marked as verified: For the first user, the callback copies `setup_state.email` into the profile with `emailVerified: true`. Anyone can set that email through the public `/setup/admin` endpoint, and it is never verified. Once the admin account exists, `findOrCreateOAuthUser` will auto-link any GitHub/Google account that reports that email as verified. A typo or someone else's address in the setup form therefore gives that address's owner access to the admin account. Suggested fix: Set `emailVerified: false` for AT Protocol profiles, which can't verify email. Or don't copy an unverified setup-wizard email into the admin account.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "medium",
+        "classifier_category": "security",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "medium",
+        "result_category": "security"
+      }
+    ]
+  },
+  {
+    "pr_key": "superhighfives_pika_200-b227aff0",
+    "candidate_findings": [
+      {
+        "file": "Pika/Services/Eyedroppers.swift",
+        "start_line": 284,
+        "end_line": 292,
+        "message": "[high] Deleting a palette before the active one silently switches the active palette: `deletePalette` removes the entry but only resets `activePaletteIndex` when it is out of range. With palettes [History, A, B, C, D] and C active (index 3), deleting A shifts the array, so index 3 now points to D. The drawer shows D, and the + button, Delete key and swap now change D instead of the palette the user was working in. If the active palette was last, the index falls back to 0 and `restoreAutoHistorySelection()` is never called, so `activeHistoryID` stays on a chip from the deleted palette. Suggested fix: After removing: if `index < active`, decrement `activePaletteIndex`. If `index == active` (or the index is out of range), set it to 0 and call `restoreAutoHistorySelection()`.",
+        "status": "matched_tp",
+        "matched_golden_index": 1,
+        "covered_golden_indices": [
+          1,
+          2
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      },
+      {
+        "file": "Pika/Views/NavigationMenu.swift",
+        "start_line": 103,
+        "end_line": 103,
+        "message": "[high] Single-key shortcuts fire while typing a palette name: The new `PaletteNameField` is the app's first free-text input. The hidden buttons bound to plain `h`, `p` and `c` (no modifier) handle key equivalents before the focused text field receives the keystroke. Typing a name such as \"Chocolate\" toggles compliance, and typing an `h` hides the history drawer, which removes the field while the user is typing. The PR guards arrow and Delete keys against text-field focus in the `NSEvent` monitor, but not these shortcuts. Suggested fix: Turn these shortcuts off while a palette name field is focused, for example by disabling the hidden buttons from shared `isEditingName` state. Alternatively, handle the plain-letter shortcuts in the existing keyDown monitor behind the same first-responder check.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "high",
+        "classifier_category": "correctness",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "high",
+        "result_category": "correctness"
+      },
+      {
+        "file": "Pika/Services/Eyedroppers.swift",
+        "start_line": 236,
+        "end_line": 236,
+        "message": "[high] Undo/redo on a named palette re-records history and clears redo: While a named palette is active, `undo()` and `redo()` call `applyRestoredSnapshot`, which goes through `applyHistoryEntry`, then `applyEntry`, then `recordHistory()` (because `activePaletteIndex != 0`). Example: undoing a deletion brings back an entry from the middle of the list, and `recordHistory` then prepends a duplicate of it, calls `pushUndo()` (clearing the redo stack) and changes the snapshot that was just restored. `activeHistoryID` is also set to an auto-history pair even though a named palette is showing. Suggested fix: Make `applyRestoredSnapshot` set the colors and `activeHistoryID` directly, or call a variant of `applyEntry` that never calls `recordHistory`.",
+        "status": "matched_tp",
+        "matched_golden_index": 3,
+        "covered_golden_indices": [
+          3
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      },
+      {
+        "file": "Pika/AppDelegate.swift",
+        "start_line": 133,
+        "end_line": 137,
+        "message": "[medium] Migration overwrites existing palettes instead of merging: `migrateHistoryToPalettes` runs `Defaults[.palettes] = [history]` whenever legacy `colorHistory` is non-empty. If `palettes` already exists, every named palette is wiped and the active index is not reset. This happens, for example, when a user runs an older build that writes `colorHistory` and then returns to this version. The PR description says the legacy entries are merged into `palettes[0]`. Suggested fix: Read `Defaults[.palettes]`, prepend or merge the legacy pairs into `palettes[0].pairs` (deduplicated and capped at `maxHistory`), and write the array back.",
+        "status": "matched_tp",
+        "matched_golden_index": 5,
+        "covered_golden_indices": [
+          5
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "reliability",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "reliability"
+      },
+      {
+        "file": "Pika/Views/ContentView.swift",
+        "start_line": 152,
+        "end_line": 152,
+        "message": "[medium] Export write failures are dropped silently: `try? json.write(...)` drops errors such as permission denied or a full disk, so the user believes the palette was exported. The PR description says errors are shown in an `NSAlert`. Suggested fix: Use do/catch and show `NSAlert(error:)` when the write fails.",
+        "status": "matched_tp",
+        "matched_golden_index": 9,
+        "covered_golden_indices": [
+          9
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "reliability",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "reliability"
+      },
+      {
+        "file": "Pika/Views/ContentView.swift",
+        "start_line": 143,
+        "end_line": 145,
+        "message": "[medium] Palette name not sanitized for the save-panel filename: The palette name only has spaces replaced. A name like \"Brand/Dark\" or \"A:B\" becomes `brand/dark.json` in `nameFieldStringValue`, and `/` and `:` are path separators on macOS, so the suggested filename is mangled or invalid. Suggested fix: Strip or replace `/`, `:` and `\\` (and other invalid characters) before setting `nameFieldStringValue`.",
+        "status": "matched_tp",
+        "matched_golden_index": 12,
+        "covered_golden_indices": [
+          12
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "low",
+        "golden_category": "reliability",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "low",
+        "result_category": "reliability"
+      },
+      {
+        "file": "Pika/Services/Eyedroppers.swift",
+        "start_line": 263,
+        "end_line": 263,
+        "message": "[medium] New palette chip not selected; removed chip stays selected: `savePalette` adds the current colors as a chip but never sets `activeHistoryID`. The new chip is not highlighted, and swap or Delete then does nothing to it (swap's guard fails). `deleteChipFromPalette` never clears `activeHistoryID` when the removed chip was active, so the selection points at a pair that no longer exists. For example, pressing Delete on a named palette whose selection is an auto-history ID from a recent pick removes nothing, yet `deleteCurrentEntry` still applies the first chip and records it into history. Suggested fix: In `savePalette`, set `activeHistoryID = current.id`. In `deleteChipFromPalette`, set `activeHistoryID = nil` when it equals `pairID`. In `deleteCurrentEntry`, only re-apply a chip when one was actually removed.",
+        "status": "matched_tp",
+        "matched_golden_index": 4,
+        "covered_golden_indices": [
+          4,
+          14
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "low",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "low",
+        "result_category": "correctness"
+      },
+      {
+        "file": "Pika/Views/NavigationMenu.swift",
+        "start_line": 45,
+        "end_line": 45,
+        "message": "[low] Compliance toggle icon is the same in both states: Both sides of the ternary are \"checkmark.shield\", so the icon never shows whether compliance is on (only the tint changes). Suggested fix: Use \"checkmark.shield.fill\" when `showCompliance` is true.",
+        "status": "matched_tp",
+        "matched_golden_index": 7,
+        "covered_golden_indices": [
+          7
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "low",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "low",
+        "result_category": "correctness"
+      },
+      {
+        "file": "Pika/Views/ColorHistoryDrawer.swift",
+        "start_line": 44,
+        "end_line": 46,
+        "message": "[low] Chip context menu always says \"Remove from history\": On named palettes the remove action deletes the chip from the palette, but the label still reads \"Remove from history\". `textPaletteRemoveChip` was added but is never used. Suggested fix: Pass a label or an `isAutoHistory` flag into `ColorHistoryChip` and use `textPaletteRemoveChip` for named palettes.",
+        "status": "matched_tp",
+        "matched_golden_index": 8,
+        "covered_golden_indices": [
+          8
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "low",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "low",
+        "result_category": "correctness"
+      }
+    ]
+  },
+  {
+    "pr_key": "superyyrrzz_ForgeMap_106-2f3977ed",
+    "candidate_findings": [
+      {
+        "file": ".github/workflows/docs.yml",
+        "start_line": 26,
+        "end_line": 27,
+        "message": "[medium] Concurrency change cancels in-progress Pages deployments on main: Before this PR, all runs shared the `pages` group with `cancel-in-progress: false`, so deployments ran one after another. With `cancel-in-progress: true` and a per-ref group, a second push to `main` cancels the run already in progress, even if its `deploy` job is midway through `actions/deploy-pages`. GitHub's Pages starter workflows deliberately keep `cancel-in-progress: false` so production deployments finish. If a deploy is cancelled partway, the Pages deployment is left failed or abandoned. The workflow change also isn't mentioned in the PR description. Suggested fix: Cancel only pull-request runs, for example `cancel-in-progress: ${{ github.event_name == 'pull_request' }}`, or keep `false` for pushes to `main`.",
+        "status": "matched_tp",
+        "matched_golden_index": 0,
+        "covered_golden_indices": [
+          0
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "reliability",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "reliability"
+      },
+      {
+        "file": "docfx/templates/forgemap/public/main.css",
+        "start_line": 232,
+        "end_line": 239,
+        "message": "[medium] Light-mode code blocks force near-white text over the highlight theme's white background: In light mode, only the `<pre>` background is forced dark (`#1e2530`), while `pre code` text is forced to `#e0ddd8 !important`. DocFX's modern template highlights code with highlight.js. Its light style sets a white background on `.hljs`, which is the `<code>` element inside `<pre>`, and this rule doesn't override that background. Untokenized code text (identifiers, punctuation) would then appear near-white on white and be unreadable. Token colors would still come from the light palette, which assumes a white background. Even if the `.hljs` background were removed, colors like comment gray and dark purple would have poor contrast on the dark steel background. Light mode is the default theme, so this affects every code sample on the docs site. Suggested fix: Either leave light-mode code blocks on the template's light highlight theme (drop the forced dark `pre` background and the `pre code` color), or override the background as well (`[data-bs-theme=\"light\"] pre code.hljs { background: transparent !important; }`) and load a dark highlight.js palette for light mode, then check contrast in a rendered build.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "medium",
+        "classifier_category": "correctness",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      }
+    ]
+  },
+  {
+    "pr_key": "vanyastaff_nebula_224-d5ba86dd",
+    "candidate_findings": [
+      {
+        "file": "crates/credential/src/layer/encryption.rs",
+        "start_line": 147,
+        "end_line": 148,
+        "message": "[medium] A failed rotation write-back fails the read: `get()` has already decrypted the data when it attempts the rotation write. If that write fails with anything other than `VersionConflict`, `get()` returns the error: `Err(other) => return Err(other)`. A transient backend write error, a read-only replica, or a permission-limited store therefore makes every credential still under the old key unresolvable during a rotation. Reads that worked before this PR now depend on writes succeeding. Suggested fix: Treat the rotation write as best-effort. Log or trace any error from it and still return the decrypted credential, as is already done for `VersionConflict`.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "medium",
+        "classifier_category": "reliability",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "medium",
+        "result_category": "reliability"
+      },
+      {
+        "file": "crates/credential/src/layer/encryption.rs",
+        "start_line": 86,
+        "end_line": 97,
+        "message": "[medium] `with_keys` cannot decrypt pre-PR or `default`-keyed records unless those IDs are registered: Every record written before this PR deserializes with `key_id == \"\"`. Records written through `EncryptionLayer::new` carry `key_id == \"default\"`. `new()` adds a `\"\"` alias, but `with_keys` does not. The documented rotation example, which registers `\"old-key\"`/`\"new-key\"`, makes `key_for_id` fail with \"encryption key '' not found\" (or 'default') for every record that has not been re-read yet. Those credentials stop resolving as soon as an operator follows the docs to rotate. Suggested fix: In `with_keys`, map `\"\"` to the key the caller marks as legacy, or reject a missing `\"\"` key loudly. Update the doc example to register the previous key under `\"default\"` (and `\"\"`), or make the legacy alias explicit.",
+        "status": "matched_tp",
+        "matched_golden_index": 1,
+        "covered_golden_indices": [
+          1
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "high",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "high",
+        "result_category": "correctness"
+      },
+      {
+        "file": "crates/credential/macros/src/credential.rs",
+        "start_line": 123,
+        "end_line": 123,
+        "message": "[medium] `#[derive(Credential)]` now requires a direct `nebula-core` dependency: The generated code used to reference only `::nebula_credential`. The new `pattern: <#scheme as ::nebula_core::AuthScheme>::pattern()` line, and the new `#[derive(AuthScheme)]` macro, expand to `::nebula_core` paths. Plugin crates that depend only on `nebula-credential` (or the SDK re-export) will fail to compile with an unresolved `nebula_core`, even though `nebula_credential` now re-exports `AuthScheme` and `AuthPattern`. Suggested fix: Emit `::nebula_credential::AuthScheme` / `::nebula_credential::AuthPattern` from both macros, using the re-exports added in `lib.rs`.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "medium",
+        "classifier_category": "reliability",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "medium",
+        "result_category": "reliability"
+      },
+      {
+        "file": "crates/credential/src/credentials/mod.rs",
+        "start_line": 26,
+        "end_line": 27,
+        "message": "[medium] Renamed state kinds and fields break already-stored credentials without a version bump: The `identity_state!` kinds changed from `\"bearer\"` to `\"secret_token\"` and from `\"basic_auth\"` to `\"identity_password\"`. `IdentityPassword` serializes `identity` instead of `username`, and `state_version` stays at 1. Existing `api_key` and `basic_auth` records now fail the resolver's `state_kind` check with `KindMismatch` and miss in registry lookups. Basic-auth data would also fail to deserialize. Nothing detects or migrates these records, so already-stored credentials stop working right after the upgrade. Suggested fix: Either keep the persisted kind strings (and add a serde alias `username` for `identity`), or bump `VERSION` and provide a migration or a compatibility mapping for the old kinds.",
+        "status": "matched_tp",
+        "matched_golden_index": 10,
+        "covered_golden_indices": [
+          10
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "low",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "low",
+        "result_category": "correctness"
+      }
+    ]
+  },
+  {
+    "pr_key": "wirechat_wirechat_183-6e3156e7",
+    "candidate_findings": [
+      {
+        "file": "resources/views/pages/chat.blade.php",
+        "start_line": 7,
+        "end_line": 7,
+        "message": "[high] Removing x-persist makes the Chats sidebar leak a document listener on every navigation: `x-persist=\"chats\"` used to keep the Chats sidebar (and its root `x-init`) alive across `wire:navigate` page changes, so `x-init` ran once. Now each click on a conversation link (they use `wire:navigate` in `chats/partials/list.blade.php`) re-renders and re-initialises the sidebar. Each `x-init` call runs `document.addEventListener('livewire:navigated', ...)` in `chats.blade.php` again, and nothing ever removes it. Every old listener keeps its closure over a `container` element that is no longer in the page. So listeners, timers (each one retries up to 10 times) and old DOM trees build up with every navigation in a long chat session. Each navigation also re-mounts and re-queries the Chats component and resets the sidebar's scroll position. The added `wire:navigate:scroll` only matters for persisted elements, and the element no longer is one. Suggested fix: Keep `x-persist=\"chats\"` on the sidebar wrappers. If it really has to go, register the `livewire:navigated` handler once with a guard, for example a `window.__wirechatChatsNavBound` flag, or remove it in Alpine's `destroy()`.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "medium",
+        "classifier_category": "reliability",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "medium",
+        "result_category": "reliability"
+      },
+      {
+        "file": "resources/views/livewire/chat/partials/body.blade.php",
+        "start_line": 219,
+        "end_line": 221,
+        "message": "[medium] Initial scroll-to-bottom ignores media that loads after 220 ms: The old code waited for every `img`/`video` to load (`waitForMedia`) before its final `scrollToBottom`. The new code scrolls once at about 100 ms and sets `initializing = false` at 220 ms. After that, `onAnyMediaLoad` only scrolls to the bottom while `initializing` is true. Attachments served from remote or slow storage often take longer than 220 ms. When they load, the content grows and the chat is left showing older messages instead of the latest one. This is a visible regression for conversations with media. Suggested fix: Keep scrolling to the bottom on media load as long as the user was pinned to the bottom (or has not scrolled yet), not only during a fixed 220 ms window. Alternatively, bring back the media-wait promise before clearing `initializing`.",
+        "status": "matched_tp",
+        "matched_golden_index": 16,
+        "covered_golden_indices": [
+          16
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "medium",
+        "golden_category": "correctness",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "medium",
+        "result_category": "correctness"
+      },
+      {
+        "file": "src/Livewire/Chat/Chat.php",
+        "start_line": 63,
+        "end_line": 63,
+        "message": "[medium] New pagination properties are client-writable, including the query limit: `$chunk`, `$canLoadOlder`, `$canLoadNewer`, `$olderCreatedAt`, `$olderId`, `$newerCreatedAt` and `$newerId` are public and not `#[Locked]`. Any authenticated participant can run `$wire.set('chunk', 1000000)` and then call `loadOlder`/`loadNewer`/`jumpToMessage`. That loads and hydrates an unbounded number of messages with their eager-loaded relations, and the whole collection is serialised back into the component snapshot on every request. The result can be memory and CPU exhaustion. The PR's own test sets these properties from the client, which shows they can be tampered with. Suggested fix: Mark `chunk` (or make it a constant) and the cursor/flag properties `#[Locked]`, and change the test to set up stale-cursor state some other way.",
+        "status": "novel_tp",
+        "covered_golden_indices": [],
+        "classifier_tp_fp": "tp",
+        "classifier_severity": "medium",
+        "classifier_category": "security",
+        "matched_to_ground_truth": false,
+        "llm_judged_match": false,
+        "match_method": "none",
+        "llm_classification": "tp",
+        "result_severity": "medium",
+        "result_category": "security"
+      },
+      {
+        "file": "src/Livewire/Chat/Chat.php",
+        "start_line": 110,
+        "end_line": 110,
+        "message": "[medium] Jump/newer-window machinery is unreachable in the package, and live messages break that window: `jumpToMessage` is only wired to an `open-attachment` listener, and nothing in `src/` or `resources/` dispatches that event. So `loadNewer`, `canLoadNewer`, the newer cursors, `anchorId`, `scroll-to-message` and the retry/jump-lock code in `body.blade.php` are dead code a maintainer still has to look after. If something outside the package does trigger it, there is a bug: after a jump, `pushMessage` (used for sends and broadcast messages) appends the newest message to the older window. `syncCursorsFromFlat` then sets `newerId` to that message and `canLoadNewer` becomes false, so the messages between the end of the window and the new message can never be loaded. `pushMessage` also now runs two `exists()` queries per pushed message, including once per attachment. Suggested fix: Drop the jump/newer-window code until there is an in-package caller. Or, when `canLoadNewer` is true, make `pushMessage` call `loadLatestWindow()` instead of appending, and add a test for that case.",
+        "status": "matched_tp",
+        "matched_golden_index": 5,
+        "covered_golden_indices": [
+          5,
+          14
+        ],
+        "golden_tp_fp": "tp",
+        "golden_severity": "low",
+        "golden_category": "api-architecture",
+        "matched_to_ground_truth": true,
+        "llm_judged_match": true,
+        "match_method": "llm",
+        "matched_truth_label": "tp",
+        "result_severity": "low",
+        "result_category": "api-architecture"
+      }
+    ]
+  }
+]

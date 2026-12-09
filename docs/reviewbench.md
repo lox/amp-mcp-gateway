@@ -36,6 +36,24 @@ Harbor export); otherwise Anthropic rejects every judge call and the matcher
 reports invalid JSON. Use `--concurrency 1` unless the Anthropic key allows more
 concurrent connections.
 
+## Compare models
+
+[`reviewbench/`](reviewbench) compares `reviewbot-v1` models on the 25 test PRs
+with the same image, prompt and judge. `data/` holds the judge output, timings
+and credits of every run so far; `scoreboard.py` prints the comparison tables
+from it. To add a model (spends Amp credits):
+
+```sh
+docs/reviewbench/build.sh <tag> <provider/model> <effort>
+RB_SRC=<ReviewBench clone> docs/reviewbench/run.sh <tag> 4
+docs/reviewbench/usage.sh <tag>
+# add a RUNS line in scoreboard.py, then
+python3 -I docs/reviewbench/scoreboard.py snapshot && python3 -I docs/reviewbench/scoreboard.py
+```
+
+One round of 25 PRs has 35 high and 128 medium golden issues, so high-severity
+recall differences below about 15 points are noise.
+
 ## Register
 
 Push the image to `ghcr.io` and register it at <https://review-bench.ai/submit/>
