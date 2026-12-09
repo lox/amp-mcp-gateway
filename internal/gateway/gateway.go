@@ -931,6 +931,10 @@ func (g *Gateway) ampNames(r *http.Request, data map[string]any) browserauth.Amp
 	for _, o := range operations {
 		projects, threads = append(projects, o.AmpProjectID), append(threads, o.AmpThreadID)
 	}
+	requests, _ := data["Requests"].([]store.AuditRequest)
+	for _, req := range requests {
+		projects, threads = append(projects, req.Operation.AmpProjectID), append(threads, req.Operation.AmpThreadID)
+	}
 	if op, _ := data["Operation"].(store.Operation); op.AmpThreadID != "" {
 		projects, threads = append(projects, op.AmpProjectID), append(threads, op.AmpThreadID)
 	}
