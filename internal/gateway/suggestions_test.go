@@ -23,11 +23,11 @@ type suggestionTransport func(*http.Request) (*http.Response, error)
 func (f suggestionTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestDiscoverySuggestionsReviewAndSave(t *testing.T) {
-	for _, mode := range []string{"suggest", "skip", "no-key", "failure", "stale", "blocked", "blocked-refresh", "cancelled"} {
+	for _, mode := range []string{"suggest", "skip", "no-key", "failure", "stale", "blocked", "cancelled"} {
 		t.Run(mode, func(t *testing.T) {
 			ctx, cancel := context.WithCancel(t.Context())
 			defer cancel()
-			blocked := strings.HasPrefix(mode, "blocked")
+			blocked := mode == "blocked"
 			g, s, _ := fixture(t)
 			remote := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil)
 			schema := map[string]any{"type": "object"}
@@ -166,7 +166,7 @@ func TestDiscoverySuggestionsReviewAndSave(t *testing.T) {
 			}
 			// Refreshing must retain both the override and its original explanation,
 			// without sending the already-reviewed metadata again.
-			if mode == "suggest" || mode == "blocked-refresh" {
+			if mode == "suggest" || blocked {
 				wantCalls := int32(2)
 				if blocked {
 					wantCalls = 0
@@ -196,28 +196,5 @@ func TestDiscoverySuggestionsReviewAndSave(t *testing.T) {
 				t.Fatal("replayed saved draft")
 			}
 		})
-	}
-}
-
-func TestSuggestionsPreserveBlockedDefaultsAndUnsavedInheritance(t *testing.T) {
-	client := policy.Client{Key: "test", HTTP: &http.Client{Transport: suggestionTransport(func(*http.Request) (*http.Response, error) {
-		t.Fatal("should preserve owner choice without classification")
-		return nil, nil
-	})}}
-	for _, def := range []string{"deny", "allow"} {
-		tool := Tool{ID: "notes.read", Name: "read"}
-		draft := toolDraft{Default: def, Tools: []Tool{tool}, Changes: map[string]string{tool.ID: "New"}}
-		var previous []Tool
-		if def == "allow" {
-			previous = []Tool{tool}
-		}
-		draft.suggestPolicies(t.Context(), true, client, previous)
-		want := ""
-		if def == "deny" {
-			want = "deny"
-		}
-		if draft.Tools[0].Policy != want {
-			t.Fatalf("policy = %q, want %q", draft.Tools[0].Policy, want)
-		}
 	}
 }

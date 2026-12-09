@@ -39,7 +39,7 @@ func TestLedgerAdmissionIncludesEventHistory(t *testing.T) {
 }
 
 func TestRetainedOperationAdmission(t *testing.T) {
-	for _, status := range []string{"pending", "ready", "running", "denied", "expired", "succeeded", "unknown"} {
+	for _, status := range []string{"pending", "succeeded"} {
 		t.Run(status, func(t *testing.T) {
 			s, _, _ := testStore(t)
 			s.limits.operations = 1

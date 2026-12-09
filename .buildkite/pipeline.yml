@@ -1,42 +1,124 @@
 agents:
   queue: default
 
-# Attach the hosted volume used automatically by setup-go and mise.
-cache: ".buildkite/cache-volume"
-
+# Toolchains install into job-local /mise so branch jobs never write executables shared
+# with credentialed main image-publish and deploy jobs. Go and npm caches use Buildkite
+# Cache (.buildkite/cache.yml) with main-only writes enforced by the cluster policy.
 steps:
-  - label: ":go: Test and build"
-    key: check
+  - &test_step
+    label: ":go: Race tests %n"
+    key: test-main
+    if: &full_run_if >-
+      build.branch == "main" ||
+      build.branch == pipeline.default_branch ||
+      build.merge_queue.base_branch != null ||
+      build.tag != null
+    parallelism: 2
+    cancel_on_build_failing: true
     plugins:
-      - setup-go#v0.1.0: ~
-    command: |
-      export PATH="$${MISE_DATA_DIR}/bin:$${PATH}"
-      mise install node
-      MISE_AUTO_INSTALL=false mise exec node -- .buildkite/check
+      - setup-go#v0.1.1:
+          mise-version: "2026.12.3"
+    command: .buildkite/test
     timeout_in_minutes: 15
 
-  - label: ":bun: Test Amp plugin"
-    key: check-plugin
+  - <<: *test_step
+    key: test
+    if: &scoped_run_if >-
+      build.branch != "main" &&
+      build.branch != pipeline.default_branch &&
+      build.merge_queue.base_branch == null &&
+      build.tag == null
+    if_changed:
+      - "**.go"
+      - "go.mod"
+      - "go.sum"
+      - "mise.toml"
+      - "cmd/**"
+      - "internal/**"
+      - "examples/**"
+      - ".buildkite/**"
+
+  - &check_step
+    label: ":javascript: Check CSS and JS"
+    key: check-main
+    if: *full_run_if
+    cancel_on_build_failing: true
     plugins:
-      - mise#v1.1.5:
+      - mise#v1.1.6:
+          version: "2026.12.3"
+          install_args: node
+    command: .buildkite/check
+    timeout_in_minutes: 15
+
+  - <<: *check_step
+    key: check
+    if: *scoped_run_if
+    if_changed:
+      - "package.json"
+      - "package-lock.json"
+      - "mise.toml"
+      - "cmd/**"
+      - "internal/**"
+      - "tests/*.js"
+      - "tests/gateway/**"
+      - ".buildkite/**"
+
+  - &check_plugin_step
+    label: ":bun: Test Amp plugin"
+    key: check-plugin-main
+    if: *full_run_if
+    cancel_on_build_failing: true
+    plugins:
+      - mise#v1.1.6:
+          version: "2026.12.3"
           install_args: bun
     command: MISE_TASK_RUN_AUTO_INSTALL=false mise run check-plugin
     timeout_in_minutes: 5
 
-  - label: ":docker: Build deployment image"
-    key: build-image
+  - <<: *check_plugin_step
+    key: check-plugin
+    if: *scoped_run_if
+    if_changed:
+      - "mise.toml"
+      - ".amp/plugins/**"
+      - "docs/reviews/pinned-models.js"
+      - "tests/plugins/**"
+      - ".buildkite/**"
+
+  - &build_image_step
+    label: ":docker: Build deployment image"
+    key: build-image-main
+    if: *full_run_if
+    cancel_on_build_failing: true
     plugins:
-      - mise#v1.1.5:
+      - mise#v1.1.6:
+          version: "2026.12.3"
           install_args: flyctl
     command: .buildkite/build-image
     timeout_in_minutes: 15
 
+  - <<: *build_image_step
+    key: build-image
+    if: *scoped_run_if
+    if_changed:
+      - "Dockerfile"
+      - ".dockerignore"
+      - "mise.toml"
+      - "go.mod"
+      - "go.sum"
+      - "package.json"
+      - "package-lock.json"
+      - "cmd/**"
+      - "internal/**"
+      - ".buildkite/**"
+
   - label: ":fly: Deploy main"
     key: deploy
-    depends_on: [check, check-plugin, build-image]
+    depends_on: [test-main, check-main, check-plugin-main, build-image-main]
     if: build.branch == "main" && build.pull_request.id == null
     plugins:
-      - mise#v1.1.5:
+      - mise#v1.1.6:
+          version: "2026.12.3"
           install_args: flyctl
     command: .buildkite/deploy
     concurrency: 1

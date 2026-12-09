@@ -1,7 +1,20 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# setup-go installs Go; do not auto-install unrelated tools from mise.toml.
+
+# The mise plugin installs only Node; do not auto-install unrelated tools from mise.toml.
 export MISE_AUTO_INSTALL=false
-mise run check
+export MISE_TASK_RUN_AUTO_INSTALL=false
+mkdir -p ~/.npm
+
+if ! buildkite-agent cache restore --name npm_cache; then
+  echo "Warning: cache restore failed; resetting local cache directory" >&2
+  rm -rf ~/.npm
+  mkdir -p ~/.npm
+fi
+
+mise run check-web
 git diff --exit-code -- internal/webui/assets/ui.css
-mise run --skip-deps build
+
+if [[ "${BUILDKITE_BRANCH:-}" == "${BUILDKITE_PIPELINE_DEFAULT_BRANCH:-main}" && "${BUILDKITE_PULL_REQUEST:-false}" == false ]]; then
+  buildkite-agent cache save --name npm_cache
+fi

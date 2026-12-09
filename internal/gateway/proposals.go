@@ -162,17 +162,26 @@ func (g *Gateway) reviewPolicies(w http.ResponseWriter, r *http.Request) {
 		rows := []map[string]string{}
 		for _, t := range d.Tools {
 			var before Tool
+			// Tool IDs are not tied to their connection, so match both.
 			for _, old := range g.cfg.Tools {
-				if old.ID == t.ID {
+				if old.ID == t.ID && old.Connection == d.Connection {
 					before = old
 					break
 				}
+			}
+			// g.tools omits inactive JavaScript tools, so derive their current
+			// effective policy from the saved one.
+			beforeEffective := before.Policy
+			if active, ok := g.tools[t.ID]; ok && active.Connection == d.Connection {
+				beforeEffective = active.Policy
+			} else if beforeEffective == "" && before.ID != "" {
+				beforeEffective = g.cfg.defaultPolicy(d.Connection)
 			}
 			afterEffective := t.Policy
 			if afterEffective == "" {
 				afterEffective = d.Default
 			}
-			rows = append(rows, map[string]string{"ID": t.ID, "Before": policyLabel(before.Policy), "After": policyLabel(t.Policy), "BeforeEffective": policyLabel(g.tools[t.ID].Policy), "AfterEffective": policyLabel(afterEffective)})
+			rows = append(rows, map[string]string{"ID": t.ID, "Before": policyLabel(before.Policy), "After": policyLabel(t.Policy), "BeforeEffective": policyLabel(beforeEffective), "AfterEffective": policyLabel(afterEffective)})
 		}
 		inheritedPrivate := false
 		for _, connection := range g.cfg.Connections {
@@ -238,7 +247,7 @@ func (g *Gateway) decidePolicies(w http.ResponseWriter, r *http.Request, m *upst
 			}
 			for _, tool := range d.Tools {
 				for i := range next.Tools {
-					if next.Tools[i].ID == tool.ID {
+					if next.Tools[i].ID == tool.ID && next.Tools[i].Connection == d.Connection {
 						next.Tools[i].Policy = tool.Policy
 					}
 				}

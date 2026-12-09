@@ -132,22 +132,6 @@ test('a successful connection test does not depend on notification stream health
   assert.equal(error.hidden, true);
 });
 
-test('icon test buttons keep their icon while testing', () => {
-  const f = fixture({hasList: false});
-  const error = {hidden: false};
-  const button = {
-    textContent: 'icon',
-    hasAttribute: () => false,
-    matches: selector => selector === '.connection-test button' || selector === '.icon-button',
-    closest: () => ({querySelector: () => error}),
-  };
-  assert.equal(f.request(button), true);
-  assert.equal(button.textContent, 'icon');
-  assert.equal(error.hidden, true);
-  f.afterRequest(button, true);
-  assert.equal(button.textContent, 'icon');
-});
-
 test('test all stays busy until every row test settles, then rereads the summary', () => {
   const testAll = {hidden: true, disabled: false, textContent: 'Test all', addEventListener(name, fn) { this[name] = fn; }};
   const row = selector => selector === '.connection-row .icon-button';

@@ -415,6 +415,10 @@ func TestStaleFlyRemovalDoesNotDeleteRemoteConnectionTools(t *testing.T) {
 	if _, ok := g.tools["fly.remote"]; !ok {
 		t.Fatal("stale removal deleted remote connection tool")
 	}
+	w := formRequest(h, cookie, "POST", "/integrations/fly", url.Values{"token": {gatewayFlyToken(t)}, "policy": {"require_approval"}})
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "A connection already uses the ID fly") {
+		t.Fatalf("fly save over a connection: %d %s", w.Code, w.Body.String())
+	}
 }
 
 func TestFailedFlySaveDoesNotMutateLiveIntegration(t *testing.T) {

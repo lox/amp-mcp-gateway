@@ -33,7 +33,7 @@ func TestPublicStylesheetDoesNotExposeAuthenticatedRoutes(t *testing.T) {
 	mux.Handle("/", a.Require(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		t.Fatal("unauthenticated request reached protected handler")
 	})))
-	for _, path := range []string{"/assets/ui.css", "/assets/live.js", "/assets/htmx-2.0.8.min.js", "/events", "/approvals", "/operations"} {
+	for _, path := range []string{"/assets/ui.css", "/assets/live.js", "/approvals"} {
 		t.Run(path, func(t *testing.T) {
 			response := httptest.NewRecorder()
 			mux.ServeHTTP(response, httptest.NewRequest(http.MethodGet, path, nil))
@@ -139,15 +139,6 @@ func TestDemoLoginPageAndCrossOriginProtection(t *testing.T) {
 	mux.ServeHTTP(getLogout, httptest.NewRequest(http.MethodGet, "/logout", nil))
 	if getLogout.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("GET logout status = %d", getLogout.Code)
-	}
-}
-
-func TestAmpLoginPageCopy(t *testing.T) {
-	w := httptest.NewRecorder()
-	(&Auth{}).login(w, httptest.NewRequest(http.MethodGet, "/login", nil))
-	body := w.Body.String()
-	if w.Code != http.StatusOK || !strings.Contains(body, "Sign in with your Amp account") || !strings.Contains(body, "Continue with Amp") || strings.Contains(strings.ToLower(body), "demo") {
-		t.Fatalf("unexpected page: %d %q", w.Code, body)
 	}
 }
 

@@ -33,6 +33,13 @@ code, comments and test names. Put provider setup notes in `docs/`.
   Amp IDs through the registry before provisioning. Amp user IDs are the canonical
   account identity; never infer identity from email.
 
+## Testing
+
+- Before adding a test, name the observable behavior, a credible regression it catches, and an expected result justified independently of the implementation.
+- Write small, fast, deterministic unit tests whose failures pinpoint broken behavior; use integration or end-to-end tests for cross-component interactions isolated tests cannot prove.
+- Assert contracts rather than internal structure or static template markup, and never mirror implementation logic in assertions or mocks.
+- Delete temporary development or preview scaffolding before committing, and never delete or weaken a failing test just to pass CI.
+
 ## Preview
 
 `amp orb services ensure` starts the demo. Sign in with `demo-only` (public fixture password,

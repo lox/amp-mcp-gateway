@@ -262,6 +262,11 @@ func (g *Gateway) saveFlyIntegration(w http.ResponseWriter, r *http.Request, m *
 	g.mu.Lock()
 	existing, configuredNow := g.integration(flyIntegrationID)
 	configured = configuredNow
+	if !configured && g.cfg.idInUse(flyIntegrationID) {
+		g.mu.Unlock()
+		fail("A connection already uses the ID fly; rename or remove it first.")
+		return
+	}
 	if credential == "" && configured {
 		credential = existing.Credential
 	}

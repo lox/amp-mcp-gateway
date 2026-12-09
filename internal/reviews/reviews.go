@@ -166,19 +166,31 @@ func decode(r store.ReviewRecord) (Job, error) {
 	return j, err
 }
 
+// accountReviews is how many reviews one account runs at once, regardless of
+// its App count. With three host slots it leaves one for another account or an
+// early second reviewer.
+const accountReviews = 2
+
 // Service is isolated to one immutable Amp user and encrypted account store.
-// Each service can hold only one execution slot, regardless of its App count.
 type Service struct {
-	mu           sync.Mutex
-	owner        string
-	store        *store.Store
-	config       Configuration
-	pending      pendingState
-	amp          Executor
-	github       *GitHub
-	slots        *semaphore.Weighted
-	activeID     string
-	activeCancel context.CancelFunc
+	mu      sync.Mutex
+	owner   string
+	store   *store.Store
+	config  Configuration
+	pending pendingState
+	amp     Executor
+	github  *GitHub
+	slots   *semaphore.Weighted
+	// active holds running reviews by job ID; at most one per pull request.
+	active map[string]activeReview
+}
+
+// activeReview's cancel is an explicit stop: owner cancellation, revoked
+// configuration or a superseded PR. Shutdown and timeout lack its cause. It is
+// nil once the review is finishing, when a stop can no longer apply.
+type activeReview struct {
+	pull   string
+	cancel context.CancelFunc
 }
 
 // New loads an account's configuration and fences interrupted workers. The
@@ -187,7 +199,7 @@ func New(ctx context.Context, owner string, st *store.Store, amp Executor, githu
 	if owner == "" || amp == nil || github == nil || slots == nil {
 		return nil, errors.New("reviews requires an owner and execution backends")
 	}
-	s := &Service{owner: owner, store: st, amp: amp, github: github, slots: slots}
+	s := &Service{owner: owner, store: st, amp: amp, github: github, slots: slots, active: map[string]activeReview{}}
 	if err := st.InitReviews(ctx); err != nil {
 		return nil, err
 	}

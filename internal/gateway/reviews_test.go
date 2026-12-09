@@ -145,26 +145,6 @@ func TestReviewsBrowserAuthorizationAndSecretRetention(t *testing.T) {
 	}
 }
 
-func TestReviewHistoryCostsAndUnknownAcknowledgement(t *testing.T) {
-	for _, estimate := range []*float64{nil, new(1.5)} {
-		var body strings.Builder
-		jobs := []reviews.Job{{ID: "job", Repository: "lox/repo", Status: "unknown", Threads: []reviews.Thread{{ID: "T-00000000-0000-0000-0000-000000000123", Usage: &reviews.Usage{CostUSD: 0.25, ProviderEstimateUSD: estimate}}}}}
-		err := page.ExecuteTemplate(&body, "reviews", map[string]any{"ReviewApp": reviews.App{}, "ReviewJobs": jobs})
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := "Provider estimate: not reported"
-		if estimate != nil {
-			want = "Provider estimate: $1.5000"
-		}
-		for _, text := range []string{"Amp credits: $0.2500", want, `name="acknowledge" required`, "Automatic replay is stopped", "https://ampcode.com/threads/T-00000000-0000-0000-0000-000000000123"} {
-			if !strings.Contains(body.String(), text) {
-				t.Fatalf("history missing %q", text)
-			}
-		}
-	}
-}
-
 func TestReviewUsageOverview(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -230,13 +210,19 @@ func TestReviewHistorySeparatesQueueTime(t *testing.T) {
 func TestReviewThreadShowsStreamUsageWithBilledUsage(t *testing.T) {
 	j := reviews.Job{Status: "succeeded", Threads: []reviews.Thread{
 		{ID: "T-00000000-0000-0000-0000-000000000001", Usage: &reviews.Usage{CostUSD: .02}, Stream: &reviews.StreamUsage{InputTokens: 1079070, OutputTokens: 5409, Turns: 13}},
-		{ID: "T-00000000-0000-0000-0000-000000000002", Stream: &reviews.StreamUsage{InputTokens: 900, OutputTokens: 7, Turns: 2}},
+		{ID: "T-00000000-0000-0000-0000-000000000002", Usage: &reviews.Usage{CostUSD: .25, ProviderEstimateUSD: new(1.5)}},
+		{ID: "T-00000000-0000-0000-0000-000000000003", Stream: &reviews.StreamUsage{InputTokens: 900, OutputTokens: 7, Turns: 2}},
 	}}
 	var body strings.Builder
 	if err := page.ExecuteTemplate(&body, "reviews", map[string]any{"ReviewJobs": []reviews.Job{j}}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Amp credits: $0.0200 · Provider estimate: not reported · stream reported 1079070 input and 5409 output tokens over 13 turns", "Usage pending · stream reported 900 input and 7 output tokens over 2 turns"} {
+	for _, want := range []string{
+		"Amp credits: $0.0200 · Provider estimate: not reported · stream reported 1079070 input and 5409 output tokens over 13 turns",
+		"Amp credits: $0.2500 · Provider estimate: $1.5000",
+		"Usage pending · stream reported 900 input and 7 output tokens over 2 turns",
+		"https://ampcode.com/threads/T-00000000-0000-0000-0000-000000000001",
+	} {
 		if !strings.Contains(body.String(), want) {
 			t.Fatalf("missing %q", want)
 		}
@@ -256,7 +242,6 @@ func TestReviewHistoryAtAGlance(t *testing.T) {
 		{"pending is not zero", reviews.Job{Status: "unknown", Threads: []reviews.Thread{{}}}, []string{"unknown", "Pending", "Est. Pending", "review-findings\">—"}},
 		{"failed usage is not zero", reviews.Job{Status: "failed", Threads: []reviews.Thread{{UsageError: "unavailable"}}}, []string{"Review failed", "Unavailable"}},
 		{"queued before thread creation", reviews.Job{Status: "queued"}, []string{"Pending", "Est. Pending"}},
-		{"running before thread creation", reviews.Job{Status: "running"}, []string{"Pending", "Est. Pending"}},
 		{"escalation added findings", reviews.Job{Status: "succeeded", Conclusion: "failure", Result: &reviews.Result{}, Escalation: &reviews.Escalation{Added: 2}}, []string{"2 from 2nd review"}},
 		{"escalation failure is visible", reviews.Job{Status: "succeeded", Conclusion: "failure", Result: &reviews.Result{}, Escalation: &reviews.Escalation{Error: "Amp mode mismatch"}}, []string{"2nd review failed"}},
 		{"retry before next thread", reviews.Job{Status: "running", Threads: []reviews.Thread{{Usage: &reviews.Usage{CostUSD: .25, ProviderEstimateUSD: new(1.5)}}}}, []string{"$0.2500 (partial)", "Est. $1.5000 (partial)"}},
@@ -273,6 +258,9 @@ func TestReviewHistoryAtAGlance(t *testing.T) {
 			var body strings.Builder
 			if err := page.ExecuteTemplate(&body, "reviews", map[string]any{"ReviewJobs": []reviews.Job{j}}); err != nil {
 				t.Fatal(err)
+			}
+			if j.Status == "unknown" && (!strings.Contains(body.String(), `name="acknowledge" required`) || !strings.Contains(body.String(), "Automatic replay is stopped")) {
+				t.Fatal("unknown review missing explicit acknowledgement gate")
 			}
 			_, summary, _ := strings.Cut(body.String(), `<summary class="review-summary">`)
 			summary, _, _ = strings.Cut(summary, "</summary>")

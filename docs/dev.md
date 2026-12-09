@@ -87,10 +87,9 @@ For a new write, the `structuredContent` field of the MCP response looks like:
 
 After approval, poll the same ID until it reaches `succeeded`, `failed`, `denied`,
 `expired` or `unknown`. Because approval can take hours, the gateway skill tells
-agents to give the owner a resume message and end their turn instead. Once an
-operation that waited for approval is decided, its page also shows that message
-as a **Continue in Amp** prompt to copy into the submitting thread. This resumes
-the agent without giving the gateway any Amp write access. A successful result includes the upstream MCP response in
+agents to link the approval, ask the owner to reply once they decide, and end their
+turn. Any reply resumes the agent, which then reads the operation by ID, so the
+gateway needs no Amp write access. A successful result includes the upstream MCP response in
 `result`; the demo's `result.structuredContent` contains the original text and
 `"fixture": true`. `ready` and `running` are intermediate states. If you repeat
 these examples, use new IDs only for deliberately new operations.
@@ -755,18 +754,26 @@ The Buildkite pipeline uses a hosted cluster's `default` queue. The GitHub webho
 builds branches and pull requests; fork PRs are disabled. The pipeline uploads
 `.buildkite/pipeline.yml` from the checkout.
 
-Checks use the `setup-go` plugin to install the Go version from `mise.toml`, reuse
-its mise installation for the pinned Node version, then run formatting checks,
-race tests, vet and build the gateway. A separate plugin-test job installs the
-pinned Bun version through mise and runs `mise run check-plugin`.
-It tests the preview widget without contacting the gateway. A hosted
-cache volume retains the mise toolchains and Go module/build caches; cache misses
-fall back to normal downloads and compilation. A parallel job builds the Docker
-image with Buildkite's hosted Docker builder, which keeps BuildKit layers and cache
-mounts between builds. Pull requests only verify that the image builds. Non-PR
-`main` builds push it to Fly's registry, tagged with the immutable Git commit. The
-deploy job installs only `flyctl` with the mise plugin and deploys that exact image
-after all checks pass.
+Go jobs use the `setup-go` plugin to install the Go version from `mise.toml`. Two
+parallel `test` shards split the packages by measured duration in `.buildkite/test`
+and run `go test -trimpath -vet=all -race` (with shard 0 also checking `gofmt`). In
+parallel, the `check` job installs only the pinned Node version with the `mise`
+plugin, runs `mise run check-web` (regenerating CSS and checking/testing browser
+JavaScript), and verifies the committed CSS is unchanged. A separate `check-plugin`
+job installs the pinned Bun version with `mise` and runs `mise run check-plugin`,
+testing the preview widget and review model definitions without contacting the
+gateway. Toolchains install into job-local `/mise` on each ephemeral agent, while
+Buildkite Cache (`.buildkite/cache.yml`) stores the npm download cache and per-shard
+Go module and build caches (`-trimpath` keeps `GOCACHE` reusable across checkout
+paths). Non-PR `main` builds save and refresh those cache entries and branch or pull
+request builds restore them; cache misses fall back to normal downloads and
+compilation. A parallel job builds the Docker image with Buildkite's hosted Docker
+builder, which keeps BuildKit layers and cache mounts between builds. Pull requests
+and feature branches use `if_changed` rules to skip unaffected checks and image
+builds (such as documentation-only changes), while default-branch, merge-queue and
+tag builds run every step unconditionally. Non-PR `main` builds push the image to
+Fly's registry, tagged with the immutable Git commit. The deploy job installs only
+`flyctl` with the `mise` plugin and deploys that exact image after all checks pass.
 
 Only non-PR `main` builds publish deployment images or deploy. Image creation runs
 alongside checks so compilation stays off the deployment critical path; publishing

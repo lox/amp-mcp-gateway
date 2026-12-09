@@ -8,7 +8,7 @@ RUN npm run build:css
 
 FROM node:22.20.0-bookworm-slim AS amp-cli
 # The SDK also delegates to this native CLI. No Node service in the runtime.
-RUN npm install --prefix /amp --no-audit --no-fund @ampcode/cli@0.0.1793995239-gedfe82 \
+RUN npm install --prefix /amp --no-audit --no-fund @ampcode/cli@0.0.1796544052-gbc7ca7 \
     && /amp/node_modules/@ampcode/cli/bin/amp --version
 
 FROM golang:1.26.8-bookworm AS build

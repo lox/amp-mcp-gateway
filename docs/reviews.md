@@ -163,8 +163,10 @@ operator control.
 
 Size the host for the native CLI and its plugin subprocesses as well as the Go
 gateway, even though review inference runs in remote orbs. The deployment baseline
-is in [`fly.toml`](../fly.toml); a 256 MiB host is insufficient for the measured
-single-review footprint. Check memory headroom before adding concurrent accounts.
+is in [`fly.toml`](../fly.toml). One review's CLI processes measured about 213 MiB
+(about 255 MiB at their peaks) and the gateway with its sidecars about 80 MiB, so
+the 1 GB host runs three at once, about 850 MiB at peak: three host slots. Raise
+the slot count only with the host's memory.
 
 ## Lifecycle and operational limits
 
@@ -201,11 +203,14 @@ exact values; a dash means no reported usage, not zero. Refresh to update.
   earlier finding and the complete set of findings for the PR. A force-push or
   rebase that drops the earlier head falls back to a full review. Explicit reruns
   always review the whole PR.
-- Persist and atomically claim before dispatch. One active review per gateway
-  account, four host slots with FIFO waiters, at most 100 queued/running jobs and
-  ten Apps per account. Each App supports twenty installations, each with at most
-  one hundred repository rows; an account stores at most twenty execution keys.
-  Apps and installations in one account share its slot. No replicas: the
+- Persist and atomically claim before dispatch. Two active reviews per gateway
+  account, oldest queued first, and never two for one pull request: a newer head
+  waits until its running review notices it is superseded and stops. Three host
+  slots with FIFO waiters leave one for another account or an early second
+  reviewer. At most 100 queued/running jobs and ten Apps per account. Each App
+  supports twenty installations, each with at most one hundred repository rows;
+  an account stores at most twenty execution keys. Apps and installations in one
+  account share its two active reviews. No replicas: the
   gateway's existing process/volume lock remains required.
 - Live PR state is checked before launch, every ten seconds during execution and
   before publication. Exact base/head comparisons select changed right-side lines.
@@ -271,7 +276,7 @@ exact values; a dash means no reported usage, not zero. Refresh to update.
   require a GitHub redelivery or a new PR event. Dependency errors leave the next
   pass to retry reads rather than manufacturing a successful review.
 - A published review archives its threads and reads their usage straight after
-  publication, before the account's next review starts, so its orb stops billing;
+  publication, before releasing its execution slot, so its orb stops billing;
   other outcomes wait for cleanup because their remote thread may still be working.
   Cleanup then processes up to twenty terminal records per minute. Successful archival
   and usage capture are persisted separately; failed archival retries on later
