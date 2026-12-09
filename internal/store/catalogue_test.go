@@ -66,7 +66,7 @@ func TestCatalogueEncryptionRestartAndRevocation(t *testing.T) {
 	if err := s.SaveCatalogue(ctx, []byte("changed")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.RedeemCredentialLease(ctx, lease.ID, lease); err == nil {
+	if _, err := s.RedeemCredentialLeaseForIntegrations(ctx, lease.ID, lease, map[string]string{"fly": "credential-v1"}); err == nil {
 		t.Fatal("credential lease survived catalogue update")
 	}
 	for _, id := range []string{"pending", "second-ready"} {

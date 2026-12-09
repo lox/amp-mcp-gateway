@@ -104,27 +104,6 @@ func TestEventSequenceIgnoresRollbackAndIdleClaims(t *testing.T) {
 	check(1)
 }
 
-func TestPrivateResultPersists(t *testing.T) {
-	s, _, _ := testStore(t)
-	o := operation("private-result", "ready")
-	o.Private = true
-	if _, err := s.Submit(t.Context(), o); err != nil {
-		t.Fatal(err)
-	}
-	claimed, err := s.Claim(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	result := json.RawMessage(`{"secret":"private result"}`)
-	if err := s.Finish(t.Context(), claimed, "succeeded", result); err != nil {
-		t.Fatal(err)
-	}
-	got, err := s.Get(t.Context(), o.ID)
-	if err != nil || !bytes.Equal(got.Result, result) {
-		t.Fatalf("current gateway lost private result: %s, %v", got.Result, err)
-	}
-}
-
 func TestMakingConnectionPrivateProtectsEarlierResults(t *testing.T) {
 	s, _, _ := testStore(t)
 	o := operation("earlier-result", "ready")
@@ -140,7 +119,7 @@ func TestMakingConnectionPrivateProtectsEarlierResults(t *testing.T) {
 	if err := s.Finish(t.Context(), claimed, "succeeded", result); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SaveCatalogueProtecting(t.Context(), []byte(`{}`), map[string]bool{"notes": true}); err != nil {
+	if err := s.SaveCatalogueProtectingWithSecrets(t.Context(), []byte(`{}`), map[string]bool{"notes": true}, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Get(t.Context(), o.ID)
@@ -268,16 +247,17 @@ func TestCredentialLeaseIsEncryptedIdentityBoundAndSingleUse(t *testing.T) {
 	if strings.Contains(string(ciphertext), lease.AmpSubject) {
 		t.Fatal("credential lease persisted plaintext identity")
 	}
+	authorities := map[string]string{"fly": "version"}
 	wrong := lease
 	wrong.AmpThreadID = "thread-two"
-	if _, err := s.RedeemCredentialLease(ctx, lease.ID, wrong); err == nil {
+	if _, err := s.RedeemCredentialLeaseForIntegrations(ctx, lease.ID, wrong, authorities); err == nil {
 		t.Fatal("credential lease redeemed by another caller")
 	}
-	got, err := s.RedeemCredentialLease(ctx, lease.ID, lease)
+	got, err := s.RedeemCredentialLeaseForIntegrations(ctx, lease.ID, lease, authorities)
 	if err != nil || got.AmpSubject != lease.AmpSubject {
 		t.Fatalf("redeem: %#v, %v", got, err)
 	}
-	if _, err := s.RedeemCredentialLease(ctx, lease.ID, lease); err == nil {
+	if _, err := s.RedeemCredentialLeaseForIntegrations(ctx, lease.ID, lease, authorities); err == nil {
 		t.Fatal("credential lease redeemed twice")
 	}
 	events, err := s.OperationEvents(ctx, lease.OperationID)

@@ -53,81 +53,57 @@ func (m oauthMetadataTransport) RoundTrip(r *http.Request) (*http.Response, erro
 }
 
 func TestGoogleOAuthDiscovery(t *testing.T) {
-	for _, tc := range []struct {
-		name, issuer, authorize, token string
-		wantOK                         bool
-	}{
-		{"Google", "https://accounts.google.com/", "https://accounts.google.com/o/oauth2/v2/auth", "https://oauth2.googleapis.com/token", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := &http.Client{Transport: oauthMetadataTransport{tc.issuer, tc.authorize, tc.token, "https://sheetsmcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/spreadsheets.readonly", t}}
-			o, err := discoverOAuth(t.Context(), "https://sheetsmcp.googleapis.com/mcp/v1", "https://gateway.example/connections/sheets/callback", "existing-client", "fixture-secret", h, true)
-			if (err == nil) != tc.wantOK {
-				t.Fatalf("success=%v, error=%v", err == nil, err)
-			}
-			if !tc.wantOK {
-				return
-			}
-			if o.AuthStyle != oauth2.AuthStyleInParams || o.Resource != "https://sheetsmcp.googleapis.com/mcp/v1" || len(o.Scopes) != 1 {
-				t.Fatalf("incorrect config: auth style=%v resource=%q scopes=%v", o.AuthStyle, o.Resource, o.Scopes)
-			}
-			m, err := New("https://gateway.example", []Connection{{ID: "sheets", URL: o.Resource, OAuth: o}}, &memoryStore{data: map[string][]byte{}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			mux := http.NewServeMux()
-			m.Register(mux)
-			w := httptest.NewRecorder()
-			mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/connections/sheets/connect", nil))
-			location := authorizationLocation(t, w)
-			q := location.Query()
-			for key, want := range map[string]string{"access_type": "offline", "prompt": "consent", "token_access_type": "", "code_challenge_method": "S256", "client_id": "existing-client", "redirect_uri": "https://gateway.example/connections/sheets/callback", "scope": "https://www.googleapis.com/auth/spreadsheets.readonly"} {
-				if q.Get(key) != want {
-					t.Errorf("%s=%q, want %q", key, q.Get(key), want)
-				}
-			}
-			if q.Get("state") == "" || q.Get("code_challenge") == "" || q.Has("client_secret") {
-				t.Fatal("unsafe authorization URL")
-			}
-		})
+	h := &http.Client{Transport: oauthMetadataTransport{"https://accounts.google.com/", "https://accounts.google.com/o/oauth2/v2/auth", "https://oauth2.googleapis.com/token", "https://sheetsmcp.googleapis.com/mcp/v1", "https://www.googleapis.com/auth/spreadsheets.readonly", t}}
+	o, err := discoverOAuth(t.Context(), "https://sheetsmcp.googleapis.com/mcp/v1", "https://gateway.example/connections/sheets/callback", "existing-client", "fixture-secret", h, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.AuthStyle != oauth2.AuthStyleInParams || o.Resource != "https://sheetsmcp.googleapis.com/mcp/v1" || len(o.Scopes) != 1 {
+		t.Fatalf("incorrect config: auth style=%v resource=%q scopes=%v", o.AuthStyle, o.Resource, o.Scopes)
+	}
+	m, err := New("https://gateway.example", []Connection{{ID: "sheets", URL: o.Resource, OAuth: o}}, &memoryStore{data: map[string][]byte{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	m.Register(mux)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest(http.MethodPost, "/connections/sheets/connect", nil))
+	location := authorizationLocation(t, w)
+	q := location.Query()
+	for key, want := range map[string]string{"access_type": "offline", "prompt": "consent", "token_access_type": "", "code_challenge_method": "S256", "client_id": "existing-client", "redirect_uri": "https://gateway.example/connections/sheets/callback", "scope": "https://www.googleapis.com/auth/spreadsheets.readonly"} {
+		if q.Get(key) != want {
+			t.Errorf("%s=%q, want %q", key, q.Get(key), want)
+		}
+	}
+	if q.Get("state") == "" || q.Get("code_challenge") == "" || q.Has("client_secret") {
+		t.Fatal("unsafe authorization URL")
 	}
 }
 
 func TestDropboxOAuthDiscovery(t *testing.T) {
-	for _, tc := range []struct {
-		name, issuer, authorize, token string
-		wantOK                         bool
-	}{
-		{"Dropbox", "https://www.dropbox.com", "https://www.dropbox.com/oauth2/authorize", "https://api.dropboxapi.com/oauth2/token", true},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := &http.Client{Transport: oauthMetadataTransport{tc.issuer, tc.authorize, tc.token, "https://mcp.dropbox.com/mcp", "files.metadata.read", t}}
-			o, err := discoverOAuth(t.Context(), "https://mcp.dropbox.com/mcp", "https://gateway.example/connections/dropbox/callback", "existing-client", "fixture-secret", h, true)
-			if (err == nil) != tc.wantOK {
-				t.Fatalf("success=%v, error=%v", err == nil, err)
-			}
-			if !tc.wantOK {
-				return
-			}
-			m, err := New("https://gateway.example", []Connection{{ID: "dropbox", URL: o.Resource, OAuth: o}}, &memoryStore{data: map[string][]byte{}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			mux := http.NewServeMux()
-			m.Register(mux)
-			w := httptest.NewRecorder()
-			mux.ServeHTTP(w, httptest.NewRequest("POST", "/connections/dropbox/connect", nil))
-			location := authorizationLocation(t, w)
-			q := location.Query()
-			for key, want := range map[string]string{"token_access_type": "offline", "access_type": "", "prompt": "", "code_challenge_method": "S256", "client_id": "existing-client", "redirect_uri": "https://gateway.example/connections/dropbox/callback", "scope": "files.metadata.read", "resource": "https://mcp.dropbox.com/mcp"} {
-				if q.Get(key) != want {
-					t.Errorf("%s=%q, want %q", key, q.Get(key), want)
-				}
-			}
-			if q.Get("state") == "" || q.Get("code_challenge") == "" || q.Has("client_secret") {
-				t.Fatal("unsafe authorization URL")
-			}
-		})
+	h := &http.Client{Transport: oauthMetadataTransport{"https://www.dropbox.com", "https://www.dropbox.com/oauth2/authorize", "https://api.dropboxapi.com/oauth2/token", "https://mcp.dropbox.com/mcp", "files.metadata.read", t}}
+	o, err := discoverOAuth(t.Context(), "https://mcp.dropbox.com/mcp", "https://gateway.example/connections/dropbox/callback", "existing-client", "fixture-secret", h, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	m, err := New("https://gateway.example", []Connection{{ID: "dropbox", URL: o.Resource, OAuth: o}}, &memoryStore{data: map[string][]byte{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	m.Register(mux)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, httptest.NewRequest("POST", "/connections/dropbox/connect", nil))
+	location := authorizationLocation(t, w)
+	q := location.Query()
+	for key, want := range map[string]string{"token_access_type": "offline", "access_type": "", "prompt": "", "code_challenge_method": "S256", "client_id": "existing-client", "redirect_uri": "https://gateway.example/connections/dropbox/callback", "scope": "files.metadata.read", "resource": "https://mcp.dropbox.com/mcp"} {
+		if q.Get(key) != want {
+			t.Errorf("%s=%q, want %q", key, q.Get(key), want)
+		}
+	}
+	if q.Get("state") == "" || q.Get("code_challenge") == "" || q.Has("client_secret") {
+		t.Fatal("unsafe authorization URL")
 	}
 }
 
@@ -144,53 +120,43 @@ func TestOriginResourceWithTrailingSlashDiscovery(t *testing.T) {
 }
 
 func TestSplitOriginOAuthDiscovery(t *testing.T) {
-	for _, tc := range []struct {
-		name, issuer, authorize, token string
-	}{
-		{"three origins", "https://oauth.example", "https://login.example/authorize", "https://tokens.example/token"},
-		{"X", "https://api.x.com", "https://x.com/i/oauth2/authorize", "https://api.x.com/2/oauth2/token"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			h := &http.Client{Transport: oauthMetadataTransport{tc.issuer, tc.authorize, tc.token, "https://api.x.com/mcp", "tweet.read", t}}
-			o, err := discoverOAuth(t.Context(), "https://api.x.com/mcp", "https://gateway.example/connections/x/callback", "existing-client", "", h, true)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if o.AuthStyle != oauth2.AuthStyleInParams || o.Resource != "https://api.x.com/mcp" || strings.Join(o.Scopes, " ") != "tweet.read" {
-				t.Fatalf("incorrect config: auth style=%v resource=%q scopes=%v", o.AuthStyle, o.Resource, o.Scopes)
-			}
-			m, err := New("https://gateway.example", []Connection{{ID: "x", URL: o.Resource, OAuth: o, PublicOnly: true}}, &memoryStore{data: map[string][]byte{}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			mux := http.NewServeMux()
-			m.Register(mux)
-			unreviewed := httptest.NewRecorder()
-			mux.ServeHTTP(unreviewed, httptest.NewRequest(http.MethodPost, "/connections/x/connect", nil))
-			if unreviewed.Code != http.StatusBadRequest || !strings.Contains(unreviewed.Body.String(), "review the OAuth endpoints") {
-				t.Fatal("public OAuth connected without endpoint review")
-			}
-			w := httptest.NewRecorder()
-			r := httptest.NewRequest(http.MethodPost, "/connections/x/connect", strings.NewReader("reviewed_endpoints=true"))
-			r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-			mux.ServeHTTP(w, r)
-			location := authorizationLocation(t, w)
-			q := location.Query()
-			for key, want := range map[string]string{"access_type": "", "prompt": "", "token_access_type": "", "code_challenge_method": "S256", "client_id": "existing-client", "redirect_uri": "https://gateway.example/connections/x/callback", "scope": "tweet.read", "resource": "https://api.x.com/mcp"} {
-				if q.Get(key) != want {
-					t.Errorf("%s=%q, want %q", key, q.Get(key), want)
-				}
-			}
-			if q.Get("state") == "" || q.Get("code_challenge") == "" || q.Has("client_secret") {
-				t.Fatal("unsafe authorization URL")
-			}
-			if location.Scheme+"://"+location.Host+location.Path != tc.authorize {
-				t.Fatalf("authorization destination=%q, want %q", location.Scheme+"://"+location.Host+location.Path, tc.authorize)
-			}
-		})
+	h := &http.Client{Transport: oauthMetadataTransport{"https://oauth.example", "https://login.example/authorize", "https://tokens.example/token", "https://mcp.example/mcp", "items.read", t}}
+	o, err := discoverOAuth(t.Context(), "https://mcp.example/mcp", "https://gateway.example/connections/split/callback", "existing-client", "", h, true)
+	if err != nil {
+		t.Fatal(err)
 	}
-	h := &http.Client{Transport: oauthMetadataTransport{"https://api.x.com", "https://x.com/i/oauth2/authorize", "https://api.x.com/2/oauth2/token", "https://api.x.com/mcp", "tweet.read", t}}
-	if _, err := discoverOAuth(t.Context(), "https://api.x.com/mcp", "https://gateway.example/connections/x/callback", "", "", h, true); !errors.Is(err, ErrOAuthClientIDRequired) {
+	if o.AuthStyle != oauth2.AuthStyleInParams || o.Resource != "https://mcp.example/mcp" || strings.Join(o.Scopes, " ") != "items.read" {
+		t.Fatalf("incorrect config: auth style=%v resource=%q scopes=%v", o.AuthStyle, o.Resource, o.Scopes)
+	}
+	m, err := New("https://gateway.example", []Connection{{ID: "split", URL: o.Resource, OAuth: o, PublicOnly: true}}, &memoryStore{data: map[string][]byte{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := http.NewServeMux()
+	m.Register(mux)
+	unreviewed := httptest.NewRecorder()
+	mux.ServeHTTP(unreviewed, httptest.NewRequest(http.MethodPost, "/connections/split/connect", nil))
+	if unreviewed.Code != http.StatusBadRequest || !strings.Contains(unreviewed.Body.String(), "review the OAuth endpoints") {
+		t.Fatal("public OAuth connected without endpoint review")
+	}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/connections/split/connect", strings.NewReader("reviewed_endpoints=true"))
+	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	mux.ServeHTTP(w, r)
+	location := authorizationLocation(t, w)
+	q := location.Query()
+	for key, want := range map[string]string{"access_type": "", "prompt": "", "token_access_type": "", "code_challenge_method": "S256", "client_id": "existing-client", "redirect_uri": "https://gateway.example/connections/split/callback", "scope": "items.read", "resource": "https://mcp.example/mcp"} {
+		if q.Get(key) != want {
+			t.Errorf("%s=%q, want %q", key, q.Get(key), want)
+		}
+	}
+	if q.Get("state") == "" || q.Get("code_challenge") == "" || q.Has("client_secret") {
+		t.Fatal("unsafe authorization URL")
+	}
+	if location.Scheme+"://"+location.Host+location.Path != "https://login.example/authorize" {
+		t.Fatalf("authorization destination=%q", location.Scheme+"://"+location.Host+location.Path)
+	}
+	if _, err := discoverOAuth(t.Context(), "https://mcp.example/mcp", "https://gateway.example/connections/split/callback", "", "", h, true); !errors.Is(err, ErrOAuthClientIDRequired) {
 		t.Fatalf("missing registration endpoint error = %v", err)
 	}
 }

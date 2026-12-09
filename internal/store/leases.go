@@ -60,18 +60,9 @@ func (s *Store) CreateCredentialLease(ctx context.Context, lease CredentialLease
 	return tx.Commit()
 }
 
-// RedeemCredentialLease atomically consumes a lease bound to the authenticated caller.
-func (s *Store) RedeemCredentialLease(ctx context.Context, id string, caller CredentialLease) (CredentialLease, error) {
-	return s.redeemCredentialLease(ctx, id, caller, nil)
-}
-
 // RedeemCredentialLeaseForIntegrations atomically consumes a lease when its
 // integration and credential digest still match one of the supplied authorities.
 func (s *Store) RedeemCredentialLeaseForIntegrations(ctx context.Context, id string, caller CredentialLease, authorities map[string]string) (CredentialLease, error) {
-	return s.redeemCredentialLease(ctx, id, caller, authorities)
-}
-
-func (s *Store) redeemCredentialLease(ctx context.Context, id string, caller CredentialLease, authorities map[string]string) (CredentialLease, error) {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return CredentialLease{}, err
@@ -96,14 +87,9 @@ func (s *Store) redeemCredentialLease(ctx context.Context, id string, caller Cre
 	if lease.ID != id || !sameLeaseCaller(lease, caller) {
 		return CredentialLease{}, errors.New("credential lease belongs to another caller")
 	}
-	actor := lease.AmpUserID
-	actor = "amp:" + actor
-	expectedIntegration, expectedDigest := caller.Integration, caller.CredentialDigest
-	if authorities != nil {
-		expectedIntegration = lease.Integration
-		expectedDigest = authorities[lease.Integration]
-	}
-	if lease.Integration != expectedIntegration || subtle.ConstantTimeCompare([]byte(lease.CredentialDigest), []byte(expectedDigest)) != 1 {
+	actor := "amp:" + lease.AmpUserID
+	expectedDigest, ok := authorities[lease.Integration]
+	if !ok || expectedDigest == "" || subtle.ConstantTimeCompare([]byte(lease.CredentialDigest), []byte(expectedDigest)) != 1 {
 		if _, err := tx.ExecContext(ctx, "DELETE FROM credential_leases WHERE id=?", id); err != nil {
 			return CredentialLease{}, err
 		}

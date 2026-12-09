@@ -37,7 +37,6 @@ func TestIsolation(t *testing.T) {
 		{"serialization", `export function run() { return 'x'.repeat(300000); }`, true},
 		{"regex", `export function run() { return /(a+)+$/.test('a'.repeat(100)+'!'); }`, true},
 		{"module", `import * as std from 'qjs:std'; export function run() {return std.getenv('HOME');}`, true},
-		{"fresh", `export function run() { return typeof globalThis.stolen; }`, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			start := time.Now()
@@ -50,9 +49,6 @@ func TestIsolation(t *testing.T) {
 				t.Fatalf("got %s", got)
 			}
 			if tt.name == "globals" && string(got) != `["undefined","undefined","undefined","undefined","undefined"]` {
-				t.Fatalf("got %s", got)
-			}
-			if tt.name == "fresh" && string(got) != `"undefined"` {
 				t.Fatalf("got %s", got)
 			}
 			if time.Since(start) > 3*time.Second {

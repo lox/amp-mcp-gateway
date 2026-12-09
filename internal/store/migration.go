@@ -29,14 +29,6 @@ type LegacySnapshotReader struct {
 // NewLegacySnapshotReader creates a reader for an offline legacy data set.
 func NewLegacySnapshotReader() *LegacySnapshotReader { return &LegacySnapshotReader{} }
 
-// ReadLegacySnapshot reads credentials from a locked legacy database without
-// creating or mutating it. Callers must migrate the returned data explicitly.
-func ReadLegacySnapshot(ctx context.Context, path, key string) (Snapshot, error) {
-	r := NewLegacySnapshotReader()
-	defer r.Close()
-	return r.Read(ctx, path, key)
-}
-
 // Read locks path until the reader is closed and reads one consistent SQLite
 // transaction. Only legacy schema version 0 databases are accepted.
 func (r *LegacySnapshotReader) Read(ctx context.Context, path, key string) (Snapshot, error) {

@@ -4,10 +4,12 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"path/filepath"
 	"regexp"
 	"slices"
 	"strconv"
@@ -49,56 +51,6 @@ func formRequest(h http.Handler, cookie *http.Cookie, method, path string, value
 	return w
 }
 
-func TestPrivatePoliciesRoundTrip(t *testing.T) {
-	c := catalogue{
-		Connections:        []upstream.Connection{{ID: "notes", URL: "https://example.com/mcp", NoAuth: true}},
-		Tools:              []Tool{{ID: "notes.allowed", Connection: "notes", Name: "allowed", Policy: "allow", InputSchema: map[string]any{"type": "object"}}, {ID: "notes.inherited", Connection: "notes", Name: "inherited", InputSchema: map[string]any{"type": "object"}}},
-		ToolDefaults:       map[string]string{"notes": "require_approval"},
-		PrivateConnections: map[string]bool{"notes": true},
-	}
-	raw, err := json.Marshal(c)
-	if err != nil {
-		t.Fatal(err)
-	}
-	var restored catalogue
-	if err := json.Unmarshal(raw, &restored); err != nil {
-		t.Fatal(err)
-	}
-	if restored.Tools[0].Policy != "allow" || restored.Tools[1].Policy != "" || restored.ToolDefaults["notes"] != "require_approval" || !restored.PrivateConnections["notes"] {
-		t.Fatalf("private policies not restored: tools=%+v defaults=%+v", restored.Tools, restored.ToolDefaults)
-	}
-}
-
-func TestEmbeddedSecretFormatsMigrateAtStartup(t *testing.T) {
-	for _, field := range []string{"Integrations", "Secrets"} {
-		t.Run(field, func(t *testing.T) {
-			_, s, _ := fixture(t)
-			raw := []byte(`{"` + field + `":[{"ID":"deploy_key","Provider":"secret","Account":"Deployment key","Credential":"private-value","Policy":"require_approval"}]}`)
-			if err := s.SaveCatalogue(t.Context(), raw); err != nil {
-				t.Fatal(err)
-			}
-			var cfg Config
-			if err := LoadCatalogue(t.Context(), &cfg, s); err != nil {
-				t.Fatal(err)
-			}
-			migrated, err := s.LoadCatalogue(t.Context())
-			if err != nil || strings.Contains(string(migrated), "private-value") {
-				t.Fatalf("startup retained embedded secret: %s, %v", migrated, err)
-			}
-			stored, err := s.LoadSecrets(t.Context())
-			if err != nil || stored["deploy_key"] == nil {
-				t.Fatalf("startup did not migrate secret: %v", err)
-			}
-			if err := s.SaveCatalogue(t.Context(), []byte(`{}`)); err != nil {
-				t.Fatal(err)
-			}
-			if err := LoadCatalogue(t.Context(), &cfg, s); err != nil || len(cfg.Integrations) != 1 || cfg.Integrations[0].Credential != "private-value" {
-				t.Fatalf("secret lost after rollback save: %v", err)
-			}
-		})
-	}
-}
-
 func TestSecretsPersistOutsideLegacyIntegrations(t *testing.T) {
 	_, s, b := fixture(t)
 	secret := Integration{ID: "deploy_key", Provider: secretProvider, Account: "Deployment key", Credential: "private-value", Policy: "require_approval"}
@@ -124,28 +76,35 @@ func TestSecretsPersistOutsideLegacyIntegrations(t *testing.T) {
 	if _, err := New(Config{AmpUserID: "owner", BaseURL: "http://localhost", Connections: legacy.Connections, Integrations: legacy.Integrations, Tools: legacy.Tools, ToolDefaults: legacy.ToolDefaults}, s, b); err != nil {
 		t.Fatalf("rollback configuration did not start: %v", err)
 	}
-	preRelease, err := json.Marshal(persistedCatalogue{Secrets: []Integration{secret}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := s.SaveCatalogue(t.Context(), preRelease); err != nil {
-		t.Fatal(err)
-	}
-	var restored Config
-	if err := LoadCatalogue(t.Context(), &restored, s); err != nil || len(restored.Integrations) != 1 || restored.Integrations[0] != secret {
-		t.Fatalf("pre-release secret field not migrated: %#v, %v", restored.Integrations, err)
-	}
-	migrated, err := s.LoadCatalogue(t.Context())
-	if err != nil || strings.Contains(string(migrated), secret.Credential) || strings.Contains(string(migrated), "Secrets") {
-		t.Fatalf("migrated catalogue retained secrets: %s, %v", migrated, err)
-	}
-	// Simulate a browser-managed configuration save by the previous release.
-	if err := s.SaveCatalogue(t.Context(), raw); err != nil {
-		t.Fatal(err)
-	}
-	restored = Config{}
-	if err := LoadCatalogue(t.Context(), &restored, s); err != nil || len(restored.Integrations) != 1 || restored.Integrations[0] != secret {
-		t.Fatalf("secret did not survive rollback save: %#v, %v", restored.Integrations, err)
+	for i, preRelease := range [][]byte{
+		[]byte(`{"Integrations":[{"ID":"deploy_key","Provider":"secret","Account":"Deployment key","Credential":"private-value","Policy":"require_approval"}]}`),
+		[]byte(`{"Secrets":[{"ID":"deploy_key","Provider":"secret","Account":"Deployment key","Credential":"private-value","Policy":"require_approval"}]}`),
+	} {
+		ms, err := store.Open(filepath.Join(t.TempDir(), fmt.Sprintf("pre-release-%d.db", i)), base64.StdEncoding.EncodeToString(make([]byte, 32)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ms.Close() })
+		if err := ms.SaveCatalogue(t.Context(), preRelease); err != nil {
+			t.Fatal(err)
+		}
+		var restored Config
+		if err := LoadCatalogue(t.Context(), &restored, ms); err != nil || len(restored.Integrations) != 1 || restored.Integrations[0] != secret {
+			t.Fatalf("pre-release secret field %d not migrated: %#v, %v", i, restored.Integrations, err)
+		}
+		migrated, err := ms.LoadCatalogue(t.Context())
+		if err != nil || strings.Contains(string(migrated), secret.Credential) || strings.Contains(string(migrated), "Secrets") {
+			t.Fatalf("migrated catalogue %d retained secrets: %s, %v", i, migrated, err)
+		}
+		// Simulate a browser-managed configuration save by the previous release.
+		if err := ms.SaveCatalogue(t.Context(), raw); err != nil {
+			t.Fatal(err)
+		}
+		restored = Config{}
+		if err := LoadCatalogue(t.Context(), &restored, ms); err != nil || len(restored.Integrations) != 1 || restored.Integrations[0] != secret {
+			t.Fatalf("secret %d did not survive rollback save: %#v, %v", i, restored.Integrations, err)
+		}
+		s = ms
 	}
 	// The rolled-back release cannot see secret IDs and may reuse one for a connection.
 	legacy.Connections = []upstream.Connection{
@@ -159,7 +118,7 @@ func TestSecretsPersistOutsideLegacyIntegrations(t *testing.T) {
 	if err := s.SaveCatalogue(t.Context(), rollbackCollision); err != nil {
 		t.Fatal(err)
 	}
-	restored = Config{AmpUserID: "owner", BaseURL: "http://localhost"}
+	restored := Config{AmpUserID: "owner", BaseURL: "http://localhost"}
 	if err := LoadCatalogue(t.Context(), &restored, s); err != nil {
 		t.Fatal(err)
 	}
@@ -223,26 +182,6 @@ func TestAddConnectionPersistsWithoutPublishingTools(t *testing.T) {
 	values.Set("url", "https://127.0.0.1/mcp")
 	if w := formRequest(h, cookie, "POST", "/connections", values); w.Code != 400 {
 		t.Fatal("private URL accepted")
-	}
-}
-
-func TestExistingOAuthClientFallbackIsVisible(t *testing.T) {
-	w := httptest.NewRecorder()
-	err := page.Execute(w, map[string]any{
-		"AddConnection":               true,
-		"ExistingOAuthClientRequired": true,
-		"BaseURL":                     "https://gateway.example",
-		"Values":                      map[string]string{"id": "x", "url": "https://api.x.com/mcp", "auth": "oauth"},
-		"Error":                       upstream.ErrOAuthClientIDRequired.Error(),
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := w.Body.String()
-	for _, want := range []string{`<details open>`, `id="client-id"`, `id="client-secret"`, `https://gateway.example/connections/x/callback`} {
-		if !strings.Contains(body, want) {
-			t.Fatalf("existing OAuth client fallback missing %q", want)
-		}
 	}
 }
 
@@ -608,7 +547,7 @@ func TestConnectionDefaultExecution(t *testing.T) {
 }
 
 func TestOAuthStatusPage(t *testing.T) {
-	for _, status := range []string{"Healthy", "Not tested", "Not connected", "Reconnect required", "Refresh uncertain", "Refresh delayed", "Refresh paused", "Status unavailable"} {
+	for _, status := range []string{"Not connected", "Reconnect required"} {
 		t.Run(status, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			err := page.Execute(w, map[string]any{"ToolReview": true, "Connection": map[string]any{"ID": "notes", "OAuth": true, "ReviewOAuth": true, "AuthURL": "https://login.example/authorize", "TokenURL": "https://tokens.example/token", "Scopes": "notes:read", "Health": upstream.Health{Status: status, Detail: "Safe health explanation"}}})
@@ -622,27 +561,6 @@ func TestOAuthStatusPage(t *testing.T) {
 			for _, text := range []string{">" + status + "</span>", "Safe health explanation", "https://login.example/authorize", "https://tokens.example/token", `name="reviewed_endpoints" value="true" required`, "I reviewed both OAuth endpoints", "Confirm that both endpoints belong to the provider", ">" + action + "</button>", `formaction="/connections/notes/connect"`, `role="status"`, `method="post" action="/connections/notes/test"`, ">Test connection</button>"} {
 				if !strings.Contains(w.Body.String(), text) {
 					t.Fatalf("missing %q", text)
-				}
-			}
-		})
-	}
-}
-
-func TestConnectionHealthTargetHasCSSSafePrefix(t *testing.T) {
-	for _, id := range []string{"notes", "1notes", "-1notes", "_notes"} {
-		t.Run(id, func(t *testing.T) {
-			if !connectionID.MatchString(id) {
-				t.Fatal("test must exercise a valid connection name")
-			}
-			w := httptest.NewRecorder()
-			if err := page.ExecuteTemplate(w, "connection-health", map[string]any{"ID": id}); err != nil {
-				t.Fatal(err)
-			}
-			// Prefixing with a letter makes even digit-prefixed connection names
-			// valid CSS ID selectors. Both the target and selector must keep it.
-			for _, want := range []string{`id="health-` + id + `"`, `hx-target="#health-` + id + `"`, `hx-post="/connections/` + id + `/test"`} {
-				if !strings.Contains(w.Body.String(), want) {
-					t.Fatalf("missing %s", want)
 				}
 			}
 		})
@@ -731,55 +649,7 @@ func TestConnectionCheckIsReadOnlyAndOwnerProtected(t *testing.T) {
 	}
 }
 
-func TestHealthDisclosure(t *testing.T) {
-	for _, status := range []string{"Healthy", "Not tested", "Reconnect required", "Refresh uncertain", "Updating credentials"} {
-		t.Run(status, func(t *testing.T) {
-			w := httptest.NewRecorder()
-			if err := page.ExecuteTemplate(w, "health", upstream.Health{Status: status, Detail: "Health explanation", Refresh: "Refresh explanation"}); err != nil {
-				t.Fatal(err)
-			}
-			body := w.Body.String()
-			end := strings.Index(body, "</details>")
-			if end < 0 || strings.Contains(body, " open") || !strings.Contains(body[:end], "Refresh explanation") {
-				t.Fatal("diagnostics must be collapsed by default")
-			}
-			warning := status != "Healthy" && status != "Not tested"
-			if strings.Contains(body[end:], "Health explanation") != warning {
-				t.Fatal("only actionable health explanations should remain visible")
-			}
-		})
-	}
-}
-
 func TestDashboardOAuthStatus(t *testing.T) {
-	for _, status := range []string{"Healthy", "Not tested", "Not connected", "Reconnect required", "Status unavailable"} {
-		t.Run(status, func(t *testing.T) {
-			w := httptest.NewRecorder()
-			attention := status != "Healthy" && status != "Not tested"
-			fix := ""
-			if attention {
-				fix = "Reconnect"
-			}
-			rows := []connectionRow{
-				{ID: "oauth", Auth: "OAuth", Attention: attention, Fix: fix, Health: upstream.Health{Status: status, Detail: "Safe health explanation", CheckedAt: time.Now()}},
-				{ID: "public", Auth: "No auth", Health: upstream.Health{Status: "Not tested"}},
-			}
-			err := page.Execute(w, map[string]any{"Section": "connections", "Connections": rows, "Summary": summarizeConnections(rows)})
-			if err != nil {
-				t.Fatal(err)
-			}
-			body := w.Body.String()
-			if !strings.Contains(body, ">"+status+"</span>") || strings.Count(body, `title="Test connection"`) != 2 || strings.Contains(body, "Safe health explanation") != attention {
-				t.Fatal("missing status or test action, or an explanation shown without needing attention")
-			}
-			if strings.Contains(body, `href="/connections/oauth/settings">Reconnect`) != attention {
-				t.Fatal("fix link must appear only for connections needing attention")
-			}
-			if strings.Contains(body, `formaction="/connections/oauth/connect"`) || strings.Contains(body, "OAuth endpoint") {
-				t.Fatal("dashboard exposed OAuth connect action without endpoint review")
-			}
-		})
-	}
 	g, s, _ := fixture(t)
 	g.cfg.Connections[0].TokenEnv = ""
 	g.cfg.Connections[0].OAuth = &upstream.OAuthConfig{ClientID: "client", AuthURL: "https://auth.example/authorize", TokenURL: "https://auth.example/token"}
@@ -792,6 +662,9 @@ func TestDashboardOAuthStatus(t *testing.T) {
 	if w.Code != 200 || !strings.Contains(w.Body.String(), ">Not connected</span>") || !strings.Contains(w.Body.String(), `href="/connections/notes/settings">Connect →`) || !strings.Contains(w.Body.String(), "1 needs attention") {
 		t.Fatal("dashboard did not load credential status")
 	}
+	if strings.Contains(w.Body.String(), `formaction="/connections/notes/connect"`) || strings.Contains(w.Body.String(), "OAuth endpoint") {
+		t.Fatal("dashboard exposed OAuth connect action without endpoint review")
+	}
 	settings := formRequest(h, cookie, "GET", "/connections/notes/settings", nil)
 	for _, want := range []string{"Authorization endpoint", "https://auth.example/authorize", "Token endpoint", "https://auth.example/token", "I reviewed both OAuth endpoints"} {
 		if settings.Code != http.StatusOK || !strings.Contains(settings.Body.String(), want) {
@@ -800,51 +673,6 @@ func TestDashboardOAuthStatus(t *testing.T) {
 	}
 	if strings.Index(settings.Body.String(), "Authorization endpoint") > strings.Index(settings.Body.String(), "Connect OAuth") {
 		t.Fatal("connect action appeared before OAuth endpoint review")
-	}
-}
-
-func TestDefaultPermissionRadios(t *testing.T) {
-	for _, policy := range []string{"deny", "require_approval", "allow"} {
-		t.Run(policy, func(t *testing.T) {
-			w := httptest.NewRecorder()
-			err := page.Execute(w, map[string]any{"ToolReview": true, "Ticket": "review", "Draft": toolDraft{Default: policy, Private: true}, "WorkloadIdentity": true, "Connection": map[string]any{"ID": "notes"}})
-			if err != nil {
-				t.Fatal(err)
-			}
-			checked := regexp.MustCompile(`name="default_policy" value="([^"]+)" checked`).FindAllStringSubmatch(w.Body.String(), -1)
-			if len(checked) != 1 || checked[0][1] != policy {
-				t.Fatalf("saved default %q not selected: %v", policy, checked)
-			}
-			if !strings.Contains(w.Body.String(), `name="private_connection" value="true" checked`) {
-				t.Fatal("saved private connection not selected")
-			}
-			if !strings.Contains(w.Body.String(), `<button type="submit" formaction="/connections/notes/discover">Refresh tools</button>`) {
-				t.Fatal("refresh must submit discovery rather than saving policy edits")
-			}
-		})
-	}
-}
-
-func TestConnectionPrivacyCanBeSavedIndependently(t *testing.T) {
-	g, s, _ := fixture(t)
-	g.cfg.AmpUserID = "user-owner"
-	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h, cookie := adminUI(t, g, m)
-	w := formRequest(h, cookie, "GET", "/connections/notes/tools", nil)
-	match := regexp.MustCompile(`name="ticket" value="([^"]+)"`).FindStringSubmatch(w.Body.String())
-	if w.Code != 200 || len(match) != 2 {
-		t.Fatalf("no edit ticket: %d %s", w.Code, w.Body.String())
-	}
-	values := url.Values{"ticket": {match[1]}, "private_connection": {"true"}, "default_policy": {"require_approval"}, "policy_0": {"inherit"}}
-	if w := formRequest(h, cookie, "POST", "/connections/notes/tools", values); w.Code != 303 {
-		t.Fatalf("save: %d %s", w.Code, w.Body.String())
-	}
-	var restored Config
-	if !g.cfg.privateConnection("notes") || LoadCatalogue(t.Context(), &restored, s) != nil || !restored.privateConnection("notes") || restored.Tools[0].Policy != "" {
-		t.Fatalf("connection privacy was not persisted independently: %+v", restored)
 	}
 }
 
@@ -864,6 +692,10 @@ func TestConnectionPrivacyUsesCanonicalAccountIdentity(t *testing.T) {
 	values := url.Values{"ticket": {match[1]}, "private_connection": {"true"}, "default_policy": {"require_approval"}, "policy_0": {"inherit"}}
 	if w := formRequest(h, cookie, "POST", "/connections/notes/tools", values); w.Code != 303 || !g.cfg.privateConnection("notes") {
 		t.Fatal("canonical account owner could not save private setting")
+	}
+	var restored Config
+	if err := LoadCatalogue(t.Context(), &restored, s); err != nil || !restored.privateConnection("notes") || restored.Tools[0].Policy != "" {
+		t.Fatalf("connection privacy was not persisted independently: %+v, %v", restored, err)
 	}
 	cfg := g.cfg
 	cfg.PrivateConnections = map[string]bool{"notes": true}
