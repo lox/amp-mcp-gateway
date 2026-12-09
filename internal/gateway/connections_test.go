@@ -178,6 +178,14 @@ func TestAddConnectionPersistsWithoutPublishingTools(t *testing.T) {
 	if w.Code != 400 || strings.Contains(w.Body.String(), "private-bearer-canary") {
 		t.Fatal("duplicate accepted or secret reflected")
 	}
+	// Connections and integrations share one ID namespace.
+	if w := formRequest(h, cookie, "POST", "/integrations/fly", url.Values{"token": {gatewayFlyToken(t)}, "policy": {"require_approval"}}); w.Code != 303 {
+		t.Fatalf("fly save: %d %s", w.Code, w.Body.String())
+	}
+	values.Set("id", flyIntegrationID)
+	if w := formRequest(h, cookie, "POST", "/connections", values); w.Code != 400 || !strings.Contains(w.Body.String(), "already in use") {
+		t.Fatalf("integration ID reused as a connection: %d %s", w.Code, w.Body.String())
+	}
 	values.Set("id", "private")
 	values.Set("url", "https://127.0.0.1/mcp")
 	if w := formRequest(h, cookie, "POST", "/connections", values); w.Code != 400 {

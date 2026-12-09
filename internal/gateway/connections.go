@@ -184,6 +184,13 @@ func (cfg Config) privateConnection(id string) bool {
 
 func (cfg Config) disabledConnection(id string) bool { return cfg.DisabledConnections[id] }
 
+// idInUse reports whether a connection or integration already has id: both
+// share one namespace, because their tools and bindings are keyed by it.
+func (cfg Config) idInUse(id string) bool {
+	return slices.ContainsFunc(cfg.Connections, func(c upstream.Connection) bool { return c.ID == id }) ||
+		slices.ContainsFunc(cfg.Integrations, func(i Integration) bool { return i.ID == id })
+}
+
 func (cfg Config) defaultPolicy(id string) string {
 	if policy := cfg.ToolDefaults[id]; policy != "" {
 		return policy
@@ -457,12 +464,7 @@ func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request, m *upstr
 		return
 	}
 	g.mu.RLock()
-	exists := false
-	for _, c := range g.cfg.Connections {
-		if c.ID == values["id"] {
-			exists = true
-		}
-	}
+	exists := g.cfg.idInUse(values["id"])
 	g.mu.RUnlock()
 	if exists {
 		fail("That connection name is already in use.")
@@ -491,12 +493,10 @@ func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request, m *upstr
 		return
 	}
 	g.mu.Lock()
-	for _, existing := range g.cfg.Connections {
-		if existing.ID == c.ID {
-			g.mu.Unlock()
-			fail("That connection name is already in use.")
-			return
-		}
+	if g.cfg.idInUse(c.ID) {
+		g.mu.Unlock()
+		fail("That connection name is already in use.")
+		return
 	}
 	next := g.catalogue()
 	next.Connections = append(append([]upstream.Connection(nil), next.Connections...), c)
