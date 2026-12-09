@@ -1374,13 +1374,13 @@ func TestLegacyNumericCheckRerun(t *testing.T) {
 
 func TestAccountsShareCapacityWithoutMonopolizingExecution(t *testing.T) {
 	_, gh := newGitHub(t)
-	slots := semaphore.NewWeighted(2)
-	started, release := make(chan string, 4), make(chan struct{})
-	executor := &fakeAmp{execute: func(ctx context.Context, key string, _ Job, onThread func(string) error) (string, error) {
+	slots := semaphore.NewWeighted(3)
+	started, release := make(chan Job, 4), make(chan struct{})
+	executor := &fakeAmp{execute: func(ctx context.Context, _ string, j Job, onThread func(string) error) (string, error) {
 		if err := onThread(testThread); err != nil {
 			return "", err
 		}
-		started <- key
+		started <- j
 		select {
 		case <-release:
 			return `{"summary":"ok","findings":[]}`, nil
@@ -1397,35 +1397,100 @@ func TestAccountsShareCapacityWithoutMonopolizingExecution(t *testing.T) {
 	if err := other.Save(t.Context(), b); err != nil {
 		t.Fatal(err)
 	}
-	deliver(t, s, a, fixturePull("lox/repo", 44), "one", "pull_request", "opened", nil)
-	deliver(t, other, b, fixturePull("sporevm/repo", 55), "two", "pull_request", "opened", nil)
-	done := make(chan error, 2)
-	go func() { done <- s.Step(t.Context()) }()
-	select {
-	case <-started:
-	case <-time.After(5 * time.Second):
-		t.Fatal("first did not start")
+	pr := func(number int, head string) pull {
+		p := fixturePull("lox/repo", 44)
+		p.Number, p.Head.SHA = number, strings.Repeat(head, 40)
+		return p
 	}
-	p := fixturePull("lox/repo", 44)
-	p.Number = 8
-	deliver(t, s, a, p, "another", "pull_request", "opened", nil)
-	// Another worker for the same account cannot consume the spare slot.
-	if err := s.Step(t.Context()); err != nil {
-		t.Fatal(err)
+	deliver(t, s, a, pr(7, "b"), "one", "pull_request", "opened", nil)
+	deliver(t, s, a, pr(7, "c"), "one-pushed", "pull_request", "synchronize", nil)
+	deliver(t, s, a, pr(8, "b"), "two", "pull_request", "opened", nil)
+	deliver(t, s, a, pr(9, "b"), "three", "pull_request", "opened", nil)
+	deliver(t, other, b, fixturePull("sporevm/repo", 55), "other", "pull_request", "opened", nil)
+	done := make(chan error, 3)
+	next := func(s *Service, want string) {
+		t.Helper()
+		go func() { done <- s.Step(t.Context()) }()
+		select {
+		case j := <-started:
+			if got := fmt.Sprintf("%s#%d", j.Repository, j.Number); got != want {
+				t.Fatalf("started %s, want %s", got, want)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%s did not start", want)
+		}
 	}
-	go func() { done <- other.Step(t.Context()) }()
+	next(s, "lox/repo#7")
+	// PR 7's newer head waits for its running review; the next PR starts.
+	next(s, "lox/repo#8")
+	// The account's third review waits, even with a host slot free.
+	third := make(chan error, 1)
+	go func() { third <- s.Step(t.Context()) }()
 	select {
-	case key := <-started:
-		if key != b.AmpKey {
-			t.Fatal("same account ran twice")
+	case err := <-third:
+		if err != nil {
+			t.Fatal(err)
 		}
 	case <-time.After(5 * time.Second):
-		t.Fatal("second account starved")
+		t.Fatal("one account ran three reviews")
 	}
+	// Another account still gets the spare slot.
+	next(other, "sporevm/repo#7")
 	close(release)
-	for range 2 {
+	for range 3 {
 		if err := <-done; err != nil {
 			t.Fatal(err)
+		}
+	}
+}
+
+func TestWorkerRunsAccountReviewsConcurrently(t *testing.T) {
+	_, gh := newGitHub(t)
+	started, release := make(chan int, 2), make(chan struct{})
+	executor := &fakeAmp{execute: func(ctx context.Context, _ string, j Job, onThread func(string) error) (string, error) {
+		if err := onThread(testThread); err != nil {
+			return "", err
+		}
+		started <- j.Number
+		select {
+		case <-release:
+			return `{"summary":"ok","findings":[]}`, nil
+		case <-ctx.Done():
+			return "", ctx.Err()
+		}
+	}}
+	s, _, _, _ := fixtureService(t, "user", executor, gh, semaphore.NewWeighted(3))
+	a := fixtureApp(t, "lox")
+	if err := s.Save(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	for _, number := range []int{7, 8} {
+		p := fixturePull("lox/repo", 44)
+		p.Number = number
+		deliver(t, s, a, p, fmt.Sprint("pr-", number), "pull_request", "opened", nil)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- s.Run(ctx) }()
+	for range 2 {
+		select {
+		case <-started:
+		case <-time.After(5 * time.Second):
+			t.Fatal("reviews did not run concurrently")
+		}
+	}
+	close(release)
+	deadline := time.Now().Add(5 * time.Second)
+	for slices.ContainsFunc(history(t, s), func(j Job) bool { return j.Status != "succeeded" }) && time.Now().Before(deadline) {
+		time.Sleep(10 * time.Millisecond)
+	}
+	cancel()
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	for _, j := range history(t, s) {
+		if j.Status != "succeeded" {
+			t.Fatalf("review %s is %s", j, j.Status)
 		}
 	}
 }
