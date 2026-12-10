@@ -227,7 +227,7 @@ func TestDiscoverReviewPublishAndRevoke(t *testing.T) {
 		return match[1]
 	}
 	ticket := discover()
-	if _, err := g.submit(t.Context(), input("not-yet-enabled", "test")); err == nil {
+	if _, err := g.submit(agentCtx(t, g), input("not-yet-enabled", "test")); err == nil {
 		t.Fatal("discovery enabled tool without save")
 	}
 	if g.drafts[ticket].Tools[0].Policy != "require_approval" || g.drafts[ticket].Default != "require_approval" {
@@ -239,7 +239,7 @@ func TestDiscoverReviewPublishAndRevoke(t *testing.T) {
 	if w := save(ticket, "require_approval"); w.Code != 303 {
 		t.Fatalf("save: %d %s", w.Code, w.Body.String())
 	}
-	o, err := g.submit(t.Context(), input("approval-required", "test"))
+	o, err := g.submit(agentCtx(t, g), input("approval-required", "test"))
 	if err != nil || o.Status != "pending" {
 		t.Fatalf("policy not enforced: %v %v", o, err)
 	}
@@ -282,7 +282,7 @@ func TestDiscoverReviewPublishAndRevoke(t *testing.T) {
 		t.Fatal("published policies not restored")
 	}
 	runWorker(t, restored)
-	if _, err := restored.submit(t.Context(), input("approved-runtime", "after restart")); err != nil {
+	if _, err := restored.submit(agentCtx(t, restored), input("approved-runtime", "after restart")); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Decide(t.Context(), "approved-runtime", "human", true); err != nil {
@@ -523,7 +523,7 @@ func TestConnectionDefaultExecution(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		o, err := next.submit(t.Context(), input("default-"+tc.policy, "hello"))
+		o, err := next.submit(agentCtx(t, next), input("default-"+tc.policy, "hello"))
 		if err != nil || o.Status != tc.status {
 			t.Fatalf("%s: %s, %v", tc.policy, o.Status, err)
 		}
@@ -770,7 +770,7 @@ func TestConnectionListSummarizesPoliciesAndCalls(t *testing.T) {
 
 func TestDisableAndRemoveConnectionAffectOnlyThatConnection(t *testing.T) {
 	g, s, b := fixture(t)
-	ctx := t.Context()
+	ctx := agentCtx(t, g)
 	cfg := g.cfg
 	cfg.Connections = append(slices.Clone(cfg.Connections), upstream.Connection{ID: "other", URL: "http://localhost/other", NoAuth: true})
 	other := cfg.Tools[0]
@@ -792,7 +792,10 @@ func TestDisableAndRemoveConnectionAffectOnlyThatConnection(t *testing.T) {
 	}
 	found := func() []string {
 		t.Helper()
-		server := httptest.NewServer(g.mcpHandler())
+		h := g.mcpHandler()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(w, r.WithContext(withAmpIdentity(r.Context(), demoIdentity(g.cfg.AmpUserID))))
+		}))
 		defer server.Close()
 		session, err := mcp.NewClient(&mcp.Implementation{Name: "disable-test", Version: "1"}, nil).Connect(ctx, &mcp.StreamableClientTransport{Endpoint: server.URL, MaxRetries: -1, DisableStandaloneSSE: true}, nil)
 		if err != nil {

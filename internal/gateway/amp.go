@@ -49,6 +49,22 @@ func withAmpIdentity(ctx context.Context, identity ampIdentity) context.Context 
 	return context.WithValue(ctx, ampIdentityKey{}, identity)
 }
 
+// agentOf reports whether identity is one of owner's Amp threads. Both login
+// paths and every agent-facing entry point admit callers through it.
+func (identity ampIdentity) agentOf(owner string) bool {
+	return owner != "" && identity.UserID == owner && ampThreadID.MatchString(identity.ThreadID)
+}
+
+// agent returns the caller's verified identity, or an error when the request
+// did not come from one of the account owner's Amp threads.
+func (g *Gateway) agent(ctx context.Context) (ampIdentity, error) {
+	identity, _ := ctx.Value(ampIdentityKey{}).(ampIdentity)
+	if !identity.agentOf(g.cfg.AmpUserID) {
+		return ampIdentity{}, errors.New("verified Amp identity required")
+	}
+	return identity, nil
+}
+
 func (identity ampIdentity) privateThread() bool {
 	return identity.UserID != "" && ampThreadID.MatchString(identity.ThreadID) &&
 		identity.ThreadVisibility == "private" &&
@@ -179,9 +195,8 @@ func (g *Gateway) ampAuthenticated(verifier *oidc.IDTokenVerifier, next http.Han
 			var identity ampIdentity
 			if err == nil && token.Subject != "" && token.Claims(&identity) == nil &&
 				identity.Subject == token.Subject &&
-				identity.UserID != "" && identity.UserID == g.cfg.AmpUserID &&
-				(identity.TokenUse == "mcp" || allowExchanged && identity.TokenUse == "exchanged") &&
-				ampThreadID.MatchString(identity.ThreadID) {
+				identity.agentOf(g.cfg.AmpUserID) &&
+				(identity.TokenUse == "mcp" || allowExchanged && identity.TokenUse == "exchanged") {
 				next.ServeHTTP(w, r.WithContext(withAmpIdentity(r.Context(), identity)))
 				return
 			}

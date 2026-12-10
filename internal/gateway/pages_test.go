@@ -54,11 +54,11 @@ func TestFocusedPages(t *testing.T) {
 		t.Fatal("missing connection did not return 404")
 	}
 
-	first, err := g.submit(t.Context(), input("first-request", "first-private-argument"))
+	first, err := g.submit(agentCtx(t, g), input("first-request", "first-private-argument"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := g.submit(t.Context(), input("second-request", "second-private-argument"))
+	second, err := g.submit(agentCtx(t, g), input("second-request", "second-private-argument"))
 	if err != nil {
 		t.Fatal(err)
 	}

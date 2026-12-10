@@ -212,7 +212,7 @@ func TestJavaScriptUploadReviewAndReplacement(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"request_id":"custom-before-replace","calls":[{"tool_id":"custom.read","arguments":{}}]}`), &call); err != nil {
 		t.Fatal(err)
 	}
-	if o, err := g.submit(t.Context(), call); err != nil || o.Status != "ready" {
+	if o, err := g.submit(agentCtx(t, g), call); err != nil || o.Status != "ready" {
 		t.Fatalf("reviewed tool not callable: %v %v", o, err)
 	}
 	// A byte-for-byte replacement must pause old authority, not restore it.
@@ -222,7 +222,7 @@ func TestJavaScriptUploadReviewAndReplacement(t *testing.T) {
 	if o, err := s.Get(t.Context(), "custom-before-replace"); err != nil || o.Status != "denied" {
 		t.Fatalf("replacement retained queued authority: %v %v", o, err)
 	}
-	if _, err := g.submit(t.Context(), call); err == nil {
+	if _, err := g.submit(agentCtx(t, g), call); err == nil {
 		t.Fatal("replaced tool accepted another call")
 	}
 	second := g.javascriptArtifact("custom")
@@ -420,7 +420,7 @@ func TestJavaScriptSecretReferenceLifecycle(t *testing.T) {
 			if err := json.Unmarshal([]byte(`{"request_id":"secret-bound-call","calls":[{"tool_id":"custom.read","arguments":{}}]}`), &call); err != nil {
 				t.Fatal(err)
 			}
-			if o, err := g.submit(t.Context(), call); err != nil || o.Status != "ready" {
+			if o, err := g.submit(agentCtx(t, g), call); err != nil || o.Status != "ready" {
 				t.Fatal("explicit adapter delegation unexpectedly requires raw-secret redemption", err)
 			}
 			// An executing call prevents rotation, so a broker cannot send with a
@@ -438,7 +438,7 @@ func TestJavaScriptSecretReferenceLifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			call.RequestID = "secret-queued-call"
-			if _, err := g.submit(t.Context(), call); err != nil {
+			if _, err := g.submit(agentCtx(t, g), call); err != nil {
 				t.Fatal(err)
 			}
 			for _, step := range scenario.steps {
@@ -454,7 +454,7 @@ func TestJavaScriptSecretReferenceLifecycle(t *testing.T) {
 				t.Fatal("secret change retained queued authority", err)
 			}
 			call.RequestID = "secret-after-change"
-			if _, err := g.submit(t.Context(), call); err == nil {
+			if _, err := g.submit(agentCtx(t, g), call); err == nil {
 				t.Fatal("secret change or reversion resurrected consent")
 			}
 			restored := g.cfg
@@ -466,14 +466,14 @@ func TestJavaScriptSecretReferenceLifecycle(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := restarted.submit(t.Context(), call); err == nil {
+			if _, err := restarted.submit(agentCtx(t, restarted), call); err == nil {
 				t.Fatal("restart resurrected old secret consent")
 			}
 			if page := formRequest(h, cookie, "GET", "/connections/custom/tools", nil); page.Code != 200 || strings.Contains(page.Body.String(), "original-api-key") {
 				t.Fatal("secret change broke the management page or leaked a value")
 			}
 			review()
-			_, err = g.submit(t.Context(), call)
+			_, err = g.submit(agentCtx(t, g), call)
 			if (err == nil) != scenario.available {
 				t.Fatalf("fresh review availability=%t, want %t", err == nil, scenario.available)
 			}
@@ -560,7 +560,7 @@ func TestJavaScriptInheritedPrivacy(t *testing.T) {
 					t.Fatalf("policy save: %d %s", w.Code, w.Body.String())
 				}
 			} else {
-				proposal, err := g.proposePolicies(t.Context(), policyInput{Changes: []policyChange{{Connection: "custom", Default: "deny"}}})
+				proposal, err := g.proposePolicies(agentCtx(t, g), policyInput{Changes: []policyChange{{Connection: "custom", Default: "deny"}}})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -604,7 +604,7 @@ func TestJavaScriptCandidateRequiresFreshReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.submit(t.Context(), input("stale-js-call", "test")); err == nil {
+	if _, err := g.submit(agentCtx(t, g), input("stale-js-call", "test")); err == nil {
 		t.Fatal("unreviewed code was callable")
 	}
 	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
@@ -628,7 +628,7 @@ func TestJavaScriptCandidateRequiresFreshReview(t *testing.T) {
 	if w.Code != 303 {
 		t.Fatalf("save: %d %s", w.Code, w.Body.String())
 	}
-	o, err := g.submit(t.Context(), input("reviewed-js-call", "test"))
+	o, err := g.submit(agentCtx(t, g), input("reviewed-js-call", "test"))
 	if err != nil || o.Status != "pending" {
 		t.Fatalf("not callable after review: %+v %v", o, err)
 	}
@@ -636,7 +636,7 @@ func TestJavaScriptCandidateRequiresFreshReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("JS_REVIEW_TOKEN", "different-generation")
-	if _, err := g.submit(t.Context(), input("changed-js-token", "test")); err == nil {
+	if _, err := g.submit(agentCtx(t, g), input("changed-js-token", "test")); err == nil {
 		t.Fatal("credential rotation retained review")
 	}
 	runWorker(t, g)
@@ -773,7 +773,7 @@ func TestJavaScriptConnectionCanBeDisabledButNotRemoved(t *testing.T) {
 	if w := formRequest(h, cookie, "POST", "/connections/notes/disable", nil); w.Code != 303 {
 		t.Fatalf("disable: %d %s", w.Code, w.Body.String())
 	}
-	if _, err := g.submit(t.Context(), input("disabled-js-call", "test")); err == nil {
+	if _, err := g.submit(agentCtx(t, g), input("disabled-js-call", "test")); err == nil {
 		t.Fatal("disabled JavaScript connection was callable")
 	}
 }

@@ -86,7 +86,7 @@ func TestFlyIntegrationSetupAndCredentialLease(t *testing.T) {
 		ToolID    string         `json:"tool_id"`
 		Arguments map[string]any `json:"arguments"`
 	}{ToolID: "fly.request_token", Arguments: map[string]any{"duration_seconds": 600, "purpose": "deploy the reviewed build"}})
-	o, err := g.submit(t.Context(), request)
+	o, err := g.submit(agentCtx(t, g), request)
 	if err != nil || o.Status != "pending" {
 		t.Fatalf("submit: %#v, %v", o, err)
 	}
@@ -264,7 +264,9 @@ func TestSecretRotationInvalidatesQueuedAuthorityAndLeases(t *testing.T) {
 		t.Fatalf("save secret: %d %s", w.Code, w.Body.String())
 	}
 	integration, _ := g.integration("api_key")
-	result, err := g.callIntegration(operationContext{Context: t.Context(), Operation: store.Operation{ID: "secret-lease"}}, integration, secretRequest, map[string]any{"purpose": "test rotation"})
+	caller := demoIdentity(g.cfg.AmpUserID)
+	op := store.Operation{ID: "secret-lease", AmpSubject: caller.Subject, AmpUserID: caller.UserID, AmpWorkspaceID: caller.WorkspaceID, AmpProjectID: caller.ProjectID, AmpThreadID: caller.ThreadID}
+	result, err := g.callIntegration(operationContext{Context: t.Context(), Operation: op}, integration, secretRequest, map[string]any{"purpose": "test rotation"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,8 +281,9 @@ func TestSecretRotationInvalidatesQueuedAuthorityAndLeases(t *testing.T) {
 	r := httptest.NewRequest("POST", redeemURL.Path, nil)
 	r.Header.Set("Authorization", "Bearer gateway-test-token")
 	w := httptest.NewRecorder()
+	_, leaseHandler := g.DemoHandlers("gateway-test-token")
 	leaseMux := http.NewServeMux()
-	leaseMux.HandleFunc("POST /leases/{id}", g.redeemLease)
+	leaseMux.Handle("POST /leases/{id}", leaseHandler)
 	leaseMux.ServeHTTP(w, r)
 	if w.Code != http.StatusGone {
 		t.Fatalf("lease survived rotation: %d %s", w.Code, w.Body.String())
@@ -364,7 +367,7 @@ func TestFlyPolicyCanUseAgentProposalFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	private := true
-	if _, err := g.proposePolicies(t.Context(), policyInput{Changes: []policyChange{{Connection: flyIntegrationID, Private: &private}}}); err == nil {
+	if _, err := g.proposePolicies(agentCtx(t, g), policyInput{Changes: []policyChange{{Connection: flyIntegrationID, Private: &private}}}); err == nil {
 		t.Fatal("native integration accepted a private-connection proposal")
 	}
 	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
@@ -372,7 +375,7 @@ func TestFlyPolicyCanUseAgentProposalFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	h, cookie := adminUI(t, g, m)
-	proposal, err := g.proposePolicies(t.Context(), policyInput{Changes: []policyChange{{Connection: flyIntegrationID, Tools: map[string]string{"fly.request_token": "deny"}}}})
+	proposal, err := g.proposePolicies(agentCtx(t, g), policyInput{Changes: []policyChange{{Connection: flyIntegrationID, Tools: map[string]string{"fly.request_token": "deny"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -433,7 +436,7 @@ func TestFailedFlySaveDoesNotMutateLiveIntegration(t *testing.T) {
 	if w := formRequest(h, cookie, "POST", "/integrations/fly", values); w.Code != http.StatusSeeOther {
 		t.Fatalf("configure Fly: %d %s", w.Code, w.Body.String())
 	}
-	o, err := g.submit(t.Context(), input("running-during-fly-save", "payload"))
+	o, err := g.submit(agentCtx(t, g), input("running-during-fly-save", "payload"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,7 +489,7 @@ func TestFlyLeaseCapacityIsDefiniteFailure(t *testing.T) {
 		ToolID    string         `json:"tool_id"`
 		Arguments map[string]any `json:"arguments"`
 	}{ToolID: "fly.request_token", Arguments: map[string]any{"duration_seconds": 600, "purpose": "test capacity"}})
-	if _, err := g.submit(t.Context(), request); err != nil {
+	if _, err := g.submit(agentCtx(t, g), request); err != nil {
 		t.Fatal(err)
 	}
 	runWorker(t, g)

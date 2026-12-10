@@ -26,11 +26,11 @@ func TestProposalAdmissionPreservesExistingDecisions(t *testing.T) {
 	defer s.Close()
 	g.store = s
 	in := policyInput{Changes: []policyChange{{Connection: "notes", Default: "deny"}}}
-	discardProposal, err := g.proposePolicies(t.Context(), in)
+	discardProposal, err := g.proposePolicies(agentCtx(t, g), in)
 	if err != nil {
 		t.Fatal(err)
 	}
-	applyProposal, err := g.proposePolicies(t.Context(), in)
+	applyProposal, err := g.proposePolicies(agentCtx(t, g), in)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -44,7 +44,7 @@ func TestProposalAdmissionPreservesExistingDecisions(t *testing.T) {
 		t.Fatal(err)
 	}
 	for range 3 {
-		if _, err := g.proposePolicies(t.Context(), in); !errors.Is(err, store.ErrCapacity) {
+		if _, err := g.proposePolicies(agentCtx(t, g), in); !errors.Is(err, store.ErrCapacity) {
 			t.Fatal("proposal bypassed durable admission", err)
 		}
 	}
@@ -79,7 +79,7 @@ func TestProposalAdmissionPreservesExistingDecisions(t *testing.T) {
 func TestMCPRejectsUnadmittedOperations(t *testing.T) {
 	g, s, backend := fixture(t)
 	for i := range 16 {
-		if _, err := g.submit(t.Context(), input(fmt.Sprintf("pending-%d", i), "fixture")); err != nil {
+		if _, err := g.submit(agentCtx(t, g), input(fmt.Sprintf("pending-%d", i), "fixture")); err != nil {
 			t.Fatal(err)
 		}
 	}
