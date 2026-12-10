@@ -182,6 +182,9 @@ func TestRegistryWorkloadRoutingStillVerifiesSignedAccountClaims(t *testing.T) {
 	if w := browserRequest("amp-alice", "GET", "/account"); w.Code != 200 || !strings.Contains(w.Body.String(), "amp-alice") || !strings.Contains(w.Body.String(), `href="/secrets"`) || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("owner account page: %d %s", w.Code, w.Body.String())
 	}
+	if w := browserRequest("amp-bob", "GET", "/account"); w.Code != 200 || !strings.Contains(w.Body.String(), "amp-bob") || strings.Contains(w.Body.String(), "amp-alice") {
+		t.Fatalf("secondary account page: %d %s", w.Code, w.Body.String())
+	}
 	if w := browserRequest("unlinked-amp", "GET", "/account"); w.Code != 403 {
 		t.Fatalf("unlinked account page: %d", w.Code)
 	}

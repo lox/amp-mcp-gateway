@@ -282,3 +282,13 @@ func TestAccountRetiresNativeBrowserIntegration(t *testing.T) {
 		})
 	}
 }
+
+// current reports whether id is linked, reading under the registry lock.
+func (r *accountRegistry) current(id string) string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.users[id] != nil {
+		return id
+	}
+	return ""
+}
