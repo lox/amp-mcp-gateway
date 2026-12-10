@@ -275,6 +275,7 @@ func (g *Gateway) renderAudit(w http.ResponseWriter, r *http.Request, fragment s
 	data["Current"] = r.URL.RequestURI()
 	data["ActorNames"] = g.actorNames(r)
 	if r.Header.Get("HX-Request") == "true" {
+		data["AmpNames"] = g.ampNames(r, data)
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if err := page.ExecuteTemplate(w, fragment, data); err != nil {
 			slog.Error("render audit fragment", "error", err)

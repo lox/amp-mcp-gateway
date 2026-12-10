@@ -112,6 +112,10 @@ func TestIdentityNamesOnApprovalAndAuditPages(t *testing.T) {
 			if w.Code != 200 || !strings.Contains(body, "Alice Example") || !strings.Contains(body, "amp:user-alice") {
 				t.Fatalf("%s fragment=%t lost display name or original ID", path, fragment)
 			}
+			// Audit rows name their project and thread on full pages and live refreshes.
+			if path == "/audit?period=all" && !strings.Contains(body, "team/gateway › Fix &lt;login&gt; redirect</span>") {
+				t.Fatalf("audit fragment=%t does not name the project and thread", fragment)
+			}
 			if strings.Contains(body, "<strong>Alice Example</strong><br>amp:user-bob") {
 				t.Fatal("unknown actor was attributed to the logged-in user")
 			}
