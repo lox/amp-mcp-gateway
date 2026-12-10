@@ -192,7 +192,10 @@ exact values; a dash means no reported usage, not zero. Refresh to update.
   non-draft PRs. `closed` and `converted_to_draft` are accepted; the live GitHub
   state check cancels closed/draft work, so delayed events cannot cancel a reopened
   PR. Other actions do not launch reviews. Delivery IDs deduplicate; an active or unknown head cannot
-  be enqueued again. Explicit reruns use stored base/head SHAs and PR text, while
+  be enqueued again. GitHub's **Re-run** on the Amp Review check and **Re-run all
+  checks** (a `check_suite` rerequest) both rerun the head's latest review; the
+  suite's own checks name its PRs, so fork PRs rerun too.
+  Explicit reruns use stored base/head SHAs and PR text, while
   reauthorising against current mappings/settings. Superseded heads do not execute.
 - A new head on a PR that already has a successful review is an incremental
   re-review: the job freezes that review's head and published findings, and the
@@ -228,7 +231,9 @@ exact values; a dash means no reported usage, not zero. Refresh to update.
   Amp result can continue the known thread, at most twice within the job timeout.
   Malformed/truncated streams or uncertain launches remain `unknown`. Cancellation
   signals the CLI; if remote cancellation cannot be confirmed, the outcome also
-  remains unknown. Any unknown outcome pauses new executions for that account,
+  remains unknown, marked stopped: recovery archives its threads and closes the
+  check as cancelled without publishing any late answer. A job timeout is handled
+  the same way, except that a saved first review can still publish alone. Any unknown outcome pauses new executions for that account,
   without occupying a host execution slot; other accounts keep running. Inspect
   GitHub and stop the external execution before acknowledging a rerun, or choose
   **Resolve without re-running** (also available when paused). Resolve records the
@@ -237,21 +242,29 @@ exact values; a dash means no reported usage, not zero. Refresh to update.
   use **Close GitHub check** on the failed or cancelled review: it reads the check
   and, only if GitHub still shows it in progress, closes it as cancelled without
   findings.
-- Restart marks interrupted work unknown. Recovery can requeue pre-dispatch work,
+- A restart, such as a deploy, or a lost stream leaves interrupted work unknown
+  rather than cancelling it. Recovery can requeue pre-dispatch work,
   discover an already-created check, or confirm a completed publication by its
   App, external ID, SHA and conclusion. It never guesses that an uncertain launch
   failed. SIGTERM detaches the pinned CLI from an orb thread, which keeps running
-  remotely, so a PR merged mid-review usually leaves an unknown review. Once its
-  PR is closed, draft or superseded, recovery archives each recorded thread that
+  remotely. While the PR is still current, recovery waits for the recorded threads
+  to stop (archiving them once the latest attempt's job timeout has passed), then publishes the
+  first reviewer's final answer from `amp threads export` like a live review; a
+  thread that ended without valid review JSON fails the job and closes its check.
+  Once a PR is closed, draft or superseded instead, recovery archives each recorded thread that
   is still working, which stops its executor. When `amp threads export` then shows
   each thread idle, recovery closes its still-open check as cancelled (no findings)
   and the account resumes, normally within two maintenance passes. A launch
-  that ended before Amp named its thread is looked up by its unique thread
-  title (`Review owner/repo#N · <job>`) in the execution account's thread list,
-  a minute later. A found thread is recorded and handled as above. When the
-  list reaches back past the launch and has no such thread, no review ran: the
-  job fails, its check closes as a failure and the account resumes. Other persistently unknown jobs, including
-  those on still-open PRs, need the owner; their threads are not silently archived.
+  that ended before Amp named its first reviewer's thread is looked up by its unique thread
+  title (`Review owner/repo#N · <job>`, with ` · second` for the second reviewer)
+  in the execution account's thread list,
+  a minute after the launch ended (or after recovery first sees a crashed one),
+  reading up to ten pages. Found threads are recorded by reviewer and handled as above;
+  a second reviewer's answer is never published as the first. When the
+  list reaches back past the launch and has no first reviewer's thread, no review ran: the
+  job fails, its check closes as a failure and the account resumes. Other
+  persistently unknown jobs, such as an uncertain check creation or publication,
+  need the owner.
   Check creation recovery is bounded to 1,000 checks for the commit.
 - A failed finalization database write stops the worker and propagates through
   the gateway's supervised process. After storage is healthy, restart recovery

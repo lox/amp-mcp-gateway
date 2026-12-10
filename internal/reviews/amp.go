@@ -29,21 +29,28 @@ type Executor interface {
 	// Stopped reports whether Amp shows the thread's executor idle. Errors
 	// and any other state mean the thread may still be spending credits.
 	Stopped(context.Context, string, string) (bool, error)
+	// Answer returns a stopped thread's final answer, or "" if it has none.
+	Answer(ctx context.Context, key, id string) (string, error)
 	// Project confirms the execution key can launch threads in the project.
 	Project(ctx context.Context, key, project string) error
 	// Launched lists threads with any of titles updated since. covered reports
 	// whether the listing reaches back to since, so no match proves none exists.
-	Launched(ctx context.Context, key string, titles []string, since time.Time) (ids []string, covered bool, err error)
+	Launched(ctx context.Context, key string, titles []string, since time.Time) (threads []listedThread, covered bool, err error)
 }
 
-// launchTitle names a job's threads uniquely, so recovery can find a thread
-// whose launch was interrupted before the stream named it.
-func launchTitle(j Job) string {
+// launchTitle names a job's threads uniquely, and each reviewer's apart, so
+// recovery can find a thread whose launch was interrupted before the stream
+// named it and know which reviewer it is.
+func launchTitle(j Job, mode string) string {
 	token := j.ID
 	if len(token) > 8 {
 		token = token[:8]
 	}
-	return "Review " + j.String() + " · " + token
+	title := "Review " + j.String() + " · " + token
+	if mode == escalationMode {
+		title += " · second"
+	}
+	return title
 }
 
 // CLI uses the same stream protocol as @ampcode/sdk, without a JS service.
@@ -56,6 +63,10 @@ var (
 	errCancelled = errors.New("Amp review cancelled")
 	// errStopped is the cause of an explicit job stop, as opposed to shutdown.
 	errStopped = errors.New("review stopped")
+	// ErrFinishing means a stop arrived after the review began recording its outcome.
+	ErrFinishing = errors.New("review is finishing; refresh to see its outcome")
+	// errTimedOut is the cause of a job reaching its own time limit.
+	errTimedOut = errors.New("review timed out")
 	// errUnauthorized means the integration was paused or reconfigured.
 	errUnauthorized = errors.New("review authorization changed")
 )
@@ -107,7 +118,7 @@ func (c CLI) Execute(ctx context.Context, key, mode string, j Job, onThread func
 		}
 		args = append(args, "--execute", "--stream-json", "--orb-execute", "--mode", mode, "--no-archive-after-execute", "--log-file", "/dev/null")
 		if thread == "" {
-			args = append(args, "--project", j.Project, "--title", launchTitle(j), "--visibility", j.Visibility, "--label", "reviewbot")
+			args = append(args, "--project", j.Project, "--title", launchTitle(j, mode), "--visibility", j.Visibility, "--label", "reviewbot")
 		}
 		result, id, err := c.execute(ctx, key, mode, args, text, thread, onThread, onUsage)
 		if repaired && err != nil && ctx.Err() == nil {
@@ -313,41 +324,80 @@ func (c CLI) Project(ctx context.Context, key, project string) error {
 	return cmd.Run()
 }
 
-func (c CLI) Launched(ctx context.Context, key string, titles []string, since time.Time) ([]string, bool, error) {
-	const limit = 100
-	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
-	defer cancel()
-	cmd, cleanup, err := c.command(ctx, key, "threads", "list", "--json", "--include-archived", "--limit", strconv.Itoa(limit), "--log-file", "/dev/null")
+func (c CLI) Launched(ctx context.Context, key string, titles []string, since time.Time) ([]listedThread, bool, error) {
+	// The list is newest first. Page until a thread updated before since, or
+	// the end of the list, shows no newer thread is missing.
+	const limit, pages = 100, 10
+	var found []listedThread
+	var last time.Time
+	for page := 0; page < pages; page++ {
+		threads, err := c.threads(ctx, key, limit, page*limit)
+		if err != nil {
+			return nil, false, err
+		}
+		for _, t := range threads {
+			if !last.IsZero() && t.Updated.After(last) {
+				return nil, false, errors.New("Amp thread list is not newest first")
+			}
+			last = t.Updated
+			if t.Updated.Before(since) {
+				return c.recheck(ctx, key, titles, since, found, page)
+			}
+			found = matchLaunched(found, t, titles, since)
+		}
+		if len(threads) < limit {
+			return c.recheck(ctx, key, titles, since, found, page)
+		}
+	}
+	return found, false, nil
+}
+
+// recheck rereads the first page after a multi-page scan: a thread updated
+// during the scan moves to the top and could have been skipped.
+func (c CLI) recheck(ctx context.Context, key string, titles []string, since time.Time, found []listedThread, page int) ([]listedThread, bool, error) {
+	if page == 0 {
+		return found, true, nil
+	}
+	threads, err := c.threads(ctx, key, 100, 0)
 	if err != nil {
 		return nil, false, err
+	}
+	for _, t := range threads {
+		found = matchLaunched(found, t, titles, since)
+	}
+	return found, true, nil
+}
+
+func matchLaunched(found []listedThread, t listedThread, titles []string, since time.Time) []listedThread {
+	if t.Updated.Before(since) || !slices.Contains(titles, t.Title) || !threadPattern.MatchString(t.ID) || slices.ContainsFunc(found, func(f listedThread) bool { return f.ID == t.ID }) {
+		return found
+	}
+	return append(found, t)
+}
+
+type listedThread struct {
+	ID, Title string
+	Updated   time.Time
+}
+
+func (c CLI) threads(ctx context.Context, key string, limit, offset int) ([]listedThread, error) {
+	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	cmd, cleanup, err := c.command(ctx, key, "threads", "list", "--json", "--include-archived", "--limit", strconv.Itoa(limit), "--offset", strconv.Itoa(offset), "--log-file", "/dev/null")
+	if err != nil {
+		return nil, err
 	}
 	defer cleanup()
 	output := &boundedBuffer{limit: 4 << 20}
 	cmd.Stdout = output
 	if cmd.Run() != nil {
-		return nil, false, errors.New("Amp thread list unavailable")
+		return nil, errors.New("Amp thread list unavailable")
 	}
-	var threads []struct {
-		ID, Title string
-		Updated   time.Time
-	}
+	var threads []listedThread
 	if err := json.Unmarshal(output.Bytes(), &threads); err != nil {
-		return nil, false, errors.New("invalid Amp thread list")
+		return nil, errors.New("invalid Amp thread list")
 	}
-	// The list is newest first. A short list holds every thread; otherwise
-	// one updated before since shows no newer thread fell past the limit.
-	var ids []string
-	covered := len(threads) < limit
-	for i, t := range threads {
-		if i > 0 && t.Updated.After(threads[i-1].Updated) {
-			return nil, false, errors.New("Amp thread list is not newest first")
-		}
-		if !t.Updated.Before(since) && slices.Contains(titles, t.Title) && threadPattern.MatchString(t.ID) {
-			ids = append(ids, t.ID)
-		}
-		covered = covered || t.Updated.Before(since)
-	}
-	return ids, covered, nil
+	return threads, nil
 }
 
 func (c CLI) Usage(ctx context.Context, key, id string) (*Usage, error) {
@@ -370,22 +420,70 @@ func (c CLI) Usage(ctx context.Context, key, id string) (*Usage, error) {
 }
 
 func (c CLI) Stopped(ctx context.Context, key, id string) (bool, error) {
+	export, err := c.export(ctx, key, id)
+	if err != nil {
+		return false, err
+	}
+	return parseStopped(export)
+}
+
+func (c CLI) Answer(ctx context.Context, key, id string) (string, error) {
+	export, err := c.export(ctx, key, id)
+	if err != nil {
+		return "", err
+	}
+	return parseAnswer(export)
+}
+
+func (c CLI) export(ctx context.Context, key, id string) ([]byte, error) {
 	if !threadPattern.MatchString(id) {
-		return false, errors.New("invalid thread ID")
+		return nil, errors.New("invalid thread ID")
 	}
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	defer cancel()
 	cmd, cleanup, err := c.command(ctx, key, "threads", "export", id, "--log-file", "/dev/null")
 	if err != nil {
-		return false, err
+		return nil, err
 	}
 	defer cleanup()
 	output := &boundedBuffer{limit: 32 << 20}
 	cmd.Stdout = output
 	if cmd.Run() != nil {
-		return false, errors.New("Amp thread state unavailable")
+		return nil, errors.New("Amp thread state unavailable")
 	}
-	return parseStopped(output.Bytes())
+	return output.Bytes(), nil
+}
+
+// parseAnswer returns the text of the thread's last message when it is a
+// completed assistant turn, and "" when the thread ended any other way.
+func parseAnswer(export []byte) (string, error) {
+	var thread struct {
+		Messages []struct {
+			Role  string
+			State struct {
+				Type       string
+				StopReason string `json:"stopReason"`
+			}
+			Content []struct{ Type, Text string }
+		}
+	}
+	if err := json.Unmarshal(export, &thread); err != nil {
+		return "", errors.New("Amp thread export unreadable")
+	}
+	if len(thread.Messages) == 0 {
+		return "", nil
+	}
+	m := thread.Messages[len(thread.Messages)-1]
+	if m.Role != "assistant" || m.State.Type != "complete" || m.State.StopReason != "end_turn" {
+		return "", nil
+	}
+	var text strings.Builder
+	for _, block := range m.Content {
+		if block.Type == "text" {
+			text.WriteString(block.Text)
+		}
+	}
+	return text.String(), nil
 }
 
 // Amp reports a thread "working" from the moment its message is posted,

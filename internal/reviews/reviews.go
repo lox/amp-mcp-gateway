@@ -100,8 +100,13 @@ type Job struct {
 	Attempts                              int
 	Created, Completed, CleanupAt         int64
 	// Started is the first claim (Unix nanoseconds), separating queue time
-	// from run time. Restart requeues keep it; reruns reset it.
-	Started int64
+	// from run time. Restart requeues keep it; reruns reset it. Attempted is
+	// the latest claim, from which recovery counts the job timeout.
+	Started, Attempted int64
+	// Stopped records that an owner stop or the job timeout ended an
+	// attempt whose Amp outcome is unknown: recovery stops its threads and
+	// closes the check rather than publishing a late answer.
+	Stopped bool `json:",omitempty"`
 	// Previous is the PR's latest successful review when this job was queued,
 	// so the prompt can focus on what changed since. Reruns review in full.
 	Previous *Previous `json:",omitempty"`
@@ -181,7 +186,8 @@ type Service struct {
 }
 
 // activeReview's cancel is an explicit stop: owner cancellation, revoked
-// configuration or a superseded PR. Shutdown and timeout lack its cause.
+// configuration or a superseded PR. Shutdown and timeout lack its cause. It is
+// nil once the review is finishing, when a stop can no longer apply.
 type activeReview struct {
 	pull   string
 	cancel context.CancelFunc
@@ -384,7 +390,7 @@ func (s *Service) rerun(ctx context.Context, id, delivery string, ack bool, chec
 			return err
 		}
 	}
-	j.ID, j.CheckID, j.Threads, j.Result, j.Attempts, j.Error, j.Phase, j.Conclusion, j.Completed, j.CleanupAt, j.Started, j.Previous, j.Escalation = "", 0, nil, nil, 0, "", "", "", 0, 0, 0, nil, nil
+	j.ID, j.CheckID, j.Threads, j.Result, j.Attempts, j.Error, j.Phase, j.Conclusion, j.Completed, j.CleanupAt, j.Started, j.Attempted, j.Stopped, j.Previous, j.Escalation = "", 0, nil, nil, 0, "", "", "", 0, 0, 0, 0, false, nil, nil
 	j.Delivery, j.Event = delivery, "check_run.rerequested"
 	return s.enqueue(ctx, a, j, false)
 }

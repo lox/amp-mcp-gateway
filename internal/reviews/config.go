@@ -329,7 +329,8 @@ func (s *Service) saveIntegration(ctx context.Context, in Integration, credentia
 		if err != nil {
 			return err
 		}
-		if a, ok := next.resolve(j.App, j.InstallationID, j.Repository); !ok || !a.Enabled || a.binding() != j.Binding {
+		// A finishing review has no cancel: the stop can no longer apply.
+		if a, ok := next.resolve(j.App, j.InstallationID, j.Repository); r.cancel != nil && (!ok || !a.Enabled || a.binding() != j.Binding) {
 			revoked = append(revoked, r.cancel)
 		}
 	}
