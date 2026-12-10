@@ -1,18 +1,22 @@
 """Model scoreboard for reviewbot-v1 on the 25 ReviewBench test PRs.
 
 Usage:
-  python3 -I scoreboard.py snapshot   # copy scoring/timing/usage from $RB_RUNS (/tmp/rbruns) into ./data
+  python3 -I scoreboard.py snapshot   # copy scoring/timing/usage from $RB_RUNS (/tmp/rbruns) and the
+                                      # golden sets from $RB_SRC/golden into ./data
   python3 -I scoreboard.py            # print the Markdown tables from ./data
 
 Each run needs data/<tag>/scoring/results.json and results.details.json (ReviewBench
 judge output, claude-sonnet-5). timing.txt ("<pr index> <exit> <seconds>" per attempt,
 from run.sh) and usage.txt ("<thread> Cost: $x", from usage.sh) are optional.
+data/golden holds ReviewBench's golden sets for these PRs (MIT, review-bench/ReviewBench),
+which give each covered golden index its own severity and true/false-positive label.
 To add a model: build.sh, run.sh, usage.sh, add a RUNS row, snapshot.
 """
 import json, os, shutil, statistics, sys
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 SRC = os.environ.get("RB_RUNS", "/tmp/rbruns")
+GOLDEN_SRC = os.path.join(os.environ.get("RB_SRC", "/tmp/rbsrc"), "golden")
 
 # tag, label, timing/usage dir (None = same tag), usable reviews (recorded at run time), production billing
 RUNS = [
@@ -42,6 +46,9 @@ def snapshot():
             src = os.path.join(SRC, tag, rel)
             if os.path.exists(src):
                 shutil.copy(src, os.path.join(dst, rel))
+    os.makedirs(os.path.join(DATA, "golden"), exist_ok=True)
+    for pr in load(BASE)[1]:
+        shutil.copy(os.path.join(GOLDEN_SRC, pr + ".json"), os.path.join(DATA, "golden", pr + ".json"))
     print("snapshot written to", DATA)
 
 
@@ -52,15 +59,30 @@ def load(tag):
     return res, det
 
 
+GOLDEN = {}
+
+
+def golden(pr):
+    if pr not in GOLDEN:
+        GOLDEN[pr] = json.load(open(os.path.join(DATA, "golden", pr + ".json")))["findings"]
+    return GOLDEN[pr]
+
+
 def covered(det, sev):
-    """Distinct golden issues of a severity matched by a true-positive finding, keyed by PR."""
+    """Distinct true golden issues of a severity that any finding covered, keyed by PR.
+
+    Each covered index is resolved against the golden set itself: one finding can cover
+    several golden issues with different severities and labels, so the label of the
+    finding's single scored match must not be used. Per run, the totals equal the
+    judge's golden_covered_count.
+    """
     out = {}
     for pr, fs in det.items():
-        s = set()
+        g = golden(pr)
+        idx = set()
         for f in fs:
-            if f.get("golden_tp_fp") == "tp" and f.get("golden_severity") == sev:
-                s |= set(json.loads(str(f.get("covered_golden_indices") or "[]")))
-        out[pr] = s
+            idx |= set(json.loads(str(f.get("covered_golden_indices") or "[]")))
+        out[pr] = {i for i in idx if g[i]["tp_fp"] == "tp" and g[i]["severity"] == sev}
     return out
 
 

@@ -40,8 +40,8 @@ concurrent connections.
 
 [`reviewbench/`](reviewbench) compares `reviewbot-v1` models on the 25 test PRs
 with the same image, prompt and judge. `data/` holds the judge output, timings
-and credits of every run so far; `scoreboard.py` prints the comparison tables
-from it. To add a model (spends Amp credits):
+and credits of every run so far, plus ReviewBench's golden sets for these PRs;
+`scoreboard.py` prints the comparison tables from it. To add a model (spends Amp credits):
 
 ```sh
 docs/reviewbench/build.sh <tag> <provider/model> <effort>
@@ -55,6 +55,13 @@ One round of 25 PRs has 35 high and 128 medium golden issues, so high-severity
 recall differences below about 15 points are noise.
 
 ## Register
+
+Known gap: the adapter runs the Amp CLI, with tools allowed, in the untrusted
+checkout while `AMP_API_KEY` is in its environment, so a repository could steer the
+reviewer into printing the key into the transcript or findings. Before submitting,
+keep the key in a separate process (for example a local proxy that adds the
+`Authorization` header) and run the CLI as a user that holds only a placeholder.
+Until then, use a dedicated low-limit key.
 
 Push the image to `ghcr.io` and register it at <https://review-bench.ai/submit/>
 (GitHub sign-in). The portal opens the manifest PR; a maintainer merging it is
