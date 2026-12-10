@@ -156,15 +156,6 @@ func (r *accountRegistry) save(ctx context.Context, ids []string) error {
 	return err
 }
 
-func (r *accountRegistry) current(id string) string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	if r.users[id] != nil {
-		return id
-	}
-	return ""
-}
-
 func (r *accountRegistry) login(ctx context.Context, id string, token *oauth2.Token) error {
 	if err := r.provision(ctx, id); err != nil {
 		return err

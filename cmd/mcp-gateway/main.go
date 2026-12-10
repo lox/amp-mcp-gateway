@@ -319,7 +319,6 @@ func newAccount(ctx context.Context, config accountConfig, authCfg browserauth.C
 func sharedAccountHandler(auth *browserauth.Auth, registry *accountRegistry) http.Handler {
 	mux := http.NewServeMux()
 	auth.Register(mux)
-	mux.Handle("GET /account", auth.Require(http.HandlerFunc(registry.account)))
 	mux.Handle("/mcp", http.HandlerFunc(registry.workload))
 	mux.Handle("POST /leases/{id}", http.HandlerFunc(registry.workload))
 	mux.HandleFunc("POST /webhooks/reviews/{owner}/{app}", registry.reviewWebhook)

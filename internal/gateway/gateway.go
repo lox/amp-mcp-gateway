@@ -622,6 +622,11 @@ func (g *Gateway) UI(auth *browserauth.Auth, m *upstream.Manager) http.Handler {
 	g.registerReviews(mux)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/approvals", http.StatusSeeOther) })
 	mux.HandleFunc("GET /audit", g.audit)
+	if g.cfg.AccountPage {
+		mux.HandleFunc("GET /account", func(w http.ResponseWriter, r *http.Request) {
+			g.render(w, r, map[string]any{"Section": "account", "AmpID": g.cfg.AmpUserID})
+		})
+	}
 	mux.HandleFunc("GET /operations", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("view") == "all" {
 			http.Redirect(w, r, "/audit", http.StatusSeeOther)
