@@ -158,7 +158,7 @@ func TestAmpIdentity(t *testing.T) {
 // Every agent entry point admits only the owner's Amp threads itself, so a
 // handler mounted without authentication middleware still refuses callers.
 func TestAgentEntryPointsRequireOwnerThread(t *testing.T) {
-	g, _, _ := fixture(t)
+	g, _, _, _, proposal := integrationFixture(t)
 	owner := demoIdentity(g.cfg.AmpUserID)
 	if _, err := g.submit(withAmpIdentity(t.Context(), owner), input("owner-call", "kept")); err != nil {
 		t.Fatal(err)
@@ -167,18 +167,26 @@ func TestAgentEntryPointsRequireOwnerThread(t *testing.T) {
 	other.UserID = "someone-else"
 	badThread := owner
 	badThread.ThreadID = "not-a-thread"
-	tools := map[string]any{
-		"find_tools":             map[string]any{"query": ""},
-		"get_operation":          map[string]any{"id": "owner-call"},
-		"call_tools":             input("intruder-call", "x"),
-		"propose_policy_changes": map[string]any{"changes": []any{map[string]any{"connection": "notes", "default": "allow"}}},
-		"propose_integration":    map[string]any{"bundle": map[string]any{}, "secret_ref": "x"},
+	tools := []struct {
+		name string
+		args any
+	}{
+		{"find_tools", map[string]any{"query": ""}},
+		{"get_operation", map[string]any{"id": "owner-call"}},
+		{"call_tools", input("agent-call", "x")},
+		{"propose_policy_changes", map[string]any{"changes": []any{map[string]any{"connection": "notes", "default_policy": "allow"}}}},
+		{"propose_integration", proposal},
 	}
-	for name, identity := range map[string]*ampIdentity{"missing": nil, "other user": &other, "malformed thread": &badThread} {
+	// The owner's call succeeds with the same arguments, so each refusal below
+	// comes from admission rather than from invalid input.
+	for _, caller := range []struct {
+		name     string
+		identity *ampIdentity
+	}{{"owner", &owner}, {"missing", nil}, {"other user", &other}, {"malformed thread", &badThread}} {
 		h := g.mcpHandler()
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if identity != nil {
-				r = r.WithContext(withAmpIdentity(r.Context(), *identity))
+			if caller.identity != nil {
+				r = r.WithContext(withAmpIdentity(r.Context(), *caller.identity))
 			}
 			h.ServeHTTP(w, r)
 		}))
@@ -186,22 +194,34 @@ func TestAgentEntryPointsRequireOwnerThread(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		for tool, args := range tools {
-			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
-			if err != nil || !result.IsError {
-				t.Errorf("%s caller reached %s: %v %+v", name, tool, err, result)
+		for _, tool := range tools {
+			result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool.name, Arguments: tool.args})
+			if err != nil {
+				t.Fatal(err)
+			}
+			text := ""
+			if len(result.Content) > 0 {
+				text = result.Content[0].(*mcp.TextContent).Text
+			}
+			// get_operation reports every failure as unavailable.
+			refused := result.IsError && (text == "verified Amp identity required" || tool.name == "get_operation" && text == "operation unavailable")
+			if caller.identity == &owner && result.IsError || caller.identity != &owner && !refused {
+				t.Errorf("%s caller, %s: error=%v %q", caller.name, tool.name, result.IsError, text)
 			}
 		}
 		session.Close()
 		server.Close()
+		if caller.identity == &owner {
+			continue
+		}
 		r := httptest.NewRequest("POST", "/leases/any", nil)
-		if identity != nil {
-			r = r.WithContext(withAmpIdentity(r.Context(), *identity))
+		if caller.identity != nil {
+			r = r.WithContext(withAmpIdentity(r.Context(), *caller.identity))
 		}
 		w := httptest.NewRecorder()
 		g.redeemLease(w, r)
 		if w.Code != http.StatusUnauthorized {
-			t.Errorf("%s caller reached lease redemption: %d", name, w.Code)
+			t.Errorf("%s caller reached lease redemption: %d", caller.name, w.Code)
 		}
 	}
 }
