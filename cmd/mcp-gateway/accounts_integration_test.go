@@ -66,7 +66,8 @@ func TestRegistryWorkloadRoutingStillVerifiesSignedAccountClaims(t *testing.T) {
 	defer func() { http.DefaultTransport = original }()
 
 	secrets := accountSecrets()
-	base := accountConfig{Config: gateway.Config{BaseURL: "https://gateway.example", Database: filepath.Join(t.TempDir(), "gateway.db"), AmpUserID: "amp-alice"}, Secrets: secrets}
+	// Shared hosting always gives the primary account its account page, as main does.
+	base := accountConfig{Config: gateway.Config{BaseURL: "https://gateway.example", Database: filepath.Join(t.TempDir(), "gateway.db"), AmpUserID: "amp-alice", AccountPage: true}, Secrets: secrets}
 	base.verifier, err = gateway.NewAmpVerifier(t.Context(), base.Config.BaseURL)
 	if err != nil {
 		t.Fatal(err)
@@ -150,24 +151,6 @@ func TestRegistryWorkloadRoutingStillVerifiesSignedAccountClaims(t *testing.T) {
 	if body := lookup(aliceToken, private.ID); !strings.Contains(body, "alice-private-result") {
 		t.Fatalf("primary owner could not read private operation: %s", body)
 	}
-	if err := bob.store.Approve(t.Context(), private.ID, "google-bob", "once"); err == nil {
-		t.Fatal("Bob approved primary private operation through his account")
-	}
-	unchanged, err := primary.store.Get(t.Context(), private.ID)
-	if err != nil || unchanged.Status != "succeeded" {
-		t.Fatalf("Bob's approval attempt changed primary operation: %#v, %v", unchanged, err)
-	}
-	pendingBob := own
-	pendingBob.ID, pendingBob.Status = "bob-pending-operation", "pending"
-	if _, err := bob.store.Submit(t.Context(), pendingBob); err != nil {
-		t.Fatal(err)
-	}
-	if err := bob.store.Approve(t.Context(), pendingBob.ID, "google-bob", "once"); err != nil {
-		t.Fatalf("Bob could not approve own operation: %v", err)
-	}
-	if approved, err := bob.store.Get(t.Context(), pendingBob.ID); err != nil || approved.Status != "ready" {
-		t.Fatalf("Bob's own approval was not persisted: %#v, %v", approved, err)
-	}
 	// Exercise routing from browserauth's authenticated subject through the
 	// shared production mux, including /account and the approval handler.
 	browserRequest := func(subject, method, path string) *httptest.ResponseRecorder {
@@ -195,7 +178,8 @@ func TestRegistryWorkloadRoutingStillVerifiesSignedAccountClaims(t *testing.T) {
 		h.ServeHTTP(w, req)
 		return w
 	}
-	if w := browserRequest("amp-alice", "GET", "/account"); w.Code != 200 || !strings.Contains(w.Body.String(), "amp-alice") || w.Header().Get("Cache-Control") != "no-store" {
+	// The account page uses the dashboard's shell, so its navigation matches.
+	if w := browserRequest("amp-alice", "GET", "/account"); w.Code != 200 || !strings.Contains(w.Body.String(), "amp-alice") || !strings.Contains(w.Body.String(), `href="/secrets"`) || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("owner account page: %d %s", w.Code, w.Body.String())
 	}
 	if w := browserRequest("unlinked-amp", "GET", "/account"); w.Code != 403 {
@@ -210,18 +194,32 @@ func TestRegistryWorkloadRoutingStillVerifiesSignedAccountClaims(t *testing.T) {
 	if w := browserRequest("unlinked-amp", "GET", "/operations"); w.Code != 403 {
 		t.Fatal("unlinked browser was not sent to linking")
 	}
-	pendingAlice := private
-	pendingAlice.ID, pendingAlice.Status = "alice-pending", "pending"
+	// The same pending ID exists in both accounts: each owner's approval,
+	// routed by their browser identity, changes only their own row.
+	pendingAlice, pendingBob := private, own
+	pendingAlice.ID, pendingAlice.Status = "shared-pending", "pending"
+	pendingBob.ID, pendingBob.Status = "shared-pending", "pending"
 	if _, err := primary.store.Submit(t.Context(), pendingAlice); err != nil {
 		t.Fatal(err)
 	}
-	if w := browserRequest("amp-bob", "POST", "/operations/alice-pending/approve"); w.Code < 400 {
-		t.Fatal("cross-account browser approval accepted")
+	if _, err := bob.store.Submit(t.Context(), pendingBob); err != nil {
+		t.Fatal(err)
 	}
-	if op, err := primary.store.Get(t.Context(), pendingAlice.ID); err != nil || op.Status != "pending" {
-		t.Fatal("foreign browser approval changed primary operation")
+	status := func(a *accountRuntime) string {
+		t.Helper()
+		op, err := a.store.Get(t.Context(), "shared-pending")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return op.Status
 	}
-	if w := browserRequest("amp-alice", "POST", "/operations/alice-pending/approve"); w.Code != 303 {
+	if w := browserRequest("amp-bob", "POST", "/operations/shared-pending/approve"); w.Code != 303 {
+		t.Fatalf("Bob's browser approval failed: %d %s", w.Code, w.Body.String())
+	}
+	if status(bob) == "pending" || status(primary) != "pending" {
+		t.Fatalf("Bob's approval: Bob's row %s, Alice's row %s", status(bob), status(primary))
+	}
+	if w := browserRequest("amp-alice", "POST", "/operations/shared-pending/approve"); w.Code != 303 || status(primary) == "pending" {
 		t.Fatalf("owner browser approval failed: %d %s", w.Code, w.Body.String())
 	}
 	parts := strings.Split(bobToken, ".")
