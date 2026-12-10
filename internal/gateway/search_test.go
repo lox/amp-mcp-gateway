@@ -96,6 +96,7 @@ func TestToolSearchBoundsAndSemantics(t *testing.T) {
 
 func TestPrivateConnectionToolsAreOnlyDiscoveredInPrivateSoloThreads(t *testing.T) {
 	g, _, _ := fixture(t)
+	g.cfg.AmpUserID = "user-owner"
 	g.cfg.PrivateConnections = map[string]bool{"notes": true}
 	no, yes := false, true
 	for _, tc := range []struct {
@@ -106,7 +107,7 @@ func TestPrivateConnectionToolsAreOnlyDiscoveredInPrivateSoloThreads(t *testing.
 		{"private solo", ampIdentity{UserID: "user-owner", ThreadID: "T-01a0b6d8-e50f-7723-941c-60bca63723ba", ThreadVisibility: "private", ThreadMultiplayer: &no, ThreadNonOwnerCanInfluence: &no}, true},
 		{"multiplayer", ampIdentity{UserID: "user-owner", ThreadID: "T-01a0b6d8-e50f-7723-941c-60bca63723ba", ThreadVisibility: "private", ThreadMultiplayer: &yes, ThreadNonOwnerCanInfluence: &no}, false},
 		{"shared", ampIdentity{UserID: "user-owner", ThreadID: "T-01a0b6d8-e50f-7723-941c-60bca63723ba", ThreadVisibility: "thread_workspace_shared", ThreadMultiplayer: &no, ThreadNonOwnerCanInfluence: &no}, false},
-		{"missing claims", ampIdentity{}, false},
+		{"missing thread claims", ampIdentity{UserID: "user-owner", ThreadID: "T-01a0b6d8-e50f-7723-941c-60bca63723ba"}, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := g.mcpHandler()

@@ -30,12 +30,9 @@ type integrationProposal struct {
 func (g *Gateway) proposeIntegration(ctx context.Context, in integrationInput) (policyResult, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	identity, _ := ctx.Value(ampIdentityKey{}).(ampIdentity)
-	if g.cfg.Demo && identity.UserID == "" {
-		identity = demoIdentity(g.cfg.AmpUserID)
-	}
-	if identity.UserID != g.cfg.AmpUserID || !ampThreadID.MatchString(identity.ThreadID) {
-		return policyResult{}, errors.New("verified Amp identity required")
+	identity, err := g.agent(ctx)
+	if err != nil {
+		return policyResult{}, err
 	}
 	// Retain independent bytes/maps: callers cannot edit a proposal after review.
 	raw, err := json.Marshal(in)

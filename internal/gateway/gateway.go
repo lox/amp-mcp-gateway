@@ -361,9 +361,12 @@ func (g *Gateway) mcpHandler() http.Handler {
 		if err != nil {
 			return nil, nil, err
 		}
+		identity, err := g.agent(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
 		g.mu.RLock()
 		defer g.mu.RUnlock()
-		identity, _ := ctx.Value(ampIdentityKey{}).(ampIdentity)
 		out := []Tool{}
 		for _, t := range g.tools {
 			if t.Policy == "deny" || g.cfg.disabledConnection(t.Connection) || !identity.allows(g.cfg.privateConnection(t.Connection)) || t.Artifact != g.javascriptArtifact(t.Connection) {
@@ -414,12 +417,9 @@ var requestID = regexp.MustCompile(`^[a-zA-Z0-9_-]{8,100}$`)
 func (g *Gateway) submit(ctx context.Context, in callInput) (store.Operation, error) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	identity, _ := ctx.Value(ampIdentityKey{}).(ampIdentity)
-	if g.cfg.Demo && identity.UserID == "" {
-		identity = demoIdentity(g.cfg.AmpUserID)
-	}
-	if identity.UserID != g.cfg.AmpUserID || !ampThreadID.MatchString(identity.ThreadID) {
-		return store.Operation{}, errors.New("verified Amp identity required")
+	identity, err := g.agent(ctx)
+	if err != nil {
+		return store.Operation{}, err
 	}
 	if !requestID.MatchString(in.RequestID) || len(in.Calls) != 1 || len(in.ModelReported) > 200 {
 		return store.Operation{}, errors.New("supply an 8–100 character request_id and exactly one call")
@@ -484,11 +484,14 @@ func (g *Gateway) submit(ctx context.Context, in callInput) (store.Operation, er
 }
 
 func (g *Gateway) getOperation(ctx context.Context, id string) (store.Operation, error) {
+	identity, err := g.agent(ctx)
+	if err != nil {
+		return store.Operation{}, err
+	}
 	o, err := g.store.Get(ctx, id)
 	if err != nil {
-		return o, err
+		return store.Operation{}, err
 	}
-	identity, _ := ctx.Value(ampIdentityKey{}).(ampIdentity)
 	g.mu.RLock()
 	private := o.Private || g.cfg.privateConnection(o.Connection)
 	g.mu.RUnlock()

@@ -370,7 +370,12 @@ type operationContext struct {
 }
 
 func (g *Gateway) redeemLease(w http.ResponseWriter, r *http.Request) {
-	identity, _ := r.Context().Value(ampIdentityKey{}).(ampIdentity)
+	identity, err := g.agent(r.Context())
+	if err != nil {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	caller := store.CredentialLease{
 		AmpSubject: identity.Subject, AmpUserID: identity.UserID, AmpWorkspaceID: identity.WorkspaceID,
 		AmpProjectID: identity.ProjectID, AmpThreadID: identity.ThreadID,

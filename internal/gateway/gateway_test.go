@@ -51,6 +51,11 @@ func fixture(t *testing.T) (*Gateway, *store.Store, *fixtureBackend) {
 	}
 	return g, s, b
 }
+
+// agentCtx is a call from a private, solo Amp thread of g's owner.
+func agentCtx(t *testing.T, g *Gateway) context.Context {
+	return withAmpIdentity(t.Context(), demoIdentity(g.cfg.AmpUserID))
+}
 func input(id, text string) callInput {
 	var in callInput
 	in.RequestID = id
@@ -98,7 +103,7 @@ func TestWorkerDrainsPersistedReadyWorkWithoutWakeups(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"persisted-first", "persisted-second"} {
-		if _, err := g.submit(t.Context(), input(id, id)); err != nil {
+		if _, err := g.submit(agentCtx(t, g), input(id, id)); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.Decide(t.Context(), id, "owner", true); err != nil {
@@ -111,7 +116,7 @@ func TestWorkerDrainsPersistedReadyWorkWithoutWakeups(t *testing.T) {
 	await(t, s, "persisted-first", "succeeded")
 	await(t, s, "persisted-second", "succeeded")
 	// Work arriving after draining still wakes the otherwise-idle worker.
-	if _, err := g.submit(t.Context(), input("later-request", "later")); err != nil {
+	if _, err := g.submit(agentCtx(t, g), input("later-request", "later")); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Decide(t.Context(), "later-request", "owner", true); err != nil {
@@ -124,7 +129,7 @@ func TestApprovalExecutesStoredArgumentsExactlyOnce(t *testing.T) {
 	g, s, b := fixture(t)
 	runWorker(t, g)
 	in := input("request-123", "first value")
-	o, err := g.submit(t.Context(), in)
+	o, err := g.submit(agentCtx(t, g), in)
 	if err != nil || o.Status != "pending" {
 		t.Fatalf("submit %v %v", o, err)
 	}
@@ -132,7 +137,7 @@ func TestApprovalExecutesStoredArgumentsExactlyOnce(t *testing.T) {
 	if b.calls.Load() != 0 {
 		t.Fatal("executed without approval")
 	}
-	if _, err := g.submit(t.Context(), input("request-123", "substituted value")); err == nil {
+	if _, err := g.submit(agentCtx(t, g), input("request-123", "substituted value")); err == nil {
 		t.Fatal("argument substitution accepted")
 	}
 	if err := s.Decide(t.Context(), o.ID, "human", true); err != nil {
@@ -142,7 +147,7 @@ func TestApprovalExecutesStoredArgumentsExactlyOnce(t *testing.T) {
 	if !strings.Contains(string(done.Result), "first value") {
 		t.Fatalf("wrong result %s", done.Result)
 	}
-	if _, err := g.submit(t.Context(), in); err != nil {
+	if _, err := g.submit(agentCtx(t, g), in); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(300 * time.Millisecond)
@@ -158,7 +163,7 @@ func TestPolicyChangeAndUnknownOutcome(t *testing.T) {
 	t.Run("safe diagnostic persisted", func(t *testing.T) {
 		g, s, b := fixture(t)
 		b.callErr = &upstream.Failure{Stage: "request", Kind: "http", HTTPStatus: 400, HTTP: &upstream.HTTPDiagnostic{Reason: "authentication_rejected", Hint: "Check permissions and reconnect OAuth.", RequestID: "627206d2959f464d9c48ac656ab05b56"}}
-		o, err := g.submit(t.Context(), input("diagnostic-call", "private"))
+		o, err := g.submit(agentCtx(t, g), input("diagnostic-call", "private"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -183,7 +188,7 @@ func TestPolicyChangeAndUnknownOutcome(t *testing.T) {
 	})
 	t.Run("changed account", func(t *testing.T) {
 		g, s, b := fixture(t)
-		o, err := g.submit(t.Context(), input("account-change", "private"))
+		o, err := g.submit(agentCtx(t, g), input("account-change", "private"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -203,14 +208,14 @@ func TestPolicyChangeAndUnknownOutcome(t *testing.T) {
 		g, s, b := fixture(t)
 		b.fail = true
 		in := input("unknown-call", "payload")
-		o, err := g.submit(t.Context(), in)
+		o, err := g.submit(agentCtx(t, g), in)
 		if err != nil {
 			t.Fatal(err)
 		}
 		s.Decide(t.Context(), o.ID, "human", true)
 		runWorker(t, g)
 		await(t, s, o.ID, "unknown")
-		g.submit(t.Context(), in)
+		g.submit(agentCtx(t, g), in)
 		time.Sleep(300 * time.Millisecond)
 		if b.calls.Load() != 1 {
 			t.Fatal("unknown call retried")
@@ -254,7 +259,7 @@ func TestPendingApprovalLifetime(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			o, err := g.submit(t.Context(), input("lifetime-check", "text"))
+			o, err := g.submit(agentCtx(t, g), input("lifetime-check", "text"))
 			if err != nil {
 				t.Fatal(err)
 			}

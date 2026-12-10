@@ -152,7 +152,7 @@ func TestIntegrationProposalInstallAndReplace(t *testing.T) {
 	// Caller mutations must not alter the stored candidate's nested grants or auth.
 	// Exercise the ownership boundary directly as well as the public MCP path.
 	independent := integrationInput{Bundle: in.Bundle, SecretRef: "api-key"}
-	out, err := g.proposeIntegration(t.Context(), independent)
+	out, err := g.proposeIntegration(agentCtx(t, g), independent)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -229,7 +229,6 @@ func TestIntegrationProposalBoundaries(t *testing.T) {
 			g, h, cookie, session, in := integrationFixture(t)
 			switch scenario {
 			case "other-owner", "private-secret", "private-replacement":
-				g.cfg.Demo = false
 				identity := ampIdentity{UserID: g.cfg.AmpUserID, ThreadID: demoThreadID}
 				if scenario == "other-owner" {
 					identity.UserID = "other"
@@ -268,7 +267,7 @@ func TestIntegrationProposalBoundaries(t *testing.T) {
 				return
 			}
 			if scenario == "denied-secret" || scenario == "unknown-secret" || scenario == "ambiguous-name" || scenario == "collision" {
-				if _, err := g.proposeIntegration(t.Context(), in); err == nil {
+				if _, err := g.proposeIntegration(agentCtx(t, g), in); err == nil {
 					t.Fatal("invalid proposal accepted")
 				}
 				return

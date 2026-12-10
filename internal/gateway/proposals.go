@@ -45,12 +45,9 @@ type policyResult struct {
 func (g *Gateway) proposePolicies(ctx context.Context, in policyInput) (policyResult, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	identity, _ := ctx.Value(ampIdentityKey{}).(ampIdentity)
-	if g.cfg.Demo && identity.UserID == "" {
-		identity = demoIdentity(g.cfg.AmpUserID)
-	}
-	if identity.UserID != g.cfg.AmpUserID || !ampThreadID.MatchString(identity.ThreadID) {
-		return policyResult{}, errors.New("verified Amp identity required")
+	identity, err := g.agent(ctx)
+	if err != nil {
+		return policyResult{}, err
 	}
 	if len(in.Changes) == 0 || len(in.Changes) > 32 {
 		return policyResult{}, errors.New("supply 1–32 provider changes")

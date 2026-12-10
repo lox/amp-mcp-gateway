@@ -93,7 +93,7 @@ func TestPolicyProposalBoundaries(t *testing.T) {
 				t.Fatal(err)
 			}
 			h, cookie := adminUI(t, g, m)
-			result, err := g.proposePolicies(t.Context(), policyInput{Changes: []policyChange{{Connection: "notes", Tools: map[string]string{"notes.write": "allow"}}}})
+			result, err := g.proposePolicies(agentCtx(t, g), policyInput{Changes: []policyChange{{Connection: "notes", Tools: map[string]string{"notes.write": "allow"}}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -156,12 +156,11 @@ func TestPolicyProposalValidationAndAttribution(t *testing.T) {
 		{{Connection: "notes", Default: "allow"}, {Connection: "notes", Default: "deny"}},
 		{{Connection: "notes"}},
 	} {
-		if _, err := g.proposePolicies(t.Context(), policyInput{Changes: changes}); err == nil {
+		if _, err := g.proposePolicies(agentCtx(t, g), policyInput{Changes: changes}); err == nil {
 			t.Fatalf("accepted invalid batch: %v", changes)
 		}
 	}
 	g.cfg.AmpUserID = "verified-user"
-	g.cfg.Demo = false
 	input := policyInput{Changes: []policyChange{{Connection: "notes", Tools: map[string]string{"notes.write": "inherit"}}}}
 	if _, err := g.proposePolicies(t.Context(), input); err == nil {
 		t.Fatal("missing identity accepted")
@@ -190,7 +189,7 @@ func TestPolicyProposalRunningAndQueuedOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 	h, cookie := adminUI(t, g, m)
-	o, err := g.submit(t.Context(), input("running-policy-test", "running"))
+	o, err := g.submit(agentCtx(t, g), input("running-policy-test", "running"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -201,11 +200,11 @@ func TestPolicyProposalRunningAndQueuedOperations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	queued, err := g.submit(t.Context(), input("queued-policy-test", "pending"))
+	queued, err := g.submit(agentCtx(t, g), input("queued-policy-test", "pending"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := g.proposePolicies(t.Context(), policyInput{Changes: []policyChange{{Connection: "notes", Default: "allow"}}})
+	result, err := g.proposePolicies(agentCtx(t, g), policyInput{Changes: []policyChange{{Connection: "notes", Default: "allow"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -239,18 +238,18 @@ func TestPolicyProposalCapacity(t *testing.T) {
 	g, _, _ := fixture(t)
 	in := policyInput{Changes: []policyChange{{Connection: "notes", Default: "allow"}}}
 	for range 32 {
-		if _, err := g.proposePolicies(t.Context(), in); err != nil {
+		if _, err := g.proposePolicies(agentCtx(t, g), in); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := g.proposePolicies(t.Context(), in); err == nil {
+	if _, err := g.proposePolicies(agentCtx(t, g), in); err == nil {
 		t.Fatal("unbounded proposals")
 	}
 	for ticket, p := range g.proposals {
 		p.Expires = time.Now().Add(-time.Second)
 		g.proposals[ticket] = p
 	}
-	if _, err := g.proposePolicies(t.Context(), in); err != nil || len(g.proposals) != 1 {
+	if _, err := g.proposePolicies(agentCtx(t, g), in); err != nil || len(g.proposals) != 1 {
 		t.Fatal("expired capacity not reclaimed", err)
 	}
 }
@@ -261,7 +260,7 @@ func TestCatalogueSaveConsumesPolicyProposals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.proposePolicies(t.Context(), policyInput{Changes: []policyChange{{Connection: "notes", Default: "allow"}}}); err != nil {
+	if _, err := g.proposePolicies(agentCtx(t, g), policyInput{Changes: []policyChange{{Connection: "notes", Default: "allow"}}}); err != nil {
 		t.Fatal(err)
 	}
 	g.mu.Lock()
