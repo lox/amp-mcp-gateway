@@ -287,20 +287,11 @@ type HistoryFilter struct {
 	Number             int
 }
 
-// History returns recent records only from this account, with no credentials.
-// Always include the next unresolved outcome, even behind a full queue.
-// A filter searches all stored history and returns the newest 100 matches.
+// History returns this account's newest 100 matching records, with no
+// credentials. A filter searches all stored history.
 func (s *Service) History(ctx context.Context, f HistoryFilter) ([]Job, error) {
 	if f.Repository == "" && f.Number == 0 {
-		jobs, err := s.list(ctx, f.Status, 100)
-		if err != nil || f.Status != "" {
-			return jobs, err
-		}
-		unknown, err := s.list(ctx, "unknown", 1)
-		if len(unknown) > 0 && !slices.ContainsFunc(jobs, func(j Job) bool { return j.ID == unknown[0].ID }) {
-			jobs = append(unknown, jobs...)
-		}
-		return jobs, err
+		return s.list(ctx, f.Status, 100)
 	}
 	// Repository and number live in the encrypted payload, so scan it all,
 	// keeping only the newest 100 matches: history is never deleted.
@@ -353,6 +344,11 @@ func (s *Service) Blocker(ctx context.Context) (*Job, error) {
 		return nil, err
 	}
 	return &unknown[0], nil
+}
+
+// Counts returns how many of this account's reviews are in each status.
+func (s *Service) Counts(ctx context.Context) (map[string]int, error) {
+	return s.store.ReviewCounts(ctx)
 }
 
 // Review returns one of this account's reviews by ID.

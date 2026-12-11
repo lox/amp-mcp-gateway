@@ -435,6 +435,15 @@ func (g *Gateway) renderReviews(w http.ResponseWriter, r *http.Request, message 
 		filter.Status = status
 	}
 	jobs, err := g.Reviews.History(r.Context(), filter)
+	// Unfiltered history always shows the review pausing the queue, even when
+	// it is older than the latest page.
+	if err == nil && filter == (reviews.HistoryFilter{}) {
+		var blocker *reviews.Job
+		blocker, err = g.Reviews.Blocker(r.Context())
+		if blocker != nil && !slices.ContainsFunc(jobs, func(j reviews.Job) bool { return j.ID == blocker.ID }) {
+			jobs = append([]reviews.Job{*blocker}, jobs...)
+		}
+	}
 	// Refresh keeps the accepted filters; Clear is the explicit reset.
 	refresh := url.Values{}
 	for key, value := range map[string]string{"repo": filter.Repository, "status": filter.Status} {

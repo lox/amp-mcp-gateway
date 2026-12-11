@@ -14,6 +14,7 @@ import (
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/reviews"
 	"ampcode.com/lox/amp-mcp-gateway/internal/upstream"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -298,5 +299,31 @@ func TestReviewSummaryTimesAndPartialCost(t *testing.T) {
 	}
 	if got.Findings["high"] != 2 || got.Findings["low"] != 1 || len(got.Findings) != 2 || strings.Join(got.Threads, ",") != "T-a,T-b" {
 		t.Fatalf("findings or threads: %+v %v", got.Findings, got.Threads)
+	}
+}
+
+// "maintenance" selects an internal store query rather than a status, so
+// agents may filter only by the statuses reviews actually have.
+func TestListReviewsRefusesUnsupportedStatus(t *testing.T) {
+	g, st, _ := fixture(t)
+	var err error
+	if g.Reviews, err = reviews.New(t.Context(), g.cfg.AmpUserID, st, reviews.CLI{Binary: "/nonexistent"}, &reviews.GitHub{}, semaphore.NewWeighted(1)); err != nil {
+		t.Fatal(err)
+	}
+	h := g.mcpHandler()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		h.ServeHTTP(w, r.WithContext(withAmpIdentity(r.Context(), demoIdentity(g.cfg.AmpUserID))))
+	}))
+	t.Cleanup(server.Close)
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "reviews-test", Version: "1"}, nil).Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: server.URL, MaxRetries: -1, DisableStandaloneSSE: true}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { session.Close() })
+	for status, refused := range map[string]bool{"maintenance": true, "failed": false, "": false} {
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_reviews", Arguments: map[string]any{"status": status}})
+		if err != nil || result.IsError != refused {
+			t.Errorf("status %q: refused=%v, want %v (%v)", status, result.IsError, refused, err)
+		}
 	}
 }

@@ -2016,7 +2016,7 @@ func TestQueueCapacityAndUnknownHeadDoNotLaunchDuplicates(t *testing.T) {
 	if jobs, err := s.list(t.Context(), "queued", 100); err != nil || len(jobs) != 100 {
 		t.Fatal("unknown execution did not pause the account")
 	}
-	if !slices.ContainsFunc(history(t, s), func(j Job) bool { return j.ID == unknown.ID }) {
+	if b, err := s.Blocker(t.Context()); err != nil || b == nil || b.ID != unknown.ID {
 		t.Fatal("queue hid unresolved review from owner")
 	}
 	if err := s.Cancel(t.Context(), unknown.ID, false); err == nil {
@@ -2133,6 +2133,7 @@ func TestHistoryFilterMatchesExactlyBeyondLatestPage(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	insert("stuck", "lox/other", 99, "unknown", start.Add(-time.Hour))
 	insert("target", "lox/bridge", 1, "cancelled", start)
 	insert("other-repo", "lox/gateway", 1, "cancelled", start)
 	insert("other-status", "lox/bridge", 1, "succeeded", start.Add(time.Second))
@@ -2163,6 +2164,17 @@ func TestHistoryFilterMatchesExactlyBeyondLatestPage(t *testing.T) {
 	}
 	if got, _ := s.History(t.Context(), HistoryFilter{Repository: "lox/bridge"}); len(got) != 100 || got[0].Created != start.Add(time.Hour).UnixNano() {
 		t.Fatalf("not the newest 100: %d", len(got))
+	}
+	// The older review pausing the queue is reported separately, not mixed
+	// into the newest page, and counts cover every stored review.
+	if got, _ := s.History(t.Context(), HistoryFilter{}); len(got) != 100 || slices.ContainsFunc(got, func(j Job) bool { return j.ID == "stuck" }) {
+		t.Fatalf("unfiltered page is not the newest 100: %d", len(got))
+	}
+	if b, err := s.Blocker(t.Context()); err != nil || b == nil || b.ID != "stuck" {
+		t.Fatalf("blocker %v %v", b, err)
+	}
+	if counts, err := s.Counts(t.Context()); err != nil || counts["cancelled"] != 122 || counts["succeeded"] != 1 || counts["unknown"] != 1 {
+		t.Fatalf("counts %v %v", counts, err)
 	}
 }
 

@@ -114,6 +114,25 @@ func (s *Store) PullReviews(ctx context.Context, scope, pull, status string, lim
 	return records, rows.Err()
 }
 
+// ReviewCounts counts every review by status in one read.
+func (s *Store) ReviewCounts(ctx context.Context) (map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT status,count(*) FROM reviews GROUP BY status`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	counts := map[string]int{}
+	for rows.Next() {
+		var status string
+		var n int
+		if err := rows.Scan(&status, &n); err != nil {
+			return nil, err
+		}
+		counts[status] = n
+	}
+	return counts, rows.Err()
+}
+
 // Review retrieves one snapshot, including its revision fence.
 func (s *Store) Review(ctx context.Context, id string) (ReviewRecord, error) {
 	return s.scanReview(s.db.QueryRowContext(ctx, `SELECT id,scope,delivery,head,pull,status,revision,created,payload FROM reviews WHERE id=?`, id))

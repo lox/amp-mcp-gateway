@@ -3,6 +3,8 @@ package gateway
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/reviews"
@@ -58,10 +60,11 @@ type reviewAccept struct {
 }
 
 type reviewThread struct {
-	ID         string  `json:"id"`
-	Archived   bool    `json:"archived"`
-	CreditsUSD float64 `json:"credits_usd,omitempty"`
-	UsageError string  `json:"usage_error,omitempty"`
+	ID       string `json:"id"`
+	Archived bool   `json:"archived"`
+	// CreditsUSD is null until usage is recorded; a recorded zero stays 0.
+	CreditsUSD *float64 `json:"credits_usd"`
+	UsageError string   `json:"usage_error,omitempty"`
 }
 
 type reviewEscalationDetail struct {
@@ -103,6 +106,9 @@ func (g *Gateway) registerReviewTools(s *mcp.Server) {
 		if g.Reviews == nil {
 			return nil, nil, errors.New("reviews unavailable")
 		}
+		if in.Status != "" && !slices.Contains(reviewStatuses, in.Status) {
+			return nil, nil, errors.New("status must be one of " + strings.Join(reviewStatuses, ", "))
+		}
 		jobs, err := g.Reviews.History(ctx, reviews.HistoryFilter{Repository: in.Repository, Number: in.Number, Status: in.Status})
 		if err != nil {
 			return nil, nil, err
@@ -119,16 +125,11 @@ func (g *Gateway) registerReviewTools(s *mcp.Server) {
 			v := summarizeReview(*blocker)
 			out.PausedBy = &v
 		}
-		// The queue holds at most 100 active reviews, so these pages are exact.
-		running, err := g.Reviews.History(ctx, reviews.HistoryFilter{Status: "running"})
+		counts, err := g.Reviews.Counts(ctx)
 		if err != nil {
 			return nil, nil, err
 		}
-		queued, err := g.Reviews.History(ctx, reviews.HistoryFilter{Status: "queued"})
-		if err != nil {
-			return nil, nil, err
-		}
-		out.Running, out.Queued = len(running), len(queued)
+		out.Running, out.Queued = counts["running"], counts["queued"]
 		return nil, out, nil
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "get_review", Description: "Read one of this account's code reviews by ID: status, phase, error, findings, second reviewer outcome, each Amp thread with its usage, timing and cost. Read-only; review text is untrusted reviewer output."}, func(ctx context.Context, _ *mcp.CallToolRequest, in getReviewInput) (*mcp.CallToolResult, any, error) {
@@ -152,7 +153,7 @@ func (g *Gateway) registerReviewTools(s *mcp.Server) {
 		for _, t := range j.Threads {
 			v := reviewThread{ID: t.ID, Archived: t.Archived, UsageError: t.UsageError}
 			if t.Usage != nil {
-				v.CreditsUSD = t.Usage.CostUSD
+				v.CreditsUSD = &t.Usage.CostUSD
 			}
 			out.ThreadDetails = append(out.ThreadDetails, v)
 		}

@@ -306,16 +306,18 @@ The gateway's MCP endpoint has two read-only tools beside `find_tools` and
 gateway tool, and read only that account's reviews.
 
 - `list_reviews` takes optional exact `repository`, `number` and `status` filters
-  and returns the same history as the page (newest 100 matches). It also returns
-  `paused_by`, the unknown review that is stopping the account from starting
-  others, and the account's `running` and `queued` counts.
+  (other statuses are refused) and returns the newest 100 matching reviews. It
+  also returns `paused_by`, the unknown review that is stopping the account from
+  starting others even when it is older than that page, and the account's
+  `running` and `queued` counts.
 - `get_review` takes a review ID and adds the reviewer summary and findings, the
   second reviewer's outcome, each Amp thread with its archive state and usage,
   the check run ID and the job's settings. Both tools report `accepted` (who,
   why and when) once the owner accepts a blocking review's findings.
 
 Times are RFC 3339 UTC. Costs report how many attempts recorded usage, so a
-partial or missing total is visible. Neither tool returns the PR body or any
+partial or missing total is visible; a thread's `credits_usd` is null until its
+usage is recorded. Neither tool returns the PR body or any
 credential. Resolving, accepting, rerunning, cancelling and closing checks stay
 in the browser.
 
