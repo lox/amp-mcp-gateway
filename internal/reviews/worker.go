@@ -648,6 +648,7 @@ func (s *Service) Maintain(ctx context.Context) error {
 	// Settle pending acceptances first, within one read budget, so slow
 	// cleanup cannot spend it. A pass that runs out starts the next one at
 	// the first claim it skipped, so a slow claim cannot starve later ones.
+	batch := len(jobs) // cleanup never takes on the extra claim read below
 	var pending []int
 	for i, j := range jobs {
 		if j.Accepted != nil && j.Accepted.Pending && j.Status != store.ReviewQueued && j.Status != store.ReviewRunning {
@@ -655,10 +656,19 @@ func (s *Service) Maintain(ctx context.Context) error {
 		}
 	}
 	s.mu.Lock()
-	if at := slices.IndexFunc(pending, func(i int) bool { return jobs[i].ID == s.acceptNext }); at > 0 {
-		pending = append(pending[at:], pending[:at]...)
-	}
+	next := s.acceptNext
 	s.mu.Unlock()
+	switch at := slices.IndexFunc(pending, func(i int) bool { return jobs[i].ID == next }); {
+	case at > 0:
+		pending = append(pending[at:], pending[:at]...)
+	case at < 0 && next != "":
+		// The skipped claim may sit in another cleanup batch: read it first
+		// anyway, without adding it to this batch's cleanup.
+		if j, err := s.get(ctx, next); err == nil && j.Accepted != nil && j.Accepted.Pending {
+			jobs = append(jobs, j)
+			pending = append([]int{len(jobs) - 1}, pending...)
+		}
+	}
 	read, cancel := context.WithTimeout(ctx, acceptRead)
 	defer cancel()
 	skipped := ""
@@ -680,7 +690,7 @@ func (s *Service) Maintain(ctx context.Context) error {
 	s.acceptNext = skipped
 	s.mu.Unlock()
 	count := 0
-	for _, j := range jobs {
+	for _, j := range jobs[:batch] {
 		if ctx.Err() != nil || count >= 20 {
 			break
 		}
