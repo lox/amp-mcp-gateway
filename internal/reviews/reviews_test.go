@@ -233,7 +233,8 @@ func newGitHub(t *testing.T) (*fakeGitHub, *GitHub) {
 			}
 			var input map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&input)
-			if input["status"] == "completed" && f.rejectPublish != 0 {
+			concluding := input["conclusion"] != nil
+			if concluding && f.rejectPublish != 0 {
 				http.Error(w, "rejected", f.rejectPublish)
 				return
 			}
@@ -242,10 +243,10 @@ func newGitHub(t *testing.T) (*fakeGitHub, *GitHub) {
 			}
 			if input["status"] == "completed" {
 				f.finished++
-				if f.losePublish {
-					http.Error(w, "lost after write", 502)
-					return
-				}
+			}
+			if concluding && f.losePublish {
+				http.Error(w, "lost after write", 502)
+				return
 			}
 			write(f.checks[id])
 		case parts[2] == "check-suites":
@@ -2156,5 +2157,89 @@ func TestHistoryFilterMatchesExactlyBeyondLatestPage(t *testing.T) {
 	}
 	if got, _ := s.History(t.Context(), HistoryFilter{Repository: "lox/bridge"}); len(got) != 100 || got[0].Created != start.Add(time.Hour).UnixNano() {
 		t.Fatalf("not the newest 100: %d", len(got))
+	}
+}
+
+func TestOwnerAcceptsBlockingFindingsOnlyForCurrentHead(t *testing.T) {
+	f, gh := newGitHub(t)
+	s, _, _, _ := fixtureService(t, "user", &fakeAmp{}, gh, semaphore.NewWeighted(4))
+	a := fixtureApp(t, "lox")
+	if err := s.Save(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, s, a, fixturePull("lox/repo", 44), "one", "pull_request", "opened", nil)
+	if err := s.Step(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	j := history(t, s)[0]
+	if j.Conclusion != "failure" {
+		t.Fatalf("fixture: review not blocking: %s", j.Conclusion)
+	}
+	for _, reason := range []string{"  ", strings.Repeat("あ", MaxReason+1)} {
+		if !errors.Is(s.Accept(t.Context(), j.ID, "Lachlan", reason), ErrReason) {
+			t.Fatalf("accepted reason of %d characters", len([]rune(reason)))
+		}
+	}
+	// A rejected write releases the claim so the owner can try again.
+	f.mu.Lock()
+	f.rejectPublish = 422
+	f.mu.Unlock()
+	if s.Accept(t.Context(), j.ID, "Lachlan", "Known gap") == nil || history(t, s)[0].Accepted != nil {
+		t.Fatal("rejected acceptance was recorded")
+	}
+	f.mu.Lock()
+	f.rejectPublish = 0
+	f.mu.Unlock()
+	// A newer commit gets its own review; the old acceptance must not apply.
+	f.mu.Lock()
+	moved := f.pulls["lox/repo"]
+	moved.Head.SHA = strings.Repeat("d", 40)
+	f.pulls["lox/repo"] = moved
+	f.mu.Unlock()
+	if s.Accept(t.Context(), j.ID, "Lachlan", "Known gap") == nil {
+		t.Fatal("accepted a review the pull request has moved on from")
+	}
+	f.mu.Lock()
+	f.pulls["lox/repo"] = fixturePull("lox/repo", 44)
+	f.mu.Unlock()
+	if err := s.Accept(t.Context(), j.ID, "Lachlan", "Known gap"); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	check := f.checks[j.CheckID]
+	f.mu.Unlock()
+	output := check["output"].(map[string]any)
+	if check["conclusion"] != "neutral" || output["title"] != "Accepted by Lachlan: 1 blocking, 0 advisory issues" || !strings.Contains(output["summary"].(string), "Known gap") || output["annotations"] != nil {
+		t.Fatalf("check not passed with who and why, or annotations resent: %v", check)
+	}
+	if got := history(t, s)[0].Accepted; got == nil || got.By != "Lachlan" || got.Reason != "Known gap" {
+		t.Fatalf("acceptance not recorded: %+v", got)
+	}
+	if s.Accept(t.Context(), j.ID, "Lachlan", "Again") == nil {
+		t.Fatal("accepted twice")
+	}
+	// A rerun is a fresh review on the same check: it starts unaccepted, and
+	// an acceptance whose response is lost is kept rather than resent.
+	if err := s.Rerun(t.Context(), j.ID, "browser:rerun", false); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Step(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	rerun := history(t, s)[0]
+	if rerun.ID == j.ID || rerun.Conclusion != "failure" || rerun.Accepted != nil {
+		t.Fatalf("rerun inherited acceptance: %+v", rerun)
+	}
+	f.mu.Lock()
+	f.losePublish = true
+	f.mu.Unlock()
+	if s.Accept(t.Context(), rerun.ID, "Lachlan", "Still known") == nil {
+		t.Fatal("lost response reported as success")
+	}
+	f.mu.Lock()
+	conclusion := f.checks[rerun.CheckID]["conclusion"]
+	f.mu.Unlock()
+	if got := history(t, s)[0]; got.Accepted == nil || got.Accepted.Reason != "Still known" || conclusion != "neutral" {
+		t.Fatalf("applied acceptance not kept: %+v, check %v", got.Accepted, conclusion)
 	}
 }

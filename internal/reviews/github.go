@@ -307,6 +307,35 @@ func (g *githubSession) finish(ctx context.Context, j Job, conclusion, message s
 	return g.request(ctx, "PATCH", fmt.Sprintf("/check-runs/%d", j.CheckID), body, nil)
 }
 
+// accept passes the check without resending annotations: GitHub appends
+// them on every update, and the published findings stay on the lines.
+func (g *githubSession) accept(ctx context.Context, j Job, a *Acceptance) error {
+	blocking := 0
+	for _, f := range j.Result.Findings {
+		if severityRank(f.Severity) >= severityRank(j.FailOn) {
+			blocking++
+		}
+	}
+	output := map[string]any{
+		"title":   fmt.Sprintf("Accepted by %s: %d blocking, %d advisory issues", a.By, blocking, len(j.Result.Findings)-blocking),
+		"summary": fmt.Sprintf("%s accepted the blocking findings: %s\n\n%s", a.By, a.Reason, j.Result.Summary),
+	}
+	return g.request(ctx, "PATCH", fmt.Sprintf("/check-runs/%d", j.CheckID), map[string]any{"conclusion": "neutral", "output": output}, nil)
+}
+
+// check reads a review's GitHub check and confirms it is the one this
+// review created, so owner actions never change another check.
+func (g *githubSession) check(ctx context.Context, a App, j Job) (checkRun, error) {
+	var check checkRun
+	if err := g.request(ctx, "GET", fmt.Sprintf("/check-runs/%d", j.CheckID), nil, &check); err != nil {
+		return check, err
+	}
+	if check.ID != j.CheckID || check.ExternalID != j.ID || check.HeadSHA != j.HeadSHA || check.App.ID != a.AppID {
+		return check, errors.New("check does not belong to this review")
+	}
+	return check, nil
+}
+
 func (g *githubSession) link(ctx context.Context, j Job, id string) error {
 	return g.request(ctx, "PATCH", fmt.Sprintf("/check-runs/%d", j.CheckID), map[string]any{"details_url": "https://ampcode.com/threads/" + id}, nil)
 }

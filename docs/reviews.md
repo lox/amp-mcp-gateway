@@ -242,6 +242,14 @@ exact values; a dash means no reported usage, not zero. Refresh to update.
   use **Close GitHub check** on the failed or cancelled review: it reads the check
   and, only if GitHub still shows it in progress, closes it as cancelled without
   findings.
+- To merge despite blocking findings, use **Accept findings** on that review with
+  a short reason. It works only while the PR is still at the reviewed head: it
+  turns the check `neutral`, which passes a required check, and its title and
+  summary name who accepted the findings and why. The findings stay annotated on
+  their lines. A new commit gets a normal review, which must be accepted again if
+  it still blocks, and a rerun starts unaccepted. Only the integration's owner
+  can accept, as with reruns. The acceptance is saved before GitHub is updated;
+  if GitHub's answer is lost, the gateway reads the check back and never resends.
 - A restart, such as a deploy, or a lost stream leaves interrupted work unknown
   rather than cancelling it. Recovery can requeue pre-dispatch work,
   discover an already-created check, or confirm a completed publication by its

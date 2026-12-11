@@ -504,6 +504,12 @@
   @media (max-width: 700px) {
     :where(html.dashboard) .review-pending-row { grid-template-columns: 1fr; }
   }
+  :where(html.dashboard) .review-accept {
+    @apply flex flex-1 items-center gap-3 min-w-[280px];
+  }
+  :where(html.dashboard) .review-accept button {
+    @apply whitespace-nowrap;
+  }
   :where(html.dashboard) .review-save-bar {
     @apply sticky bottom-0 z-10 items-center mt-4 -mx-4 p-[12px_16px] bg-surface border-t border-divider;
     box-shadow: 0 -6px 16px rgb(21 36 67 / 0.06);
