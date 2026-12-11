@@ -4,7 +4,9 @@ import (
 	"crypto/rand"
 	"crypto/rsa"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
+	"html"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -13,6 +15,7 @@ import (
 	"time"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/reviews"
+	"ampcode.com/lox/amp-mcp-gateway/internal/store"
 	"ampcode.com/lox/amp-mcp-gateway/internal/upstream"
 	"golang.org/x/sync/semaphore"
 )
@@ -142,6 +145,73 @@ func TestReviewsBrowserAuthorizationAndSecretRetention(t *testing.T) {
 		if !tc.editing && !strings.Contains(body, `href="/integrations/reviews?new=1"`) {
 			t.Fatal("overview has no explicit add action")
 		}
+	}
+}
+
+func TestReviewRerunReturnsToPullHistory(t *testing.T) {
+	g, st, _ := fixture(t)
+	config := reviews.Configuration{Version: 2, Credentials: map[string]string{}, Integrations: map[string]reviews.Integration{
+		"app": {ID: "app", Enabled: true, Installations: []reviews.Installation{
+			{ID: 11, OwnerID: 22, Owner: "lox", Repositories: []reviews.Repository{{ID: 33, Name: "lox/repo", Project: "lox/repo", Enabled: true}}},
+		}},
+	}}
+	raw, err := json.Marshal(config)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.SaveToken(t.Context(), "reviews/config/v1", raw); err != nil {
+		t.Fatal(err)
+	}
+	g.Reviews, err = reviews.New(t.Context(), g.cfg.AmpUserID, st, reviews.CLI{Binary: "/nonexistent"}, &reviews.GitHub{}, semaphore.NewWeighted(4))
+	if err != nil {
+		t.Fatal(err)
+	}
+	j := reviews.Job{ID: "cancelled-review", App: "app", OwnerID: g.cfg.AmpUserID, InstallationID: 11, RepositoryID: 33,
+		Repository: "lox/repo", Number: 119, Status: "cancelled", Delivery: "original", Created: time.Now().Add(-time.Hour).UnixNano(),
+		BaseSHA: strings.Repeat("a", 40), HeadSHA: strings.Repeat("b", 40), Context: reviews.Context{Title: "A change", BaseRef: "main", HeadRef: "feature"}}
+	// A different repository's PR with the same number must not appear after redirect.
+	other := j
+	other.ID, other.Delivery, other.Repository, other.RepositoryID = "other-review", "other", "acme/repo", 44
+	for _, job := range []reviews.Job{j, other} {
+		raw, err = json.Marshal(job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.InsertReview(t.Context(), store.ReviewRecord{ID: job.ID, Scope: job.App, Delivery: job.Delivery,
+			Head: digest([]any{job.RepositoryID, job.Number, job.HeadSHA}), Pull: digest([]any{job.RepositoryID, job.Number}),
+			Status: job.Status, Created: job.Created, Payload: raw}, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, st)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, cookie := adminUI(t, g, m)
+	w := formRequest(h, cookie, "GET", "/integrations/reviews?status=cancelled", nil)
+	// Follow the rendered form, as a browser would, rather than constructing its URL.
+	_, action, ok := strings.Cut(w.Body.String(), `action="/integrations/reviews/`+j.ID+`/rerun`)
+	if !ok {
+		t.Fatal("cancelled review has no rerun action")
+	}
+	suffix, _, _ := strings.Cut(action, `"`)
+	w = formRequest(h, cookie, "POST", "/integrations/reviews/"+j.ID+"/rerun"+html.UnescapeString(suffix), nil)
+	want := "/integrations/reviews?pr=119&repo=lox%2Frepo#review-history"
+	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != want {
+		t.Fatalf("rerun redirect: %d %q, want %q", w.Code, w.Header().Get("Location"), want)
+	}
+	redirect, err := url.Parse(w.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Browsers retain the fragment locally; it is not part of the HTTP request.
+	w = formRequest(h, cookie, "GET", redirect.RequestURI(), nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `id="review-history"`) || !strings.Contains(w.Body.String(), "2 matching reviews") {
+		t.Fatalf("rerun history did not show both attempts: %d %s", w.Code, w.Body.String())
+	}
+	jobs, err := g.Reviews.History(t.Context(), reviews.HistoryFilter{Repository: "lox/repo", Number: 119})
+	if err != nil || len(jobs) != 2 || jobs[0].Status != "queued" || jobs[0].Context != j.Context {
+		t.Fatalf("rerun did not queue the frozen review: %+v, %v", jobs, err)
 	}
 }
 

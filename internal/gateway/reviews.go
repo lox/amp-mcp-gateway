@@ -264,7 +264,13 @@ func (g *Gateway) registerReviews(mux *http.ServeMux) {
 			g.renderReviews(w, r, message, nil, nil)
 			return
 		}
-		http.Redirect(w, r, "/integrations/reviews", http.StatusSeeOther)
+		destination := "/integrations/reviews"
+		if repo, pr := r.URL.Query().Get("repo"), r.URL.Query().Get("pr"); repo != "" && pr != "" {
+			// Presentation only: actions still use the stored job and its authorization.
+			// Do not retain a status filter that would hide the new attempt.
+			destination += "?" + url.Values{"repo": {repo}, "pr": {pr}}.Encode() + "#review-history"
+		}
+		http.Redirect(w, r, destination, http.StatusSeeOther)
 	})
 }
 
