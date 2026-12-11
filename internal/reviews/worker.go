@@ -645,6 +645,9 @@ func (s *Service) Maintain(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	// A slow GitHub must not hold up the rest of maintenance.
+	read, cancel := context.WithTimeout(ctx, acceptRead)
+	defer cancel()
 	count := 0
 	for _, j := range jobs {
 		if ctx.Err() != nil || count >= 20 {
@@ -655,7 +658,7 @@ func (s *Service) Maintain(ctx context.Context) error {
 		}
 		count++
 		if j.Accepted != nil && j.Accepted.Pending {
-			if err := s.checkAcceptance(ctx, j); err != nil {
+			if err := s.checkAcceptance(ctx, read, j); err != nil {
 				return err
 			}
 			if j, err = s.get(ctx, j.ID); err != nil {
@@ -858,8 +861,8 @@ func (s *Service) Accept(ctx context.Context, id, by, reason string) error {
 	}
 }
 
-// acceptWrite bounds the one acceptance write and acceptRead each later read
-// of its check. acceptSettle is how long after the claim a check still
+// acceptWrite bounds the one acceptance write and acceptRead all of one
+// maintenance pass's reads of pending acceptances' checks. acceptSettle is how long after the claim a check still
 // failing proves the write was lost; a variable only so tests can shorten it.
 const (
 	acceptWrite = 30 * time.Second
@@ -895,24 +898,23 @@ func (s *Service) settleAcceptance(ctx context.Context, id string, claimed int64
 // checkAcceptance reads a pending acceptance's check: a neutral check
 // confirms it, and a failing one read after the settle period releases it
 // so the owner can try again. Unreadable checks stay pending.
-func (s *Service) checkAcceptance(ctx context.Context, j Job) error {
+// read limits only the GitHub calls, sharing one budget across a maintenance
+// pass; the local settlement uses ctx, so a spent budget never fails it.
+func (s *Service) checkAcceptance(ctx, read context.Context, j Job) error {
 	s.mu.Lock()
 	a, ok := s.config.ownsCheck(j)
 	s.mu.Unlock()
-	if !ok {
+	if !ok || read.Err() != nil {
 		return nil
 	}
-	// A slow GitHub must not hold up the rest of maintenance.
-	ctx, cancel := context.WithTimeout(ctx, acceptRead)
-	defer cancel()
-	gh, err := s.github.session(ctx, a, j.Repository)
+	gh, err := s.github.session(read, a, j.Repository)
 	if err != nil {
 		return nil
 	}
 	// Only a read that started after the settle period can prove a lost
 	// write: an earlier read may predate a write that landed since.
 	settled := time.Since(time.Unix(j.Accepted.At, 0)) >= acceptSettle
-	check, err := gh.check(ctx, a, j)
+	check, err := gh.check(read, a, j)
 	switch {
 	case err != nil:
 		return nil
