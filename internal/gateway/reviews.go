@@ -17,12 +17,11 @@ import (
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/browserauth"
 	"ampcode.com/lox/amp-mcp-gateway/internal/reviews"
+	"ampcode.com/lox/amp-mcp-gateway/internal/store"
 )
 
 //go:embed reviews.html
 var reviewsHTML string
-
-var reviewStatuses = []string{"queued", "running", "succeeded", "failed", "cancelled", "unknown"}
 
 var reviewTemplateFuncs = template.FuncMap{
 	"severities":       func() []string { return []string{"critical", "high", "medium", "low"} },
@@ -437,7 +436,7 @@ func (g *Gateway) renderReviews(w http.ResponseWriter, r *http.Request, message 
 	if n, err := strconv.Atoi(strings.TrimPrefix(strings.TrimSpace(query.Get("pr")), "#")); err == nil && n > 0 {
 		filter.Number = n
 	}
-	if status := query.Get("status"); slices.Contains(reviewStatuses, status) {
+	if status := query.Get("status"); slices.Contains(store.ReviewStatuses, status) {
 		filter.Status = status
 	}
 	jobs, err := g.Reviews.History(r.Context(), filter)
@@ -484,7 +483,7 @@ func (g *Gateway) renderReviews(w http.ResponseWriter, r *http.Request, message 
 		"ReviewInstallations": installations, "ReviewRepositories": repositories, "ReviewEnabledRepositories": enabled, "ReviewCredentials": credentials,
 		"ReviewInstallationTemplate": reviewInstallationView{Index: "__i__"}, "ReviewRepositoryTemplate": reviewRepositoryView{Index: "__r__", Repository: reviews.Repository{Name: "__name__"}},
 		"ReviewPending": g.Reviews.Pending(selected.ID), "ReviewUnsaved": values != nil, "ReviewPendingCounts": pendingCounts,
-		"ReviewJobs": jobs, "ReviewFilter": filter, "ReviewRefresh": template.URL(refreshURL), "ReviewFilterRepositories": filterRepositories, "ReviewStatuses": reviewStatuses, "ReviewUsage": usage, "ReviewWebhook": strings.TrimRight(g.cfg.BaseURL, "/") + "/webhooks/reviews/" + g.Reviews.Route() + "/", "Error": message, "Saved": r.URL.Query().Get("saved") == "1", "ReviewDemo": g.cfg.Demo})
+		"ReviewJobs": jobs, "ReviewFilter": filter, "ReviewRefresh": template.URL(refreshURL), "ReviewFilterRepositories": filterRepositories, "ReviewStatuses": store.ReviewStatuses, "ReviewUsage": usage, "ReviewWebhook": strings.TrimRight(g.cfg.BaseURL, "/") + "/webhooks/reviews/" + g.Reviews.Route() + "/", "Error": message, "Saved": r.URL.Query().Get("saved") == "1", "ReviewDemo": g.cfg.Demo})
 }
 
 func (g *Gateway) saveReviews(w http.ResponseWriter, r *http.Request) {

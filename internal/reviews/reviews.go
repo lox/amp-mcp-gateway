@@ -188,18 +188,38 @@ func (j Job) pullKey() string { return hash([]any{j.RepositoryID, j.Number}) }
 
 func (j Job) record() store.ReviewRecord {
 	b, _ := json.Marshal(j)
-	pending := j.Status != "queued" && j.Status != "running" && slices.ContainsFunc(j.Threads, func(t Thread) bool { return !t.Archived || t.Usage == nil && t.UsageError == "" })
+	pending := j.Status != store.ReviewQueued && j.Status != store.ReviewRunning && slices.ContainsFunc(j.Threads, func(t Thread) bool { return !t.Archived || t.Usage == nil && t.UsageError == "" })
 	return store.ReviewRecord{ID: j.ID, Scope: j.App, Delivery: j.Delivery, Head: j.headKey(), Pull: j.pullKey(), Status: j.Status, Created: j.Created, Revision: j.Revision, Payload: b, Cleanup: pending, MaintenanceAt: j.CleanupAt}
 }
 
-func decode(r store.ReviewRecord) (Job, error) {
+// decode opens a stored review, refusing one whose identity or owner does
+// not match its record and this account.
+func (s *Service) decode(r store.ReviewRecord) (Job, error) {
 	var j Job
 	err := json.Unmarshal(r.Payload, &j)
 	if err == nil && (j.ID != r.ID || j.App != r.Scope || j.headKey() != r.Head || j.pullKey() != r.Pull) {
 		err = errors.New("review identity mismatch")
 	}
+	if err == nil && j.OwnerID != s.owner {
+		err = errors.New("review owner mismatch")
+	}
 	j.Status, j.Revision = r.Status, r.Revision
 	return j, err
+}
+
+func (s *Service) decodeAll(records []store.ReviewRecord, err error) ([]Job, error) {
+	if err != nil {
+		return nil, err
+	}
+	jobs := make([]Job, 0, len(records))
+	for _, r := range records {
+		j, err := s.decode(r)
+		if err != nil {
+			return nil, err
+		}
+		jobs = append(jobs, j)
+	}
+	return jobs, nil
 }
 
 // accountReviews is how many reviews one account runs at once, regardless of
@@ -267,9 +287,10 @@ func validRepository(repo string) bool {
 	return ok && namePattern.MatchString(owner) && namePattern.MatchString(name) && name != "." && name != ".."
 }
 
+// authorized applies the configuration's authorizes rule to this account's review.
 func (s *Service) authorized(j Job) (App, bool) {
-	a, ok := s.config.resolve(j.App, j.InstallationID, j.Repository)
-	return a, ok && j.OwnerID == s.owner && a.Enabled && a.RepositoryID == j.RepositoryID && a.binding() == j.Binding
+	a, ok := s.config.authorizes(j)
+	return a, ok && j.OwnerID == s.owner
 }
 
 func (s *Service) update(ctx context.Context, j *Job) error {
@@ -298,12 +319,9 @@ func (s *Service) History(ctx context.Context, f HistoryFilter) ([]Job, error) {
 	newer := func(a, b Job) int { return cmp.Or(cmp.Compare(b.Created, a.Created), strings.Compare(b.ID, a.ID)) }
 	jobs := make([]Job, 0, 101)
 	err := s.store.VisitReviews(ctx, 0, math.MaxInt64, func(r store.ReviewRecord) error {
-		j, err := decode(r)
+		j, err := s.decode(r)
 		if err != nil {
 			return err
-		}
-		if j.OwnerID != s.owner {
-			return errors.New("review owner mismatch")
 		}
 		if (f.Status == "" || j.Status == f.Status) && (f.Repository == "" || j.Repository == f.Repository) && (f.Number == 0 || j.Number == f.Number) {
 			i, _ := slices.BinarySearchFunc(jobs, j, newer)
@@ -317,29 +335,14 @@ func (s *Service) History(ctx context.Context, f HistoryFilter) ([]Job, error) {
 }
 
 func (s *Service) list(ctx context.Context, status string, limit int) ([]Job, error) {
-	records, err := s.store.Reviews(ctx, status, 0, limit)
-	if err != nil {
-		return nil, err
-	}
-	var jobs []Job
-	for _, r := range records {
-		j, err := decode(r)
-		if err != nil {
-			return nil, err
-		}
-		if j.OwnerID != s.owner {
-			return nil, errors.New("review owner mismatch")
-		}
-		jobs = append(jobs, j)
-	}
-	return jobs, nil
+	return s.decodeAll(s.store.Reviews(ctx, status, 0, limit))
 }
 
 // Blocker returns the unresolved outcome that pauses this account's queue,
 // or nil. An unknown launch may still be spending credits remotely, so a
 // disconnected account must not accumulate orbs by moving on to other PRs.
 func (s *Service) Blocker(ctx context.Context) (*Job, error) {
-	unknown, err := s.list(ctx, "unknown", 1)
+	unknown, err := s.list(ctx, store.ReviewUnknown, 1)
 	if err != nil || len(unknown) == 0 {
 		return nil, err
 	}
@@ -359,17 +362,13 @@ func (s *Service) get(ctx context.Context, id string) (Job, error) {
 	if err != nil {
 		return Job{}, err
 	}
-	j, err := decode(r)
-	if err == nil && j.OwnerID != s.owner {
-		err = errors.New("review owner mismatch")
-	}
-	return j, err
+	return s.decode(r)
 }
 
 func (s *Service) enqueue(ctx context.Context, a App, j Job, missing bool) error {
 	j.ID, j.App, j.OwnerID, j.Binding = rand.Text(), a.ID, s.owner, a.binding()
 	j.InstallationID, j.Project = a.InstallationID, a.Projects[strings.ToLower(j.Repository)]
-	j.Status, j.Created, j.Revision = "queued", time.Now().UnixNano(), 1
+	j.Status, j.Created, j.Revision = store.ReviewQueued, time.Now().UnixNano(), 1
 	j.FailOn, j.Visibility, j.TimeoutMinutes = a.FailOn, a.Visibility, a.TimeoutMinutes
 	j.ExecutionBinding = hash(a.AmpKey)
 	j.ExecutionCredential = a.ExecutionCredential
@@ -387,17 +386,17 @@ func (s *Service) enqueue(ctx context.Context, a App, j Job, missing bool) error
 // previous returns the pull request's latest successful review when it
 // reviewed another head.
 func (s *Service) previous(ctx context.Context, j Job) (*Previous, error) {
-	records, err := s.store.PullReviews(ctx, j.App, j.pullKey(), "succeeded", 1)
+	records, err := s.store.PullReviews(ctx, j.App, j.pullKey(), store.ReviewSucceeded, 1)
 	if err != nil || len(records) == 0 {
 		return nil, err
 	}
-	old, err := decode(records[0])
+	old, err := s.decode(records[0])
 	if err != nil {
 		return nil, err
 	}
 	// An unchanged head (reopened, ready for review) has no interdiff;
 	// an older head's findings would drop the latest review's.
-	if old.OwnerID != s.owner || old.Result == nil || old.HeadSHA == j.HeadSHA || !shaPattern.MatchString(old.HeadSHA) {
+	if old.Result == nil || old.HeadSHA == j.HeadSHA || !shaPattern.MatchString(old.HeadSHA) {
 		return nil, nil
 	}
 	return &Previous{HeadSHA: old.HeadSHA, Findings: old.Result.Findings}, nil
@@ -420,18 +419,18 @@ func (s *Service) rerun(ctx context.Context, id, delivery string, ack bool, chec
 	if err != nil {
 		return err
 	}
-	a, ok := s.config.resolve(j.App, j.InstallationID, j.Repository)
-	if !ok || !a.Enabled || a.RepositoryID != j.RepositoryID || (app != "" && (app != j.App || checkID != j.CheckID)) {
+	a, ok := s.config.admits(j)
+	if !ok || (app != "" && (app != j.App || checkID != j.CheckID)) {
 		return errors.New("review not authorized")
 	}
 	if !validJob(j) {
 		return errors.New("historical review lacks frozen PR context; request a new review from the current PR instead")
 	}
-	if j.Status == "queued" || j.Status == "running" || j.Status == "cancelling" || j.Status == "unknown" && !ack {
+	if j.Status == store.ReviewQueued || j.Status == store.ReviewRunning || j.Status == store.ReviewUnknown && !ack {
 		return errors.New("review is active or its outcome needs operator acknowledgement")
 	}
-	if j.Status == "unknown" {
-		j.Status, j.Error, j.Completed = "cancelled", "Owner acknowledged external outcome before rerun", time.Now().Unix()
+	if j.Status == store.ReviewUnknown {
+		j.Status, j.Error, j.Completed = store.ReviewCancelled, "Owner acknowledged external outcome before rerun", time.Now().Unix()
 		if err := s.update(ctx, &j); err != nil {
 			return err
 		}

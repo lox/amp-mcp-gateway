@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/reviews"
+	"ampcode.com/lox/amp-mcp-gateway/internal/store"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -106,8 +107,8 @@ func (g *Gateway) registerReviewTools(s *mcp.Server) {
 		if g.Reviews == nil {
 			return nil, nil, errors.New("reviews unavailable")
 		}
-		if in.Status != "" && !slices.Contains(reviewStatuses, in.Status) {
-			return nil, nil, errors.New("status must be one of " + strings.Join(reviewStatuses, ", "))
+		if in.Status != "" && !slices.Contains(store.ReviewStatuses, in.Status) {
+			return nil, nil, errors.New("status must be one of " + strings.Join(store.ReviewStatuses, ", "))
 		}
 		jobs, err := g.Reviews.History(ctx, reviews.HistoryFilter{Repository: in.Repository, Number: in.Number, Status: in.Status})
 		if err != nil {

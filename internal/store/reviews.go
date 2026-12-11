@@ -15,6 +15,20 @@ type ReviewRecord struct {
 	MaintenanceAt                           int64
 }
 
+// Review statuses. Queued and running reviews are active; an unknown outcome
+// pauses its account until recovery or the owner resolves it.
+const (
+	ReviewQueued    = "queued"
+	ReviewRunning   = "running"
+	ReviewSucceeded = "succeeded"
+	ReviewFailed    = "failed"
+	ReviewCancelled = "cancelled"
+	ReviewUnknown   = "unknown"
+)
+
+// ReviewStatuses lists every review status, active first.
+var ReviewStatuses = []string{ReviewQueued, ReviewRunning, ReviewSucceeded, ReviewFailed, ReviewCancelled, ReviewUnknown}
+
 // ErrReviewConflict means a delivery/head already exists or a worker lost its claim.
 var ErrReviewConflict = errors.New("review already exists or changed")
 
@@ -43,7 +57,7 @@ func (s *Store) InsertReview(ctx context.Context, r ReviewRecord, missing bool) 
 	}
 	defer tx.Rollback()
 	var count int
-	query := `SELECT count(*) FROM reviews WHERE scope=? AND (delivery=? OR (head=? AND status IN ('queued','running','cancelling','unknown')))`
+	query := `SELECT count(*) FROM reviews WHERE scope=? AND (delivery=? OR (head=? AND status IN ('queued','running','unknown')))`
 	if missing {
 		query = `SELECT count(*) FROM reviews WHERE scope=? AND (delivery=? OR head=?)`
 	}
@@ -53,8 +67,8 @@ func (s *Store) InsertReview(ctx context.Context, r ReviewRecord, missing bool) 
 	if count != 0 {
 		return ErrReviewConflict
 	}
-	if r.Status == "queued" || r.Status == "running" || r.Status == "cancelling" {
-		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM reviews WHERE status IN ('queued','running','cancelling')`).Scan(&count); err != nil {
+	if r.Status == ReviewQueued || r.Status == ReviewRunning {
+		if err = tx.QueryRowContext(ctx, `SELECT count(*) FROM reviews WHERE status IN ('queued','running')`).Scan(&count); err != nil {
 			return err
 		}
 		if count >= 100 {
@@ -68,37 +82,35 @@ func (s *Store) InsertReview(ctx context.Context, r ReviewRecord, missing bool) 
 	return tx.Commit()
 }
 
+const reviewColumns = `id,scope,delivery,head,pull,status,revision,created,payload`
+
 // Reviews returns a bounded page, newest first. An empty status lists all states.
 func (s *Store) Reviews(ctx context.Context, status string, before int64, limit int) ([]ReviewRecord, error) {
-	if limit < 1 || limit > 1000 {
-		return nil, errors.New("invalid review page size")
-	}
-	query := `SELECT id,scope,delivery,head,pull,status,revision,created,payload FROM reviews WHERE (?='' OR status=?) AND (?=0 OR created<?) ORDER BY created DESC,id DESC LIMIT ?`
-	args := []any{status, status, before, before, limit}
-	if status == "maintenance" {
-		query = `SELECT id,scope,delivery,head,pull,status,revision,created,payload FROM reviews WHERE cleanup=1 OR status='unknown' ORDER BY maintenance_at,created,id LIMIT ?`
-		args = []any{limit}
-	}
-	rows, err := s.db.QueryContext(ctx, query, args...)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	var records []ReviewRecord
-	for rows.Next() {
-		r, err := s.scanReview(rows)
-		if err != nil {
-			return nil, err
-		}
-		records = append(records, r)
-	}
-	return records, rows.Err()
+	return s.queryReviews(ctx, limit, `SELECT `+reviewColumns+` FROM reviews WHERE (?='' OR status=?) AND (?=0 OR created<?) ORDER BY created DESC,id DESC LIMIT ?`, status, status, before, before, limit)
+}
+
+// QueuedReviews returns queued reviews oldest first, the order they run in.
+func (s *Store) QueuedReviews(ctx context.Context, limit int) ([]ReviewRecord, error) {
+	return s.queryReviews(ctx, limit, `SELECT `+reviewColumns+` FROM reviews WHERE status='queued' ORDER BY created,id LIMIT ?`, limit)
+}
+
+// MaintenanceReviews returns reviews with cleanup pending or an unknown
+// outcome, least recently maintained first.
+func (s *Store) MaintenanceReviews(ctx context.Context, limit int) ([]ReviewRecord, error) {
+	return s.queryReviews(ctx, limit, `SELECT `+reviewColumns+` FROM reviews WHERE cleanup=1 OR status='unknown' ORDER BY maintenance_at,created,id LIMIT ?`, limit)
 }
 
 // PullReviews returns one App's latest snapshots for a pull request in one
 // status, newest first.
 func (s *Store) PullReviews(ctx context.Context, scope, pull, status string, limit int) ([]ReviewRecord, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,scope,delivery,head,pull,status,revision,created,payload FROM reviews WHERE scope=? AND pull=? AND status=? ORDER BY created DESC,id DESC LIMIT ?`, scope, pull, status, limit)
+	return s.queryReviews(ctx, limit, `SELECT `+reviewColumns+` FROM reviews WHERE scope=? AND pull=? AND status=? ORDER BY created DESC,id DESC LIMIT ?`, scope, pull, status, limit)
+}
+
+func (s *Store) queryReviews(ctx context.Context, limit int, query string, args ...any) ([]ReviewRecord, error) {
+	if limit < 1 || limit > 1000 {
+		return nil, errors.New("invalid review page size")
+	}
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -135,13 +147,13 @@ func (s *Store) ReviewCounts(ctx context.Context) (map[string]int, error) {
 
 // Review retrieves one snapshot, including its revision fence.
 func (s *Store) Review(ctx context.Context, id string) (ReviewRecord, error) {
-	return s.scanReview(s.db.QueryRowContext(ctx, `SELECT id,scope,delivery,head,pull,status,revision,created,payload FROM reviews WHERE id=?`, id))
+	return s.scanReview(s.db.QueryRowContext(ctx, `SELECT `+reviewColumns+` FROM reviews WHERE id=?`, id))
 }
 
 // VisitReviews reads a creation-time window from one snapshot without retaining
 // all decrypted payloads in memory. The visitor must not write to the store.
 func (s *Store) VisitReviews(ctx context.Context, since, until int64, visit func(ReviewRecord) error) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,scope,delivery,head,pull,status,revision,created,payload FROM reviews WHERE created>=? AND created<?`, since, until)
+	rows, err := s.db.QueryContext(ctx, `SELECT `+reviewColumns+` FROM reviews WHERE created>=? AND created<?`, since, until)
 	if err != nil {
 		return err
 	}
@@ -183,6 +195,6 @@ func (s *Store) UpdateReview(ctx context.Context, r ReviewRecord) error {
 // RecoverReviews never replays an ambiguous external write after a crash.
 // The service can recover known checks/threads from their persisted snapshots.
 func (s *Store) RecoverReviews(ctx context.Context) error {
-	_, err := s.db.ExecContext(ctx, `UPDATE reviews SET status='unknown',revision=revision+1 WHERE status IN ('running','cancelling')`)
+	_, err := s.db.ExecContext(ctx, `UPDATE reviews SET status='unknown',revision=revision+1 WHERE status='running'`)
 	return err
 }
