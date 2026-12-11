@@ -99,6 +99,9 @@ func run() error {
 	return nil
 }
 
+// shutdownGrace is how long the CLI may keep running after its terminal result.
+const shutdownGrace = 10 * time.Second
+
 // execute runs the Amp CLI locally in the checkout: the benchmark container is
 // the sandbox, and it has no GitHub access an orb could clone from.
 func execute(ctx context.Context, repo, prompt string) (string, error) {
@@ -138,6 +141,12 @@ func execute(ctx context.Context, repo, prompt string) (string, error) {
 		return "", fmt.Errorf("could not start Amp CLI: %w", err)
 	}
 	var result string
+	var done *time.Timer // set once a terminal result arrives
+	defer func() {
+		if done != nil {
+			done.Stop()
+		}
+	}()
 	outcome := errors.New("Amp stream ended without a result")
 	scanner := bufio.NewScanner(stdout)
 	scanner.Buffer(make([]byte, 4096), 8<<20)
@@ -167,8 +176,24 @@ func execute(ctx context.Context, repo, prompt string) (string, error) {
 		case m.Type == "result":
 			result, outcome = m.Result, nil
 		}
+		// After the terminal result, give the CLI a short grace period to
+		// exit, then stop it and close the pipe, so neither it nor a plugin
+		// child that inherited stdout holds the review until its deadline.
+		if m.Type == "result" && done == nil {
+			done = time.AfterFunc(shutdownGrace, func() {
+				_ = cmd.Process.Signal(syscall.SIGTERM)
+				_ = stdout.Close()
+			})
+		}
 	}
-	if err := cmd.Wait(); err != nil && outcome == nil {
+	err = cmd.Wait()
+	if done != nil {
+		// The result is complete; an exit forced by the shutdown above
+		// must not discard it.
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agent: Amp CLI after result: %v\n", err)
+		}
+	} else if err != nil && outcome == nil {
 		outcome = fmt.Errorf("Amp CLI: %w", err)
 	}
 	return result, outcome

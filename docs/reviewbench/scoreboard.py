@@ -1,8 +1,7 @@
 """Model scoreboard for reviewbot-v1 on the 25 ReviewBench test PRs.
 
 Usage:
-  python3 -I scoreboard.py snapshot   # copy scoring/timing/usage from $RB_RUNS (/tmp/rbruns) and the
-                                      # golden sets from $RB_SRC/golden into ./data
+  python3 -I scoreboard.py snapshot   # copy scoring/timing/usage from $RB_RUNS (/tmp/rbruns) into ./data
   python3 -I scoreboard.py            # print the Markdown tables from ./data
 
 Each run needs data/<tag>/scoring/results.json and results.details.json (ReviewBench
@@ -10,13 +9,13 @@ judge output, claude-sonnet-5). timing.txt ("<pr index> <exit> <seconds>" per at
 from run.sh) and usage.txt ("<thread> Cost: $x", from usage.sh) are optional.
 data/golden holds ReviewBench's golden sets for these PRs (MIT, review-bench/ReviewBench),
 which give each covered golden index its own severity and true/false-positive label.
+run.sh judges against these saved copies, so indices stay valid if upstream edits its own.
 To add a model: build.sh, run.sh, usage.sh, add a RUNS row, snapshot.
 """
 import json, os, shutil, statistics, sys
 
 DATA = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
 SRC = os.environ.get("RB_RUNS", "/tmp/rbruns")
-GOLDEN_SRC = os.path.join(os.environ.get("RB_SRC", "/tmp/rbsrc"), "golden")
 
 # tag, label, timing/usage dir (None = same tag), usable reviews (recorded at run time), production billing
 RUNS = [
@@ -46,9 +45,6 @@ def snapshot():
             src = os.path.join(SRC, tag, rel)
             if os.path.exists(src):
                 shutil.copy(src, os.path.join(dst, rel))
-    os.makedirs(os.path.join(DATA, "golden"), exist_ok=True)
-    for pr in load(BASE)[1]:
-        shutil.copy(os.path.join(GOLDEN_SRC, pr + ".json"), os.path.join(DATA, "golden", pr + ".json"))
     print("snapshot written to", DATA)
 
 

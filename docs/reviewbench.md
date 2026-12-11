@@ -57,6 +57,17 @@ python3 -I docs/reviewbench/scoreboard.py snapshot && python3 -I docs/reviewbenc
 One round of 25 PRs has 35 high and 128 medium golden issues, so high-severity
 recall differences below about 15 points are noise.
 
+`run.sh` judges only when all 25 PRs have valid findings, and judges against the
+saved golden sets in `data/golden`. To score a review that keeps failing as zero
+findings, give it an empty findings file and rerun.
+
+Known gap: `try-agent.sh` does not enforce the portal's egress allowlist, so a
+local reviewer could reach the PRs' public discussion. Every scoreboard run so far
+ran this way, so compare them with each other, not with leaderboard entries. Even
+under the portal, Amp's own web tools run server-side behind the allowed
+`ampcode.com` host. Run a scored model under a provider-only egress policy before
+comparing it with the leaderboard.
+
 ## Register
 
 Known gap: the adapter runs the Amp CLI, with tools allowed, in the untrusted
