@@ -46,7 +46,7 @@ and ordinary clones skip it (`.lfsconfig`), so CI and review checkouts stay smal
 To add a model (spends Amp credits):
 
 ```sh
-git lfs pull --include="docs/reviewbench/data/**"
+git lfs pull --include="docs/reviewbench/data/**" --exclude=""
 docs/reviewbench/build.sh <tag> <provider/model> <effort>
 RB_SRC=<ReviewBench clone> docs/reviewbench/run.sh <tag> 4
 docs/reviewbench/usage.sh <tag>
