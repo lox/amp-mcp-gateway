@@ -155,6 +155,10 @@ var ErrReason = errors.New("accepting findings needs a reason")
 type Acceptance struct {
 	By, Reason string
 	At         int64
+	// Pending means the check update was claimed but GitHub has not yet
+	// confirmed it. Maintenance settles it by reading the check, never by
+	// sending the update again.
+	Pending bool `json:",omitempty"`
 }
 
 // Previous holds an earlier review's head and published findings.
@@ -243,6 +247,7 @@ func (j Job) pullKey() string { return hash([]any{j.RepositoryID, j.Number}) }
 func (j Job) record() store.ReviewRecord {
 	b, _ := json.Marshal(j)
 	pending := j.Status != store.ReviewQueued && j.Status != store.ReviewRunning && slices.ContainsFunc(j.Threads, func(t Thread) bool { return !t.Archived || t.Usage == nil && t.UsageError == "" })
+	pending = pending || j.Accepted != nil && j.Accepted.Pending
 	return store.ReviewRecord{ID: j.ID, Scope: j.App, Delivery: j.Delivery, Head: j.headKey(), Pull: j.pullKey(), Status: j.Status, Created: j.Created, Revision: j.Revision, Payload: b, Cleanup: pending, MaintenanceAt: j.CleanupAt}
 }
 

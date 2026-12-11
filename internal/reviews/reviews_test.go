@@ -119,6 +119,8 @@ type fakeGitHub struct {
 	bigFile int
 	// onToken runs on each installation token request; true fails it with a 503.
 	onToken func() bool
+	// onConclude runs, unlocked, before each check update with a conclusion.
+	onConclude func()
 	// suitePadding lists this many other Apps' checks before ours in a suite.
 	suitePadding int
 }
@@ -234,6 +236,11 @@ func newGitHub(t *testing.T) (*fakeGitHub, *GitHub) {
 			var input map[string]any
 			_ = json.NewDecoder(r.Body).Decode(&input)
 			concluding := input["conclusion"] != nil
+			if hook := f.onConclude; concluding && hook != nil {
+				f.mu.Unlock()
+				hook()
+				f.mu.Lock()
+			}
 			if concluding && f.rejectPublish != 0 {
 				http.Error(w, "rejected", f.rejectPublish)
 				return
@@ -2499,8 +2506,74 @@ func TestOwnerAcceptsBlockingFindingsOnlyForCurrentHead(t *testing.T) {
 	f.mu.Lock()
 	conclusion := f.checks[rerun.CheckID]["conclusion"]
 	f.mu.Unlock()
-	if got := history(t, s)[0]; got.Accepted == nil || got.Accepted.Reason != "Still known" || conclusion != "neutral" {
-		t.Fatalf("applied acceptance not kept: %+v, check %v", got.Accepted, conclusion)
+	if got := history(t, s)[0]; got.Accepted == nil || !got.Accepted.Pending || got.Accepted.Reason != "Still known" || conclusion != "neutral" {
+		t.Fatalf("applied acceptance not kept as pending: %+v, check %v", got.Accepted, conclusion)
+	}
+	f.mu.Lock()
+	f.losePublish = false
+	f.mu.Unlock()
+	if err := s.Maintain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := history(t, s)[0].Accepted; got == nil || got.Pending {
+		t.Fatalf("neutral check did not confirm the acceptance: %+v", got)
+	}
+
+	// An ambiguous failure that did not apply keeps the claim, so a late
+	// write cannot race a second reason, until the check is long settled.
+	fresh := func() Job {
+		t.Helper()
+		if err := s.Rerun(t.Context(), history(t, s)[0].ID, "browser:"+rand.Text(), false); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Step(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		return history(t, s)[0]
+	}
+	ambiguous := fresh()
+	f.mu.Lock()
+	f.rejectPublish = 502
+	f.mu.Unlock()
+	if s.Accept(t.Context(), ambiguous.ID, "Lachlan", "First") == nil {
+		t.Fatal("ambiguous write reported as success")
+	}
+	f.mu.Lock()
+	f.rejectPublish = 0
+	f.mu.Unlock()
+	if err := s.Maintain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := history(t, s)[0].Accepted; got == nil || !got.Pending || s.Accept(t.Context(), ambiguous.ID, "Lachlan", "Second") == nil {
+		t.Fatalf("ambiguous acceptance released before the check settled: %+v", got)
+	}
+	settle := acceptSettle
+	acceptSettle = 0
+	t.Cleanup(func() { acceptSettle = settle })
+	if err := s.Maintain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if got := history(t, s)[0].Accepted; got != nil {
+		t.Fatalf("lost acceptance not released once the check settled: %+v", got)
+	}
+	f.mu.Lock()
+	conclusion = f.checks[ambiguous.CheckID]["conclusion"]
+	f.mu.Unlock()
+	if conclusion != "failure" {
+		t.Fatalf("settling resent the acceptance: %v", conclusion)
+	}
+
+	// A browser that disconnects mid-write still completes the acceptance.
+	ctx, cancel := context.WithCancel(t.Context())
+	f.mu.Lock()
+	f.onConclude = func() { cancel(); time.Sleep(50 * time.Millisecond) }
+	f.mu.Unlock()
+	err := s.Accept(ctx, ambiguous.ID, "Lachlan", "Disconnected")
+	f.mu.Lock()
+	f.onConclude = nil
+	f.mu.Unlock()
+	if got := history(t, s)[0].Accepted; err != nil || got == nil || got.Pending {
+		t.Fatalf("disconnect interrupted the acceptance: %v, %+v", err, got)
 	}
 }
 

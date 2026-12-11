@@ -654,6 +654,14 @@ func (s *Service) Maintain(ctx context.Context) error {
 			continue
 		}
 		count++
+		if j.Accepted != nil && j.Accepted.Pending {
+			if err := s.checkAcceptance(ctx, j); err != nil {
+				return err
+			}
+			if j, err = s.get(ctx, j.ID); err != nil {
+				return err
+			}
+		}
 		if err := s.clean(ctx, j); err != nil {
 			return err
 		}
@@ -826,27 +834,75 @@ func (s *Service) Accept(ctx context.Context, id, by, reason string) error {
 	if check, err := gh.check(ctx, a, j); err != nil || check.Status != "completed" {
 		return errors.Join(err, errors.New("GitHub check is not closed"))
 	}
-	// Claim the acceptance before writing to GitHub, so a lost response or
-	// a second submission never leaves GitHub and the gateway disagreeing.
-	j.Accepted = &Acceptance{By: by, Reason: reason, At: time.Now().Unix()}
+	// Claim the acceptance as pending before writing to GitHub, so a lost
+	// response or a second submission never leaves the two disagreeing.
+	j.Accepted = &Acceptance{By: by, Reason: reason, At: time.Now().Unix(), Pending: true}
 	s.mu.Lock()
 	err = s.update(ctx, &j)
 	s.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	if err := gh.accept(ctx, j, j.Accepted); err != nil {
-		// Never resend: release the claim only when GitHub shows the check
-		// did not change. An unreadable check keeps the claim.
-		if check, readErr := gh.check(ctx, a, j); readErr == nil && check.Conclusion != "neutral" {
-			s.mu.Lock()
-			if latest, getErr := s.get(ctx, id); getErr == nil {
-				latest.Accepted = nil
-				err = errors.Join(err, s.update(ctx, &latest))
-			}
-			s.mu.Unlock()
-		}
+	// A closed browser must not stop the write halfway; it is sent once.
+	write, cancel := context.WithTimeout(context.WithoutCancel(ctx), acceptWrite)
+	defer cancel()
+	err = gh.accept(write, j, j.Accepted)
+	switch {
+	case err == nil:
+		return s.settleAcceptance(write, id, true)
+	case errors.Is(err, errGitHubRejected):
+		return errors.Join(err, s.settleAcceptance(write, id, false))
+	default:
+		// The update may still land: maintenance reads the check back.
 		return err
+	}
+}
+
+// acceptWrite bounds the one acceptance write; acceptSettle is how long
+// after the claim a check still showing failure proves the write was lost.
+// acceptSettle is a variable only so tests can shorten it.
+const acceptWrite = 30 * time.Second
+
+var acceptSettle = 5 * time.Minute
+
+// settleAcceptance confirms or releases a pending acceptance.
+func (s *Service) settleAcceptance(ctx context.Context, id string, applied bool) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	j, err := s.get(ctx, id)
+	if err != nil || j.Accepted == nil || !j.Accepted.Pending {
+		return err
+	}
+	if applied {
+		j.Accepted.Pending = false
+	} else {
+		j.Accepted = nil
+	}
+	return s.update(ctx, &j)
+}
+
+// checkAcceptance reads a pending acceptance's check: a neutral check
+// confirms it, and one still failing well after the claim releases it so
+// the owner can try again. Unreadable checks stay pending.
+func (s *Service) checkAcceptance(ctx context.Context, j Job) error {
+	s.mu.Lock()
+	a, ok := s.config.ownsCheck(j)
+	s.mu.Unlock()
+	if !ok {
+		return nil
+	}
+	gh, err := s.github.session(ctx, a, j.Repository)
+	if err != nil {
+		return nil
+	}
+	check, err := gh.check(ctx, a, j)
+	switch {
+	case err != nil:
+		return nil
+	case check.Conclusion == "neutral":
+		return s.settleAcceptance(ctx, j.ID, true)
+	case time.Since(time.Unix(j.Accepted.At, 0)) >= acceptSettle:
+		return s.settleAcceptance(ctx, j.ID, false)
 	}
 	return nil
 }

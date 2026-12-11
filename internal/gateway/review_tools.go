@@ -58,6 +58,8 @@ type reviewAccept struct {
 	By     string `json:"by"`
 	Reason string `json:"reason"`
 	At     string `json:"at"`
+	// Pending means GitHub has not yet confirmed the check update.
+	Pending bool `json:"pending,omitempty"`
 }
 
 type reviewThread struct {
@@ -190,7 +192,7 @@ func summarizeReview(j reviews.Job) reviewSummary {
 		v.Completed = reviewInstant(time.Unix(j.Completed, 0))
 	}
 	if a := j.Accepted; a != nil {
-		v.Accepted = &reviewAccept{By: a.By, Reason: a.Reason, At: reviewInstant(time.Unix(a.At, 0))}
+		v.Accepted = &reviewAccept{By: a.By, Reason: a.Reason, At: reviewInstant(time.Unix(a.At, 0)), Pending: a.Pending}
 	}
 	for _, t := range j.Threads {
 		v.Threads = append(v.Threads, t.ID)
