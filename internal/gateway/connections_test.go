@@ -54,7 +54,7 @@ func formRequest(h http.Handler, cookie *http.Cookie, method, path string, value
 func TestSecretsPersistOutsideLegacyIntegrations(t *testing.T) {
 	_, s, b := fixture(t)
 	secret := Integration{ID: "deploy_key", Provider: secretProvider, Account: "Deployment key", Credential: "private-value", Policy: "require_approval"}
-	raw, _, err := encodeCatalogue(catalogue{Integrations: []Integration{secret}})
+	raw, _, err := encodeCatalogue(Catalogue{Integrations: []Integration{secret}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +73,7 @@ func TestSecretsPersistOutsideLegacyIntegrations(t *testing.T) {
 	if len(legacy.Integrations) != 0 || len(legacy.Tools) != 0 {
 		t.Fatalf("rollback exposed an unsupported secret integration: integrations=%#v tools=%#v", legacy.Integrations, legacy.Tools)
 	}
-	if _, err := New(Config{AmpUserID: "owner", BaseURL: "http://localhost", Connections: legacy.Connections, Integrations: legacy.Integrations, Tools: legacy.Tools, ToolDefaults: legacy.ToolDefaults}, s, b); err != nil {
+	if _, err := New(Config{AmpUserID: "owner", BaseURL: "http://localhost", Catalogue: Catalogue{Connections: legacy.Connections, Integrations: legacy.Integrations, Tools: legacy.Tools, ToolDefaults: legacy.ToolDefaults}}, s, b); err != nil {
 		t.Fatalf("rollback configuration did not start: %v", err)
 	}
 	for i, preRelease := range [][]byte{

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -249,6 +250,76 @@ func TestSecretAccessUsesStandingApprovalsAndIdentityBoundRedemption(t *testing.
 	}
 	if second := redeem(threadOne); second.Code != http.StatusGone {
 		t.Fatal("secret redemption URL was not single-use")
+	}
+}
+
+// Connections and integrations share one ID namespace, so a secret cannot take
+// a connection's ID, and the owner is told why.
+func TestSecretRejectsConnectionID(t *testing.T) {
+	g, s, _ := fixture(t)
+	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, cookie := adminUI(t, g, m)
+	values := url.Values{"id": {"notes"}, "name": {"Clash"}, "value_base64": {base64.StdEncoding.EncodeToString([]byte("value"))}, "policy": {"allow"}}
+	w := formRequest(h, cookie, "POST", "/secrets", values)
+	if w.Code == http.StatusSeeOther || !strings.Contains(w.Body.String(), "already used by a connection or integration") {
+		t.Fatalf("clashing secret: %d %s", w.Code, w.Body.String())
+	}
+	if g.cfg.secret("notes").ID != "" {
+		t.Fatal("clashing secret saved")
+	}
+}
+
+// An owner's open tool-permission draft survives a save that changes nothing,
+// and is discarded by one that changes the catalogue.
+func TestUnchangedSaveKeepsToolDrafts(t *testing.T) {
+	g, s, _ := fixture(t)
+	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, cookie := adminUI(t, g, m)
+	values := url.Values{"id": {"api_key"}, "name": {"API key"}, "value_base64": {base64.StdEncoding.EncodeToString([]byte("value"))}, "policy": {"allow"}}
+	if w := formRequest(h, cookie, "POST", "/secrets", values); w.Code != http.StatusSeeOther {
+		t.Fatalf("save secret: %d", w.Code)
+	}
+	page := formRequest(h, cookie, "GET", "/connections/notes/tools", nil).Body.String()
+	ticket := regexp.MustCompile(`name="ticket" value="([^"]+)"`).FindStringSubmatch(page)[1]
+	values.Del("value_base64") // Keep the stored value.
+	if w := formRequest(h, cookie, "POST", "/secrets", values); w.Code != http.StatusSeeOther {
+		t.Fatalf("resave secret: %d", w.Code)
+	}
+	if _, ok := g.drafts[ticket]; !ok {
+		t.Fatal("unchanged save discarded the open draft")
+	}
+	values.Set("name", "Renamed key")
+	if w := formRequest(h, cookie, "POST", "/secrets", values); w.Code != http.StatusSeeOther {
+		t.Fatalf("rename secret: %d", w.Code)
+	}
+	if _, ok := g.drafts[ticket]; ok {
+		t.Fatal("changed catalogue kept the open draft")
+	}
+	// Saving a draft spends its ticket even when nothing changed. The first
+	// save stores the connection default; the second changes nothing.
+	saveTools := func() url.Values {
+		page := formRequest(h, cookie, "GET", "/connections/notes/tools", nil).Body.String()
+		ticket := regexp.MustCompile(`name="ticket" value="([^"]+)"`).FindStringSubmatch(page)[1]
+		save := url.Values{"ticket": {ticket}, "default_policy": {"require_approval"}, "policy_0": {"require_approval"}}
+		if w := formRequest(h, cookie, "POST", "/connections/notes/tools", save); w.Code != http.StatusSeeOther {
+			t.Fatalf("save tools: %d %s", w.Code, w.Body.String())
+		}
+		return save
+	}
+	saveTools()
+	before := digest(g.catalogue())
+	save := saveTools()
+	if digest(g.catalogue()) != before {
+		t.Fatal("second save changed the catalogue")
+	}
+	if w := formRequest(h, cookie, "POST", "/connections/notes/tools", save); w.Code != http.StatusConflict {
+		t.Fatalf("replayed tool save: %d", w.Code)
 	}
 }
 

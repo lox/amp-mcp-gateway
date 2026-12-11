@@ -168,17 +168,10 @@ func (g *Gateway) saveSecret(w http.ResponseWriter, r *http.Request, m *upstream
 	}
 	g.mu.Lock()
 	existing, configured := g.integration(id)
-	if configured && existing.Provider != secretProvider {
+	if g.cfg.idInUse(id) && (!configured || existing.Provider != secretProvider) {
 		g.mu.Unlock()
-		fail("That ID is already used by another integration.")
+		fail("That ID is already used by a connection or integration.")
 		return
-	}
-	for _, connection := range g.cfg.Connections {
-		if connection.ID == id {
-			g.mu.Unlock()
-			fail("That ID is already used by a connection.")
-			return
-		}
 	}
 	if credential == "" && configured {
 		credential = existing.Credential

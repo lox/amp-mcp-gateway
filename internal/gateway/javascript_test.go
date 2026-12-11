@@ -692,7 +692,7 @@ func TestJavaScriptInstallTransitionsNeverRestoreConsent(t *testing.T) {
 		if err := os.WriteFile(file, []byte(source), 0600); err != nil {
 			t.Fatal(err)
 		}
-		cfg := Config{AmpUserID: "owner", Connections: []upstream.Connection{{ID: "js", TokenEnv: "JS_REVIEW_TOKEN", JavaScript: &jsintegration.Definition{Origin: "https://api.example.com", SourceFile: file, Tools: []jsintegration.Tool{{Name: "read", Handler: "read", InputSchema: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}}}}}}}
+		cfg := Config{AmpUserID: "owner", Catalogue: Catalogue{Connections: []upstream.Connection{{ID: "js", TokenEnv: "JS_REVIEW_TOKEN", JavaScript: &jsintegration.Definition{Origin: "https://api.example.com", SourceFile: file, Tools: []jsintegration.Tool{{Name: "read", Handler: "read", InputSchema: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}}}}}}}}
 		if err := LoadJavaScript(&cfg); err != nil {
 			t.Fatal(err)
 		}
@@ -705,7 +705,7 @@ func TestJavaScriptInstallTransitionsNeverRestoreConsent(t *testing.T) {
 	a := load(source)
 	first := a.Connections[0].JavaScript.Binding("fake-token")
 	a.Tools = []Tool{{ID: "js.read", Connection: "js", Name: "read", InputSchema: map[string]any{"type": "object"}, Policy: "deny", Artifact: first}}
-	raw, _ := json.Marshal(catalogue{Connections: a.Connections, Tools: a.Tools})
+	raw, _ := json.Marshal(Catalogue{Connections: a.Connections, Tools: a.Tools})
 	if err := s.SaveCatalogue(t.Context(), raw); err != nil {
 		t.Fatal(err)
 	}
