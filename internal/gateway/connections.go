@@ -992,6 +992,10 @@ func (g *Gateway) saveTools(w http.ResponseWriter, r *http.Request, m *upstream.
 	err = g.saveCatalogue(r.Context(), next, m)
 	if err != nil {
 		g.drafts[ticket] = draft
+	} else {
+		// A save can leave the catalogue unchanged and so keep other drafts,
+		// but this ticket is spent: replaying it would revoke authority again.
+		delete(g.drafts, ticket)
 	}
 	g.mu.Unlock()
 	if err != nil {

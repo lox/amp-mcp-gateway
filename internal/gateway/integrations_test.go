@@ -301,6 +301,26 @@ func TestUnchangedSaveKeepsToolDrafts(t *testing.T) {
 	if _, ok := g.drafts[ticket]; ok {
 		t.Fatal("changed catalogue kept the open draft")
 	}
+	// Saving a draft spends its ticket even when nothing changed. The first
+	// save stores the connection default; the second changes nothing.
+	saveTools := func() url.Values {
+		page := formRequest(h, cookie, "GET", "/connections/notes/tools", nil).Body.String()
+		ticket := regexp.MustCompile(`name="ticket" value="([^"]+)"`).FindStringSubmatch(page)[1]
+		save := url.Values{"ticket": {ticket}, "default_policy": {"require_approval"}, "policy_0": {"require_approval"}}
+		if w := formRequest(h, cookie, "POST", "/connections/notes/tools", save); w.Code != http.StatusSeeOther {
+			t.Fatalf("save tools: %d %s", w.Code, w.Body.String())
+		}
+		return save
+	}
+	saveTools()
+	before := digest(g.catalogue())
+	save := saveTools()
+	if digest(g.catalogue()) != before {
+		t.Fatal("second save changed the catalogue")
+	}
+	if w := formRequest(h, cookie, "POST", "/connections/notes/tools", save); w.Code != http.StatusConflict {
+		t.Fatalf("replayed tool save: %d", w.Code)
+	}
 }
 
 func TestSecretRotationInvalidatesQueuedAuthorityAndLeases(t *testing.T) {
