@@ -1,20 +1,3 @@
-T-01a242cd-8e48-7190-a9b4-e0eb5862056b Cost: $0.24
-T-01a242cd-9aa4-72db-9ee7-c5ccfd7329ca Cost: $0.94
-T-01a242d0-cbd8-7622-8f0b-f2683aa9648d Cost: $0.16
-T-01a242d8-0b0e-757a-ba80-03dc519c7099 Cost: $0.42
-T-01a242da-09ca-7405-971e-1d246779acb0 Cost: $0.45
-T-01a242dc-24a1-7656-b6f1-f0925240509b Cost: $0.32
-T-01a242dd-9fbf-76ab-a79a-e7c2f634553d Cost: $0.20
-T-01a242de-7a27-75eb-9757-9195a9298a9e Cost: $0.51
-T-01a242e0-7edb-75a3-ad67-9d50c9569eba Cost: $0.54
-T-01a242e2-75f5-72a1-a704-4d38c4f7dad3 Cost: $0.34
-T-01a242e3-78d0-7463-8589-946e2bb9d5ce Cost: $0.36
-T-01a242e3-7b8d-7712-88ba-7b5d5320afbc Cost: $0.34
-T-01a242e4-3fa6-7740-a0b2-db69a9fdaf8c Cost: $0.27
-T-01a242e5-37a2-7378-b3b8-b48cd377adcb Cost: $0.16
-T-01a242ed-435e-7199-91a9-1870e93ad780 Cost: $0.37
-T-01a242ee-ab96-73e1-b0e0-9567e9e0fe75 Cost: $0.39
-T-01a242f0-cb1c-76a2-9efa-12db887d80a6 Cost: $0.45
-T-01a242f5-0f13-72bc-9c6b-0f800e134db5 Cost: $0.19
-T-01a242f5-a653-756b-98fc-62e8b54319d8 Cost: $0.25
-T-01a242f7-19b2-74b9-a352-b79e2d550f45 Cost: $0.24
+version https://git-lfs.github.com/spec/v1
+oid sha256:6527ad937d48d5ea6ad39fc80726207da5c0f10a9484897dffca7c267d300269
+size 1020

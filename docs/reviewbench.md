@@ -41,9 +41,12 @@ concurrent connections.
 [`reviewbench/`](reviewbench) compares `reviewbot-v1` models on the 25 test PRs
 with the same image, prompt and judge. `data/` holds the judge output, timings
 and credits of every run so far, plus ReviewBench's golden sets for these PRs;
-`scoreboard.py` prints the comparison tables from it. To add a model (spends Amp credits):
+`scoreboard.py` prints the comparison tables from it. `data/` is stored in Git LFS
+and ordinary clones skip it (`.lfsconfig`), so CI and review checkouts stay small.
+To add a model (spends Amp credits):
 
 ```sh
+git lfs pull --include="docs/reviewbench/data/**"
 docs/reviewbench/build.sh <tag> <provider/model> <effort>
 RB_SRC=<ReviewBench clone> docs/reviewbench/run.sh <tag> 4
 docs/reviewbench/usage.sh <tag>

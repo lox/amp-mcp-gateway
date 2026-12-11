@@ -112,6 +112,9 @@ def pct(x):
 
 
 def main():
+    with open(os.path.join(DATA, BASE, "scoring", "results.json"), "rb") as f:
+        if f.read(40).startswith(b"version https://git-lfs"):
+            sys.exit('data/ holds Git LFS pointers; run: git lfs pull --include="docs/reviewbench/data/**"')
     base_res, base_det = load(BASE)
     gold = {s: base_res["macro"]["by_severity"][s]["golden_tp_count"] for s in ("high", "medium")}
     cov = {}
