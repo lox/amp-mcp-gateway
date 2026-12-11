@@ -445,6 +445,12 @@ func TestTimingIgnoresEarlierAttemptPause(t *testing.T) {
 	j := Job{Status: "succeeded", Created: t0.UnixNano(), Started: t0.UnixNano(), Attempted: t0.Add(30 * time.Minute).UnixNano(), Completed: t0.Add(50 * time.Minute).Unix(), Pauses: []Pause{{Start: t0.Add(time.Minute).UnixNano(), End: t0.Add(30 * time.Minute).UnixNano()}}}
 	if got := j.Timing(t0.Add(time.Hour)); !got.Ran || got.Running != 20*time.Minute || got.Queued != 30*time.Minute {
 		t.Fatalf("retry timing: %+v", got)
+	} // Unknown within the claim's second: the pause starts at the whole second
+	// before the claim, and a later acknowledgement is not review time.
+	claimed := t0.Add(200 * time.Millisecond)
+	j = Job{Status: "cancelled", Created: t0.UnixNano(), Started: claimed.UnixNano(), Attempted: claimed.UnixNano(), Completed: t0.Add(2 * time.Hour).Unix(), Pauses: []Pause{{Start: t0.UnixNano(), End: t0.Add(2 * time.Hour).UnixNano()}}}
+	if got := j.Timing(t0.Add(3 * time.Hour)); got.Running != 0 {
+		t.Fatalf("acknowledgement counted as review time: %+v", got)
 	}
 }
 
