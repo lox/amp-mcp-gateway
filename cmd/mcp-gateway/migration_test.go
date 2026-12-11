@@ -61,7 +61,7 @@ func makeMigrationFixture(t *testing.T) migrationFixture {
 	childTokens := cloneTokens(f.credentials["child"])
 	childTokens[legacyIdentityKey] = f.identities["child"]
 	writeLegacyDB(t, f.child, childKey, f.catalogues["child"], childTokens, 0)
-	cfg := legacyDeploymentConfig{deploymentConfig: deploymentConfig{Config: gateway.Config{BaseURL: "https://gateway.example", Database: f.primary, AmpUserID: "owner"}}, OwnerSubject: "owner-subject"}
+	cfg := legacyDeploymentConfig{deploymentConfig: deploymentConfig{Config: gateway.Config{Settings: gateway.Settings{BaseURL: "https://gateway.example"}, Database: f.primary, AmpUserID: "owner"}}, OwnerSubject: "owner-subject"}
 	raw, err := json.Marshal(cfg)
 	if err != nil {
 		t.Fatal(err)

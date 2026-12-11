@@ -24,7 +24,7 @@ func TestPortalStartupGuard(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("AMP_ORB", tc.orb)
 			t.Setenv("PUBLIC_URL", tc.public)
-			cfg := gateway.Config{BaseURL: "https://debug.onamp.dev", AmpUserID: tc.user}
+			cfg := gateway.Config{Settings: gateway.Settings{BaseURL: "https://debug.onamp.dev"}, AmpUserID: tc.user}
 			if err := validatePortalAuth(cfg, tc.listen, tc.demo); (err == nil) != tc.wantOK {
 				t.Fatalf("error=%v", err)
 			}

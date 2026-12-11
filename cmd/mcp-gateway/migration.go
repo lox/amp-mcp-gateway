@@ -3,10 +3,6 @@ package main
 import (
 	"bytes"
 	"context"
-	"crypto/hmac"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -94,14 +90,13 @@ func migrateAccounts(ctx context.Context, sourceConfigPath, destinationDir, encr
 		if subject == source.OwnerSubject {
 			snapshot = root
 		} else {
-			hash := sha256.Sum256(identity)
-			name := hex.EncodeToString(hash[:]) + ".db"
-			expectedFiles[name] = true
-			key, keyErr := legacyAccountKey(encryptionKey, "storage", identity)
+			path := accountDatabase(source.Database, identity)
+			expectedFiles[filepath.Base(path)] = true
+			key, keyErr := accountKey(encryptionKey, "v1", "storage", identity)
 			if keyErr != nil {
 				return keyErr
 			}
-			snapshot, err = reader.Read(ctx, filepath.Join(source.Database+".accounts", name), key)
+			snapshot, err = reader.Read(ctx, path, key)
 			if err != nil {
 				return fmt.Errorf("read account %q: %w", id, err)
 			}
@@ -150,9 +145,8 @@ func migrateAccounts(ctx context.Context, sourceConfigPath, destinationDir, encr
 	for _, a := range accounts {
 		path, key := filepath.Join(stage, "gateway.db"), encryptionKey
 		if a.id != source.AmpUserID {
-			hash := sha256.Sum256([]byte(a.id))
-			path = filepath.Join(stage, "gateway.db.accounts", hex.EncodeToString(hash[:])+".db")
-			key, err = accountKey(encryptionKey, "storage", []byte(a.id))
+			path = accountDatabase(path, []byte(a.id))
+			key, err = accountKey(encryptionKey, accountKeyVersion, "storage", []byte(a.id))
 			if err != nil {
 				return err
 			}
@@ -365,15 +359,4 @@ func importSnapshot(ctx context.Context, path, key string, catalogue []byte, tok
 		}
 	}
 	return nil
-}
-
-func legacyAccountKey(master, purpose string, identity []byte) (string, error) {
-	key, err := base64.StdEncoding.Strict().DecodeString(master)
-	if err != nil || len(key) != 32 {
-		return "", errors.New("account master keys must be base64-encoded 32 bytes")
-	}
-	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte("amp-mcp-gateway/account/v1/" + purpose + "\x00"))
-	mac.Write(identity)
-	return base64.StdEncoding.EncodeToString(mac.Sum(nil)), nil
 }

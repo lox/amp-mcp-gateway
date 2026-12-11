@@ -67,7 +67,7 @@ func TestRegistryWorkloadRoutingStillVerifiesSignedAccountClaims(t *testing.T) {
 
 	secrets := accountSecrets()
 	// Shared hosting always gives the primary account its account page, as main does.
-	base := accountConfig{Config: gateway.Config{BaseURL: "https://gateway.example", Database: filepath.Join(t.TempDir(), "gateway.db"), AmpUserID: "amp-alice", AccountPage: true}, Secrets: secrets}
+	base := accountConfig{Config: gateway.Config{Settings: gateway.Settings{BaseURL: "https://gateway.example"}, Database: filepath.Join(t.TempDir(), "gateway.db"), AmpUserID: "amp-alice", AccountPage: true}, Secrets: secrets}
 	base.verifier, err = gateway.NewAmpVerifier(t.Context(), base.Config.BaseURL)
 	if err != nil {
 		t.Fatal(err)

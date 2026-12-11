@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -53,7 +54,16 @@ func TestRegistryDerivesIsolatedStableAccountState(t *testing.T) {
 	}
 	defer s.Close()
 	primary := &accountRuntime{store: s}
-	base := accountConfig{Config: gateway.Config{BaseURL: "https://gateway.example", Database: db, AmpUserID: "amp-primary"}, Secrets: secrets}
+	// The primary owner's catalogue must never reach a linked account, while
+	// deployment settings must reach it whole.
+	settings := gateway.Settings{BaseURL: "https://gateway.example", PendingApprovalMinutes: 90}
+	catalogue := gateway.Catalogue{
+		Connections:  []upstream.Connection{{ID: "primary-notes", URL: "https://example.com/mcp", NoAuth: true}},
+		Integrations: []gateway.Integration{{ID: "primary_key", Provider: "secret", Account: "Primary key", Credential: "primary-secret"}},
+		Tools:        []gateway.Tool{{ID: "primary-notes.write", Connection: "primary-notes", Name: "write", InputSchema: map[string]any{"type": "object"}}},
+		ToolDefaults: map[string]string{"primary-notes": "allow"}, PrivateConnections: map[string]bool{"primary-notes": true},
+	}
+	base := accountConfig{Config: gateway.Config{Settings: settings, Database: db, AmpUserID: "amp-primary", Catalogue: catalogue}, Secrets: secrets}
 	var opened []accountConfig
 	r, err := newRegistry(t.Context(), primary, base, func(c accountConfig) (*accountRuntime, error) {
 		opened = append(opened, c)
@@ -73,6 +83,9 @@ func TestRegistryDerivesIsolatedStableAccountState(t *testing.T) {
 	child := opened[0]
 	if child.Config.Database == db || child.Secrets.EncryptionKey == secrets.EncryptionKey || child.Config.AmpUserID != "amp-bob" {
 		t.Fatalf("linked account was not isolated: %#v", child.Config)
+	}
+	if child.Config.Settings != settings || !reflect.DeepEqual(child.Config.Catalogue, gateway.Catalogue{}) {
+		t.Fatalf("linked account settings %+v, catalogue %+v", child.Config.Settings, child.Config.Catalogue)
 	}
 	if child.Secrets.SessionKey != secrets.SessionKey || child.auth != base.auth {
 		t.Fatal("linked account did not retain the shared browser authentication boundary")
@@ -216,7 +229,7 @@ func TestAccountRetiresNativeBrowserIntegration(t *testing.T) {
 		remote string // What owns the browser ID after the upgrade, if anything.
 	}{{"native browser from a saved catalogue", ""}, {"remote connection named browser", "connection"}, {"secret named browser", "secret"}} {
 		t.Run(tc.name, func(t *testing.T) {
-			cfg := gateway.Config{BaseURL: "https://gateway.example", Database: filepath.Join(t.TempDir(), "gateway.db"), AmpUserID: "owner", Demo: true}
+			cfg := gateway.Config{Settings: gateway.Settings{BaseURL: "https://gateway.example"}, Database: filepath.Join(t.TempDir(), "gateway.db"), AmpUserID: "owner", Demo: true}
 			secrets := accountSecrets()
 			s, err := store.Open(cfg.Database, secrets.EncryptionKey)
 			if err != nil {
