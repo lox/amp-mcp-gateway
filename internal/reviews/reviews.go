@@ -105,6 +105,9 @@ type Job struct {
 	// attempt whose Amp outcome is unknown: recovery stops its threads and
 	// closes the check rather than publishing a late answer.
 	Stopped bool `json:",omitempty"`
+	// Pauses records each time this review's unknown outcome paused the
+	// account's queue (see Blocker). Reviews before Pauses existed have none.
+	Pauses []Pause `json:",omitempty"`
 	// Previous is the PR's latest successful review when this job was queued,
 	// so the prompt can focus on what changed since. Reruns review in full.
 	Previous *Previous `json:",omitempty"`
@@ -183,6 +186,48 @@ func (j Job) Cost() Cost {
 	return c
 }
 
+// Pause spans Unix nanoseconds; End is 0 while the pause continues.
+type Pause struct{ Start, End int64 }
+
+// trackPause opens a pause when the review is unknown and closes it once
+// resolved. A crash marks running reviews unknown in the store alone, so
+// decode opens their pause, which the next write, usually maintenance's
+// shortly after restart, makes durable.
+func (j *Job) trackPause(now time.Time) {
+	open := len(j.Pauses) > 0 && j.Pauses[len(j.Pauses)-1].End == 0
+	switch {
+	case j.Status == store.ReviewUnknown && !open:
+		// Completed is when an unknown outcome was recorded, if it was.
+		j.Pauses = append(j.Pauses, Pause{Start: cmp.Or(j.Completed*int64(time.Second), now.UnixNano())})
+	case j.Status != store.ReviewUnknown && open:
+		j.Pauses[len(j.Pauses)-1].End = now.UnixNano()
+	}
+}
+
+// Timing splits a review's time between waiting in the queue and running,
+// measured to now while it has no end. Split is false for reviews recorded
+// before Started existed, whose wait is unknown.
+type Timing struct {
+	Queued, Running time.Duration
+	Split           bool
+}
+
+func (j Job) Timing(now time.Time) Timing {
+	end := now
+	if j.Completed > 0 && j.Status != store.ReviewQueued && j.Status != store.ReviewRunning {
+		end = time.Unix(j.Completed, 0)
+	}
+	created := time.Unix(0, j.Created)
+	if j.Started == 0 {
+		if j.Status != store.ReviewQueued {
+			return Timing{}
+		}
+		return Timing{Queued: max(0, end.Sub(created)), Split: true}
+	}
+	started := time.Unix(0, j.Started)
+	return Timing{Queued: max(0, started.Sub(created)), Running: max(0, end.Sub(started)), Split: true}
+}
+
 func (j Job) headKey() string { return hash([]any{j.RepositoryID, j.Number, j.HeadSHA}) }
 func (j Job) pullKey() string { return hash([]any{j.RepositoryID, j.Number}) }
 
@@ -204,6 +249,7 @@ func (s *Service) decode(r store.ReviewRecord) (Job, error) {
 		err = errors.New("review owner mismatch")
 	}
 	j.Status, j.Revision = r.Status, r.Revision
+	j.trackPause(time.Now())
 	return j, err
 }
 
@@ -294,6 +340,7 @@ func (s *Service) authorized(j Job) (App, bool) {
 }
 
 func (s *Service) update(ctx context.Context, j *Job) error {
+	j.trackPause(time.Now())
 	if err := s.store.UpdateReview(ctx, j.record()); err != nil {
 		return err
 	}
@@ -436,7 +483,7 @@ func (s *Service) rerun(ctx context.Context, id, delivery string, ack bool, chec
 		}
 	}
 	j.ID, j.CheckID, j.Threads, j.Result, j.Attempts, j.Error, j.Phase, j.Conclusion, j.Completed, j.CleanupAt, j.Started, j.Attempted, j.Stopped, j.Previous, j.Escalation, j.Accepted = "", 0, nil, nil, 0, "", "", "", 0, 0, 0, 0, false, nil, nil, nil
-	j.Delivery, j.Event = delivery, "check_run.rerequested"
+	j.Delivery, j.Event, j.Pauses = delivery, "check_run.rerequested", nil
 	return s.enqueue(ctx, a, j, false)
 }
 

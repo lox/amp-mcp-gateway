@@ -358,6 +358,70 @@ func TestUsageSummaryWindowAttemptsAndOwner(t *testing.T) {
 	}
 }
 
+func TestUsageSummaryOutcomesWaitsAndPauses(t *testing.T) {
+	s, st, _, _ := fixtureService(t, "owner", &fakeAmp{}, &GitHub{}, semaphore.NewWeighted(1))
+	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	created := now.Add(-2 * time.Hour)
+	insert := func(j Job) {
+		t.Helper()
+		j.App, j.Delivery, j.OwnerID, j.Created = "app", j.ID, "owner", created.UnixNano()
+		if err := st.InsertReview(t.Context(), j.record(), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := func(d time.Duration) int64 { return created.Add(d).UnixNano() }
+	// Waited 10m, ran 20m.
+	insert(Job{ID: "passed", Status: "succeeded", Conclusion: "success", Started: at(10 * time.Minute), Completed: created.Add(30 * time.Minute).Unix()})
+	// Waited 50m, ran 5m; it also paused the queue for 40m before an owner resolved it.
+	insert(Job{ID: "issues", Status: "succeeded", Conclusion: "failure", Started: at(50 * time.Minute), Completed: created.Add(55 * time.Minute).Unix(), Pauses: []Pause{{Start: at(time.Hour), End: at(100 * time.Minute)}}})
+	// Recorded before Started existed: no split, so it must not count as a zero wait.
+	insert(Job{ID: "legacy", Status: "failed", Completed: created.Add(time.Minute).Unix()})
+	// Still queued: waiting for the whole 2h so far.
+	insert(Job{ID: "waiting", Status: "queued"})
+	days, err := s.UsageSummary(t.Context(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := days[29]
+	if d.Reviews != 4 || d.Passed != 1 || d.Issues != 1 || d.Failed != 1 || d.Open != 1 || d.Cancelled != 0 {
+		t.Fatalf("incorrect outcomes: %+v", d)
+	}
+	if d.Timed != 3 || d.Queued != 3*time.Hour || d.Running != 25*time.Minute || d.MaxQueued != 2*time.Hour {
+		t.Fatalf("incorrect wait split: %+v", d)
+	}
+	if d.Pauses != 1 || d.Paused != 40*time.Minute {
+		t.Fatalf("incorrect pauses: %+v", d)
+	}
+}
+
+// A crash marks running reviews unknown in the store without a pause; the
+// pause still covers the time until the owner resolves the outcome.
+func TestCrashUnknownRecordsQueuePause(t *testing.T) {
+	s, st, _, _ := fixtureService(t, "owner", &fakeAmp{}, &GitHub{}, semaphore.NewWeighted(1))
+	j := Job{ID: "crashed", App: "app", Delivery: "crashed", OwnerID: "owner", Status: "running", Created: time.Now().Add(-time.Hour).UnixNano()}
+	if err := st.InsertReview(t.Context(), j.record(), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecoverReviews(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now()
+	if err := s.Cancel(t.Context(), "crashed", true); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Review(t.Context(), "crashed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Pauses) != 1 || got.Pauses[0].Start < before.UnixNano() || got.Pauses[0].End < got.Pauses[0].Start {
+		t.Fatalf("pause not recorded: %+v", got.Pauses)
+	}
+	days, err := s.UsageSummary(t.Context(), time.Now())
+	if err != nil || days[29].Pauses != 1 {
+		t.Fatalf("pause not counted: %+v, %v", days[29], err)
+	}
+}
+
 func deliver(t *testing.T, s *Service, a App, p pull, delivery, event, action string, mutate func(map[string]any)) int {
 	t.Helper()
 	payload := map[string]any{"action": action, "number": p.Number, "installation": map[string]int64{"id": a.InstallationID}, "repository": map[string]any{"id": p.Base.Repo.ID, "full_name": p.Base.Repo.FullName}, "pull_request": p}

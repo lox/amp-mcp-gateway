@@ -182,8 +182,12 @@ usage across attempts, marking incomplete totals as partial rather than treating
 missing usage as zero. The separate provider estimate is not an additional charge.
 
 The 30-day overview includes all reviews created today (so far) and the preceding
-29 UTC days, not just the latest 100 history rows. Daily charts show review volume
-and recorded costs on a shared USD scale for Amp credits and provider estimates.
+29 UTC days, not just the latest 100 history rows. Daily charts show reviews by
+outcome, the average time waiting in the queue and reviewing, recorded costs on a
+shared USD scale for Amp credits and provider estimates, and how long unknown
+outcomes paused the queue. Wait times count only reviews with a stored start time;
+a still-queued review counts its wait so far. Each review records when its unknown
+outcome began and ended, so pauses before this record existed are not shown.
 All attempts are attributed to the review's creation day, including retries and
 later usage collection; this is not a billing-date ledger. Totals show usage
 coverage and mark missing attempts as partial. Expand the daily breakdown for
