@@ -1,0 +1,2 @@
+[lfs]
+	fetchexclude = docs/reviewbench/data/**

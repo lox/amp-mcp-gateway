@@ -132,7 +132,7 @@ func (s *Service) recoverAnswer(ctx context.Context, gh *githubSession, key stri
 	if err != nil {
 		return true, nil
 	}
-	result, j.Conclusion, j.Omitted = finalize(result, changed, j.FailOn)
+	result, j.Conclusion, j.Omitted = Finalize(result, changed, j.FailOn)
 	j.Result = &result
 	return false, nil
 }
