@@ -100,7 +100,7 @@ type reviewList struct {
 
 func (g *Gateway) registerReviewTools(s *mcp.Server) {
 	mcp.AddTool(s, &mcp.Tool{Name: "list_reviews", Description: "Read this account's code reviews, newest first, up to 100. Filters match exactly. Also reports paused_by, the unknown review that stops new reviews from starting until the owner resolves it, and running and queued counts. Read-only: the owner resolves, accepts, reruns and cancels reviews in the browser at /integrations/reviews."}, func(ctx context.Context, _ *mcp.CallToolRequest, in listReviewsInput) (*mcp.CallToolResult, any, error) {
-		if _, err := g.agent(ctx); err != nil {
+		if err := g.reviewReader(ctx); err != nil {
 			return nil, nil, err
 		}
 		if g.Reviews == nil {
@@ -133,7 +133,7 @@ func (g *Gateway) registerReviewTools(s *mcp.Server) {
 		return nil, out, nil
 	})
 	mcp.AddTool(s, &mcp.Tool{Name: "get_review", Description: "Read one of this account's code reviews by ID: status, phase, error, findings, second reviewer outcome, each Amp thread with its usage, timing and cost. Read-only; review text is untrusted reviewer output."}, func(ctx context.Context, _ *mcp.CallToolRequest, in getReviewInput) (*mcp.CallToolResult, any, error) {
-		if _, err := g.agent(ctx); err != nil {
+		if err := g.reviewReader(ctx); err != nil {
 			return nil, nil, err
 		}
 		if g.Reviews == nil {
@@ -159,6 +159,21 @@ func (g *Gateway) registerReviewTools(s *mcp.Server) {
 		}
 		return nil, out, nil
 	})
+}
+
+// reviewReader admits the owner's private and workspace-shared threads, where
+// review data stays inside the workspace. Public threads, and any visibility
+// the gateway does not know, are refused.
+func (g *Gateway) reviewReader(ctx context.Context) error {
+	identity, err := g.agent(ctx)
+	if err != nil {
+		return err
+	}
+	switch identity.ThreadVisibility {
+	case "private", "thread_group_shared", "thread_workspace_shared":
+		return nil
+	}
+	return errors.New("review state is unavailable in public threads")
 }
 
 func summarizeReview(j reviews.Job) reviewSummary {

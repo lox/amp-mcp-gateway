@@ -302,28 +302,48 @@ func TestReviewSummaryTimesAndPartialCost(t *testing.T) {
 	}
 }
 
-// "maintenance" selects an internal store query rather than a status, so
-// agents may filter only by the statuses reviews actually have.
-func TestListReviewsRefusesUnsupportedStatus(t *testing.T) {
+// Review data stays inside the workspace: the owner's private and shared
+// threads can read it, public threads cannot. Agents filter only by the
+// statuses reviews have; "maintenance" selects an internal store query.
+func TestReviewToolsAdmitWorkspaceThreadsAndStatuses(t *testing.T) {
 	g, st, _ := fixture(t)
 	var err error
 	if g.Reviews, err = reviews.New(t.Context(), g.cfg.AmpUserID, st, reviews.CLI{Binary: "/nonexistent"}, &reviews.GitHub{}, semaphore.NewWeighted(1)); err != nil {
 		t.Fatal(err)
 	}
-	h := g.mcpHandler()
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		h.ServeHTTP(w, r.WithContext(withAmpIdentity(r.Context(), demoIdentity(g.cfg.AmpUserID))))
-	}))
-	t.Cleanup(server.Close)
-	session, err := mcp.NewClient(&mcp.Implementation{Name: "reviews-test", Version: "1"}, nil).Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: server.URL, MaxRetries: -1, DisableStandaloneSSE: true}, nil)
-	if err != nil {
-		t.Fatal(err)
+	call := func(visibility, tool string, args map[string]any) (bool, string) {
+		t.Helper()
+		identity := demoIdentity(g.cfg.AmpUserID)
+		identity.ThreadVisibility = visibility
+		h := g.mcpHandler()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(w, r.WithContext(withAmpIdentity(r.Context(), identity)))
+		}))
+		defer server.Close()
+		session, err := mcp.NewClient(&mcp.Implementation{Name: "reviews-test", Version: "1"}, nil).Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: server.URL, MaxRetries: -1, DisableStandaloneSSE: true}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.IsError, result.Content[0].(*mcp.TextContent).Text
 	}
-	t.Cleanup(func() { session.Close() })
+	const publicRefusal = "review state is unavailable in public threads"
+	for visibility, allowed := range map[string]bool{"private": true, "thread_group_shared": true, "thread_workspace_shared": true, "public_unlisted": false, "": false} {
+		if failed, text := call(visibility, "list_reviews", map[string]any{}); failed == allowed || !allowed && text != publicRefusal {
+			t.Errorf("list_reviews from %q thread: error=%v %q", visibility, failed, text)
+		}
+		// With no stored review, an admitted caller reaches the lookup.
+		if _, text := call(visibility, "get_review", map[string]any{"id": "missing"}); allowed != (text == "review unavailable") || !allowed && text != publicRefusal {
+			t.Errorf("get_review from %q thread: %q", visibility, text)
+		}
+	}
 	for status, refused := range map[string]bool{"maintenance": true, "failed": false, "": false} {
-		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "list_reviews", Arguments: map[string]any{"status": status}})
-		if err != nil || result.IsError != refused {
-			t.Errorf("status %q: refused=%v, want %v (%v)", status, result.IsError, refused, err)
+		if failed, text := call("private", "list_reviews", map[string]any{"status": status}); failed != refused {
+			t.Errorf("status %q: refused=%v, want %v (%q)", status, failed, refused, text)
 		}
 	}
 }

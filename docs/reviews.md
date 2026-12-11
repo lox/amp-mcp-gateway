@@ -303,7 +303,10 @@ exact values; a dash means no reported usage, not zero. Refresh to update.
 
 The gateway's MCP endpoint has two read-only tools beside `find_tools` and
 `call_tools`. They admit only the account owner's own Amp threads, like every
-gateway tool, and read only that account's reviews.
+gateway tool, and read only that account's reviews. Private, thread-group-shared
+and workspace-shared threads can read them, so workspace members who can open
+such a thread see its review state, including findings on private repositories.
+Public threads are refused.
 
 - `list_reviews` takes optional exact `repository`, `number` and `status` filters
   (other statuses are refused) and returns the newest 100 matching reviews. It
