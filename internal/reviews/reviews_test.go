@@ -358,6 +358,134 @@ func TestUsageSummaryWindowAttemptsAndOwner(t *testing.T) {
 	}
 }
 
+func TestUsageSummaryOutcomesWaitsAndPauses(t *testing.T) {
+	s, st, _, _ := fixtureService(t, "owner", &fakeAmp{}, &GitHub{}, semaphore.NewWeighted(1))
+	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	created := now.Add(-2 * time.Hour)
+	insert := func(j Job) {
+		t.Helper()
+		// Each its own pull request: active reviews of one head are deduplicated.
+		j.App, j.Delivery, j.OwnerID, j.Created, j.Number = "app", j.ID, "owner", created.UnixNano(), len(j.ID)
+		if err := st.InsertReview(t.Context(), j.record(), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	at := func(d time.Duration) int64 { return created.Add(d).UnixNano() }
+	// Waited 10m, ran 20m.
+	insert(Job{ID: "passed", Status: "succeeded", Conclusion: "success", Started: at(10 * time.Minute), Completed: created.Add(30 * time.Minute).Unix()})
+	// Waited 50m, ran 5m; then an owner resolved an unrelated pause later.
+	insert(Job{ID: "issues", Status: "succeeded", Conclusion: "failure", Started: at(50 * time.Minute), Completed: created.Add(55 * time.Minute).Unix(), Pauses: []Pause{{Start: at(time.Hour), End: at(100 * time.Minute)}}})
+	// Ran 10m until unknown at 15m; the owner acknowledged it at 1h55m, which
+	// is not review time. Its pause overlaps the one above: one pause, 100m.
+	insert(Job{ID: "acked", Status: "cancelled", Started: at(5 * time.Minute), Attempted: at(5 * time.Minute), Completed: created.Add(115 * time.Minute).Unix(), Pauses: []Pause{{Start: at(15 * time.Minute), End: at(115 * time.Minute)}}})
+	// Recorded before Started existed: no split, so it must not count as a zero wait.
+	insert(Job{ID: "legacy", Status: "failed", Completed: created.Add(time.Minute).Unix()})
+	// Still queued, one never claimed and one requeued by a restart: both
+	// have waited 2h so far and neither is reviewing.
+	insert(Job{ID: "waiting", Status: "queued"})
+	insert(Job{ID: "requeued", Status: "queued", Started: at(time.Minute), Attempted: at(time.Minute)})
+	days, err := s.UsageSummary(t.Context(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	d := days[29]
+	if d.Reviews != 6 || d.Passed != 1 || d.Issues != 1 || d.Failed != 1 || d.Cancelled != 1 || d.Open != 2 {
+		t.Fatalf("incorrect outcomes: %+v", d)
+	}
+	// Waits: 10m + 50m + 5m + 2h + 2h. Reviews: 20m + 5m + 10m, over three
+	// reviews that ran, not the queued ones.
+	if d.Waited != 5 || d.Queued != 5*time.Hour+5*time.Minute || d.Ran != 3 || d.Running != 35*time.Minute || d.MaxQueued != 2*time.Hour {
+		t.Fatalf("incorrect wait split: %+v", d)
+	}
+	if d.Pauses != 1 || d.Paused != 100*time.Minute {
+		t.Fatalf("incorrect pauses: %+v", d)
+	}
+}
+
+// A review older than the window that is still unknown keeps the queue
+// paused; its pause splits across the UTC days it covers.
+func TestUsageSummaryPauseAcrossDays(t *testing.T) {
+	s, st, _, _ := fixtureService(t, "owner", &fakeAmp{}, &GitHub{}, semaphore.NewWeighted(1))
+	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	j := Job{ID: "old", App: "app", Delivery: "old", OwnerID: "owner", Status: "unknown", Created: now.AddDate(0, 0, -40).UnixNano(), Pauses: []Pause{{Start: time.Date(2026, 11, 14, 23, 0, 0, 0, time.UTC).UnixNano()}}}
+	if err := st.InsertReview(t.Context(), j.record(), false); err != nil {
+		t.Fatal(err)
+	}
+	days, err := s.UsageSummary(t.Context(), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if days[28].Pauses != 1 || days[28].Paused != time.Hour || days[29].Pauses != 0 || days[29].Paused != 12*time.Hour {
+		t.Fatalf("pause not split across days: %+v, %+v", days[28], days[29])
+	}
+	// A pause that began before the window adds time without a new pause, and
+	// one recorded after now was read, such as past midnight, is ignored.
+	s, st, _, _ = fixtureService(t, "owner", &fakeAmp{}, &GitHub{}, semaphore.NewWeighted(1))
+	now = time.Date(2026, 11, 15, 23, 59, 59, 0, time.UTC)
+	for _, j := range []Job{
+		{ID: "older", Number: 1, Status: "unknown", Created: now.AddDate(0, 0, -40).UnixNano(), Pauses: []Pause{{Start: now.AddDate(0, 0, -35).UnixNano()}}},
+		{ID: "late", Number: 2, Status: "failed", Created: now.Add(-time.Hour).UnixNano(), Pauses: []Pause{{Start: now.Add(2 * time.Second).UnixNano(), End: now.Add(3 * time.Second).UnixNano()}}},
+	} {
+		j.App, j.Delivery, j.OwnerID = "app", j.ID, "owner"
+		if err := st.InsertReview(t.Context(), j.record(), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if days, err = s.UsageSummary(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	if days[0].Pauses != 0 || days[0].Paused != 24*time.Hour || days[29].Pauses != 0 {
+		t.Fatalf("pause before the window miscounted: %+v, %+v", days[0], days[29])
+	}
+}
+
+// A retry claimed after an earlier attempt's pause runs until it ends.
+func TestTimingIgnoresEarlierAttemptPause(t *testing.T) {
+	t0 := time.Date(2026, 11, 15, 10, 0, 0, 0, time.UTC)
+	j := Job{Status: "succeeded", Created: t0.UnixNano(), Started: t0.UnixNano(), Attempted: t0.Add(30 * time.Minute).UnixNano(), Completed: t0.Add(50 * time.Minute).Unix(), Pauses: []Pause{{Start: t0.Add(time.Minute).UnixNano(), End: t0.Add(30 * time.Minute).UnixNano()}}}
+	if got := j.Timing(t0.Add(time.Hour)); !got.Ran || got.Running != 20*time.Minute || got.Queued != 30*time.Minute {
+		t.Fatalf("retry timing: %+v", got)
+	} // Unknown within the claim's second: the pause starts at the whole second
+	// before the claim, and a later acknowledgement is not review time.
+	claimed := t0.Add(200 * time.Millisecond)
+	j = Job{Status: "cancelled", Created: t0.UnixNano(), Started: claimed.UnixNano(), Attempted: claimed.UnixNano(), Completed: t0.Add(2 * time.Hour).Unix(), Pauses: []Pause{{Start: t0.UnixNano(), End: t0.Add(2 * time.Hour).UnixNano()}}}
+	if got := j.Timing(t0.Add(3 * time.Hour)); got.Running != 0 {
+		t.Fatalf("acknowledgement counted as review time: %+v", got)
+	}
+}
+
+// A crash marks running reviews unknown in the store without a pause; the
+// pause still covers the time until the owner resolves the outcome.
+func TestCrashUnknownRecordsQueuePause(t *testing.T) {
+	s, st, _, _ := fixtureService(t, "owner", &fakeAmp{}, &GitHub{}, semaphore.NewWeighted(1))
+	j := Job{ID: "crashed", App: "app", Delivery: "crashed", OwnerID: "owner", Status: "running", Created: time.Now().Add(-time.Hour).UnixNano()}
+	if err := st.InsertReview(t.Context(), j.record(), false); err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RecoverReviews(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Reads before any write agree on when the pause began: the restart.
+	read, err := s.Review(t.Context(), "crashed")
+	if err != nil || len(read.Pauses) != 1 || read.Pauses[0].Start != s.restarted {
+		t.Fatalf("pause does not start at the restart: %+v, %v", read.Pauses, err)
+	}
+	if err := s.Cancel(t.Context(), "crashed", true); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.Review(t.Context(), "crashed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(got.Pauses) != 1 || got.Pauses[0].Start != s.restarted || got.Pauses[0].End < got.Pauses[0].Start {
+		t.Fatalf("pause not recorded: %+v", got.Pauses)
+	}
+	days, err := s.UsageSummary(t.Context(), time.Now())
+	if err != nil || days[29].Pauses != 1 {
+		t.Fatalf("pause not counted: %+v, %v", days[29], err)
+	}
+}
+
 func deliver(t *testing.T, s *Service, a App, p pull, delivery, event, action string, mutate func(map[string]any)) int {
 	t.Helper()
 	payload := map[string]any{"action": action, "number": p.Number, "installation": map[string]int64{"id": a.InstallationID}, "repository": map[string]any{"id": p.Base.Repo.ID, "full_name": p.Base.Repo.FullName}, "pull_request": p}

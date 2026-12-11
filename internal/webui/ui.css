@@ -251,15 +251,25 @@
   :where(html.dashboard) .review-charts svg { @apply block w-full; overflow: visible; }
   :where(html.dashboard) .review-charts text { fill: var(--color-muted); font-size: 13px; }
   :where(html.dashboard) .review-gridline { fill: none; stroke: var(--color-divider); }
-  :where(html.dashboard) .review-credit-bar { fill: var(--color-link); stroke: var(--color-link); }
-  :where(html.dashboard) .review-estimate-bar { fill: var(--color-control); stroke: var(--color-control); }
+  :where(html.dashboard) .review-credit-bar { --bar: var(--color-link); }
+  :where(html.dashboard) .review-estimate-bar { --bar: var(--color-control); }
+  :where(html.dashboard) .review-passed { --bar: var(--color-positive-ink); }
+  :where(html.dashboard) .review-issues { --bar: #c48a12; }
+  :where(html.dashboard) .review-failed { --bar: var(--color-negative-ink); }
+  :where(html.dashboard) .review-cancelled { --bar: var(--color-control); }
+  :where(html.dashboard) .review-open, :where(html.dashboard) .review-queued { --bar: #9db4de; }
+  :where(html.dashboard) .review-running { --bar: var(--color-link); }
+  :where(html.dashboard) .review-charts rect[class] { fill: var(--bar, var(--color-link)); stroke: var(--bar, var(--color-link)); }
+  :where(html.dashboard) .review-chart-key span[class]::before { background: var(--bar); }
   :where(html.dashboard) .review-charts rect { stroke-width: 0; }
   :where(html.dashboard) .review-charts :is(rect.review-day-partial, .review-day-partial rect) { fill: none; stroke-width: 1; }
   :where(html.dashboard) .review-chart-key span::before { content: ""; display: inline-block; width: 8px; height: 8px; margin-right: 4px; background: var(--color-link); }
   :where(html.dashboard) .review-chart-key span + span { @apply ml-2; }
+  :where(html.dashboard) .review-chart-key span { white-space: nowrap; }
   :where(html.dashboard) .review-chart-key span + span::before { background: var(--color-control); }
   :where(html.dashboard) .review-usage-details { @apply mt-4 border-t border-divider pt-3; }
   :where(html.dashboard) .review-usage-details caption { @apply text-left text-xs text-muted my-3; }
+  :where(html.dashboard) .review-usage-details td { white-space: nowrap; }
   @media (max-width: 1100px) {
     :where(html.dashboard) .review-charts { @apply grid-cols-1; }
   }
