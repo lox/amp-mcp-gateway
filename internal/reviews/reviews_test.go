@@ -358,6 +358,51 @@ func TestUsageSummaryWindowAttemptsAndOwner(t *testing.T) {
 	}
 }
 
+func TestHealthReportsStuckQueues(t *testing.T) {
+	now := time.Date(2026, 12, 11, 9, 0, 0, 0, time.UTC)
+	ago := func(d time.Duration) time.Time { return now.Add(-d) }
+	queued := func(wait time.Duration) Job { return Job{Status: "queued", Created: ago(wait).UnixNano()} }
+	// A restart requeues a review but keeps its first start; it still waits from creation.
+	requeued := queued(50 * time.Minute)
+	requeued.Started = ago(48 * time.Minute).UnixNano()
+	running := func(attempted time.Duration) Job {
+		return Job{Status: "running", TimeoutMinutes: 20, Created: ago(3 * time.Hour).UnixNano(), Started: ago(3 * time.Hour).UnixNano(), Attempted: ago(attempted).UnixNano()}
+	}
+	failed := func(ended time.Duration) Job {
+		return Job{Status: "failed", Created: ago(ended).UnixNano(), Completed: ago(ended).Unix()}
+	}
+	unknown := Job{Status: "unknown", Created: ago(2 * time.Hour).UnixNano()}
+	for _, tc := range []struct {
+		name string
+		jobs []Job
+		want []string
+	}{
+		{"short wait", []Job{queued(44 * time.Minute)}, nil},
+		{"long wait", []Job{queued(46 * time.Minute)}, []string{"queue not moving: the oldest queued review has waited 46m"}},
+		{"requeued wait", []Job{requeued}, []string{"queue not moving: the oldest queued review has waited 50m"}},
+		{"unknown without waiting", []Job{unknown, queued(19 * time.Minute)}, nil},
+		{"paused", []Job{unknown, queued(21 * time.Minute)}, []string{"queue paused: a review has waited 21m behind a review with an unknown outcome"}},
+		{"within timeout grace", []Job{running(34 * time.Minute)}, nil},
+		{"stuck running", []Job{running(36 * time.Minute)}, []string{"review stuck running: 16m past its 20m timeout"}},
+		{"old failures", []Job{failed(10 * time.Minute), failed(50 * time.Minute), failed(70 * time.Minute)}, nil},
+		{"failing", []Job{failed(10 * time.Minute), failed(30 * time.Minute), failed(50 * time.Minute)}, []string{"reviews failing: 3 failed in the last hour"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s, st, _, _ := fixtureService(t, "owner", &fakeAmp{}, &GitHub{}, semaphore.NewWeighted(1))
+			for i, j := range tc.jobs {
+				j.ID, j.App, j.Delivery, j.OwnerID, j.Number = fmt.Sprint(i), "app", fmt.Sprint(i), "owner", i+1
+				if err := st.InsertReview(t.Context(), j.record(), false); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := s.Health(t.Context(), now)
+			if err != nil || !slices.Equal(got, tc.want) {
+				t.Fatalf("Health = %q, %v; want %q", got, err, tc.want)
+			}
+		})
+	}
+}
+
 func deliver(t *testing.T, s *Service, a App, p pull, delivery, event, action string, mutate func(map[string]any)) int {
 	t.Helper()
 	payload := map[string]any{"action": action, "number": p.Number, "installation": map[string]int64{"id": a.InstallationID}, "repository": map[string]any{"id": p.Base.Repo.ID, "full_name": p.Base.Repo.FullName}, "pull_request": p}

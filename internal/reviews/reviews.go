@@ -183,6 +183,29 @@ func (j Job) Cost() Cost {
 	return c
 }
 
+// Timing splits a review's time between waiting in the queue and running,
+// measured to now while it has no end. Split is false for reviews recorded
+// before Started existed, whose wait is unknown.
+type Timing struct {
+	Queued, Running time.Duration
+	Split           bool
+}
+
+func (j Job) Timing(now time.Time) Timing {
+	created := time.Unix(0, j.Created)
+	if j.Status == store.ReviewQueued {
+		return Timing{Queued: max(now.Sub(created), 0), Split: true}
+	}
+	if j.Started == 0 {
+		return Timing{}
+	}
+	started, end := time.Unix(0, j.Started), now
+	if j.Completed > 0 && j.Status != store.ReviewRunning {
+		end = time.Unix(j.Completed, 0)
+	}
+	return Timing{Queued: max(started.Sub(created), 0), Running: max(end.Sub(started), 0), Split: true}
+}
+
 func (j Job) headKey() string { return hash([]any{j.RepositoryID, j.Number, j.HeadSHA}) }
 func (j Job) pullKey() string { return hash([]any{j.RepositoryID, j.Number}) }
 

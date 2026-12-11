@@ -806,6 +806,25 @@ automatic deployment has passed. The policy deliberately rejects API/manual buil
 use a reviewed main push for normal deployment. Pipeline and repository
 administrators remain trusted to change production code.
 
+### Monitoring
+
+`/healthz` is liveness only: Fly routes traffic on it, so it never reports review
+trouble. `/health` answers 503 `degraded` with a list of problems (counts and ages,
+never repositories) when any account's reviews stop moving or the machine runs
+short of memory:
+
+- a queued review has waited over 20 minutes behind a review with an unknown outcome;
+- the oldest queued review has waited over 45 minutes;
+- a review is still running 15 minutes past its own timeout;
+- three or more reviews failed in the last hour;
+- 85% or more of memory is in use.
+
+A GitHub check left in progress always shows as one of the first three. The
+maintainer's Uptime Kuma (`loxflix-status` on Fly, dashboard at
+status.loxflix.xyz) checks `https://lox-mcp-gateway.fly.dev/health` every 60
+seconds and alerts through Pushover after 3 failed checks. A down gateway fails the
+same check.
+
 ### Connect Amp
 
 [Amp Workload Identity](https://ampcode.com/docs/customize/mcp#amp-workload-identity)
