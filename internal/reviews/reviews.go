@@ -160,6 +160,29 @@ type Previous struct {
 	Findings []Finding
 }
 
+// Cost totals every attempt's recorded usage. Known and Estimates count the
+// attempts that reported each figure, so missing usage never looks free.
+type Cost struct {
+	Credits, ProviderEstimate float64
+	Known, Estimates          int
+}
+
+func (j Job) Cost() Cost {
+	var c Cost
+	for _, t := range j.Threads {
+		if t.Usage == nil {
+			continue
+		}
+		c.Known++
+		c.Credits += t.Usage.CostUSD
+		if t.Usage.ProviderEstimateUSD != nil {
+			c.Estimates++
+			c.ProviderEstimate += *t.Usage.ProviderEstimateUSD
+		}
+	}
+	return c
+}
+
 func (j Job) headKey() string { return hash([]any{j.RepositoryID, j.Number, j.HeadSHA}) }
 func (j Job) pullKey() string { return hash([]any{j.RepositoryID, j.Number}) }
 
@@ -320,6 +343,20 @@ func (s *Service) list(ctx context.Context, status string, limit int) ([]Job, er
 	}
 	return jobs, nil
 }
+
+// Blocker returns the unresolved outcome that pauses this account's queue,
+// or nil. An unknown launch may still be spending credits remotely, so a
+// disconnected account must not accumulate orbs by moving on to other PRs.
+func (s *Service) Blocker(ctx context.Context) (*Job, error) {
+	unknown, err := s.list(ctx, "unknown", 1)
+	if err != nil || len(unknown) == 0 {
+		return nil, err
+	}
+	return &unknown[0], nil
+}
+
+// Review returns one of this account's reviews by ID.
+func (s *Service) Review(ctx context.Context, id string) (Job, error) { return s.get(ctx, id) }
 
 func (s *Service) get(ctx context.Context, id string) (Job, error) {
 	r, err := s.store.Review(ctx, id)

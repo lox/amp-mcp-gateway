@@ -889,6 +889,9 @@ func TestAmbiguousWritesRecoverWithoutReplay(t *testing.T) {
 			if j.Status != "unknown" {
 				t.Fatalf("expected unknown, got %s", j.Status)
 			}
+			if b, err := s.Blocker(t.Context()); err != nil || b == nil || b.ID != j.ID {
+				t.Fatalf("unknown review does not report pausing the account: %v %v", b, err)
+			}
 			if phase == "published-checkpoint" {
 				// GitHub accepted publication, but the final success write failed.
 				// The fallback can retain the completed phase with unknown status.
@@ -914,6 +917,9 @@ func TestAmbiguousWritesRecoverWithoutReplay(t *testing.T) {
 			}
 			if j.Status != want {
 				t.Fatalf("recovery %s want %s", j.Status, want)
+			}
+			if b, err := restarted.Blocker(t.Context()); err != nil || (b != nil) != (want == "unknown") {
+				t.Fatalf("after recovery to %s, blocker %v %v", want, b, err)
 			}
 			if phase == "create" {
 				f.loseCreate = false

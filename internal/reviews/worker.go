@@ -96,10 +96,7 @@ func (s *Service) claim(ctx context.Context) (run func() error, err error) {
 	if len(s.active) >= accountReviews {
 		return nil, nil
 	}
-	// An unknown launch may still be spending credits remotely. Do not let a
-	// disconnected account accumulate orbs by moving on to other PRs.
-	unknown, err := s.list(ctx, "unknown", 1)
-	if err != nil || len(unknown) != 0 {
+	if blocker, err := s.Blocker(ctx); err != nil || blocker != nil {
 		return nil, err
 	}
 	// A newer head of a PR under review waits: the running review notices it

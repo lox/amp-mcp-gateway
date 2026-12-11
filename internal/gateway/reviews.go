@@ -129,20 +129,9 @@ func reviewStats(j reviews.Job) any {
 			}
 		}
 	}
-	credits, estimate, known, estimates := 0.0, 0.0, 0, 0
-	pending := j.Status == "queued" || j.Status == "running"
-	for _, t := range j.Threads {
-		if t.Usage == nil {
-			pending = pending || t.UsageError == ""
-			continue
-		}
-		known++
-		credits += t.Usage.CostUSD
-		if t.Usage.ProviderEstimateUSD != nil {
-			estimates++
-			estimate += *t.Usage.ProviderEstimateUSD
-		}
-	}
+	cost := j.Cost()
+	credits, estimate, known, estimates := cost.Credits, cost.ProviderEstimate, cost.Known, cost.Estimates
+	pending := j.Status == "queued" || j.Status == "running" || slices.ContainsFunc(j.Threads, func(t reviews.Thread) bool { return t.Usage == nil && t.UsageError == "" })
 	if len(j.Threads) > 0 || pending {
 		v.Credits, v.Estimate = "Unavailable", "Not reported"
 		if pending {
