@@ -751,12 +751,9 @@ func (s *Service) CloseCheck(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	var check checkRun
-	if err := gh.request(ctx, "GET", fmt.Sprintf("/check-runs/%d", j.CheckID), nil, &check); err != nil {
+	check, err := gh.check(ctx, a, j)
+	if err != nil {
 		return err
-	}
-	if check.ID != j.CheckID || check.ExternalID != j.ID || check.HeadSHA != j.HeadSHA || check.App.ID != a.AppID {
-		return errors.New("check does not belong to this review")
 	}
 	if check.Status == "completed" {
 		return errors.New("GitHub check is already closed")
@@ -764,4 +761,52 @@ func (s *Service) CloseCheck(ctx context.Context, id string) error {
 	closing := j
 	closing.Result = nil
 	return gh.finish(ctx, closing, "cancelled", "This review had already ended; the owner closed its check from the gateway.")
+}
+
+// Accept passes a blocking review's check for its head, naming who accepted
+// the findings and why. It only applies while the PR is still at that head,
+// so a new commit gets a normal review that is not accepted.
+func (s *Service) Accept(ctx context.Context, id, by, reason string) error {
+	reason = strings.TrimSpace(reason)
+	if by == "" || reason == "" || len(reason) > 500 {
+		return errors.New("accepting findings needs a name and a reason of at most 500 characters")
+	}
+	s.mu.Lock()
+	j, err := s.get(ctx, id)
+	var a App
+	ok := false
+	if err == nil {
+		a, ok = s.config.resolve(j.App, j.InstallationID, j.Repository)
+	}
+	s.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	if j.Status != "succeeded" || j.Conclusion != "failure" || j.Result == nil || j.CheckID == 0 || j.Accepted != nil {
+		return errors.New("review has no blocking findings to accept")
+	}
+	if !ok || a.RepositoryID != j.RepositoryID {
+		return errors.New("review not authorized")
+	}
+	gh, err := s.github.session(ctx, a, j.Repository)
+	if err != nil {
+		return err
+	}
+	if current, err := gh.current(ctx, j); err != nil || !current {
+		return errors.Join(err, errors.New("pull request has moved on from this review"))
+	}
+	if check, err := gh.check(ctx, a, j); err != nil || check.Status != "completed" {
+		return errors.Join(err, errors.New("GitHub check is not closed"))
+	}
+	accepted := &Acceptance{By: by, Reason: reason, At: time.Now().Unix()}
+	if err := gh.accept(ctx, j, accepted); err != nil {
+		return err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if j, err = s.get(ctx, id); err != nil {
+		return err
+	}
+	j.Accepted = accepted
+	return s.update(ctx, &j)
 }

@@ -112,7 +112,10 @@ type Job struct {
 	Previous *Previous `json:",omitempty"`
 	Result   *Result
 	// Escalation is set when a second reviewer ran after the first.
-	Escalation                        *Escalation `json:",omitempty"`
+	Escalation *Escalation `json:",omitempty"`
+	// Accepted is set when the owner accepted a blocking review's findings,
+	// which passed its check for this head only.
+	Accepted                          *Acceptance `json:",omitempty"`
 	Conclusion                        string
 	Omitted                           int
 	FailOn, Visibility, PromptVersion string
@@ -139,6 +142,12 @@ type Escalation struct {
 	Threads  []string `json:",omitempty"`
 	Added    int      `json:",omitempty"`
 	Error    string   `json:",omitempty"`
+}
+
+// Acceptance names who accepted a review's blocking findings and why.
+type Acceptance struct {
+	By, Reason string
+	At         int64
 }
 
 // Previous holds an earlier review's head and published findings.

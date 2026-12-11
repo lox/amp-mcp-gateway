@@ -2158,3 +2158,51 @@ func TestHistoryFilterMatchesExactlyBeyondLatestPage(t *testing.T) {
 		t.Fatalf("not the newest 100: %d", len(got))
 	}
 }
+
+func TestOwnerAcceptsBlockingFindingsOnlyForCurrentHead(t *testing.T) {
+	f, gh := newGitHub(t)
+	s, _, _, _ := fixtureService(t, "user", &fakeAmp{}, gh, semaphore.NewWeighted(4))
+	a := fixtureApp(t, "lox")
+	if err := s.Save(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, s, a, fixturePull("lox/repo", 44), "one", "pull_request", "opened", nil)
+	if err := s.Step(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	j := history(t, s)[0]
+	if j.Conclusion != "failure" {
+		t.Fatalf("fixture: review not blocking: %s", j.Conclusion)
+	}
+	if s.Accept(t.Context(), j.ID, "Lachlan", "  ") == nil {
+		t.Fatal("accepted without a reason")
+	}
+	// A newer commit gets its own review; the old acceptance must not apply.
+	f.mu.Lock()
+	moved := f.pulls["lox/repo"]
+	moved.Head.SHA = strings.Repeat("d", 40)
+	f.pulls["lox/repo"] = moved
+	f.mu.Unlock()
+	if s.Accept(t.Context(), j.ID, "Lachlan", "Known gap") == nil {
+		t.Fatal("accepted a review the pull request has moved on from")
+	}
+	f.mu.Lock()
+	f.pulls["lox/repo"] = fixturePull("lox/repo", 44)
+	f.mu.Unlock()
+	if err := s.Accept(t.Context(), j.ID, "Lachlan", "Known gap"); err != nil {
+		t.Fatal(err)
+	}
+	f.mu.Lock()
+	check := f.checks[j.CheckID]
+	f.mu.Unlock()
+	output := check["output"].(map[string]any)
+	if check["conclusion"] != "neutral" || output["title"] != "Accepted by Lachlan: 1 blocking, 0 advisory issues" || !strings.Contains(output["summary"].(string), "Known gap") || output["annotations"] != nil {
+		t.Fatalf("check not passed with who and why, or annotations resent: %v", check)
+	}
+	if got := history(t, s)[0].Accepted; got == nil || got.By != "Lachlan" || got.Reason != "Known gap" {
+		t.Fatalf("acceptance not recorded: %+v", got)
+	}
+	if s.Accept(t.Context(), j.ID, "Lachlan", "Again") == nil {
+		t.Fatal("accepted twice")
+	}
+}
