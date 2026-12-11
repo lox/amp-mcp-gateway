@@ -79,7 +79,7 @@ func (s *Service) claim(ctx context.Context) (run func() error, err error) {
 	if full {
 		return nil, nil
 	}
-	jobs, err := s.list(ctx, "queued", 100)
+	jobs, err := s.decodeAll(s.store.QueuedReviews(ctx, 100))
 	if err != nil || len(jobs) == 0 {
 		return nil, err
 	}
@@ -105,20 +105,17 @@ func (s *Service) claim(ctx context.Context) (run func() error, err error) {
 	for _, r := range s.active {
 		busy[r.pull] = true
 	}
-	i := len(jobs) - 1
-	for i >= 0 && busy[jobs[i].pullKey()] {
-		i--
-	}
+	i := slices.IndexFunc(jobs, func(j Job) bool { return !busy[j.pullKey()] })
 	if i < 0 {
 		return nil, nil
 	}
 	j, err := s.get(ctx, jobs[i].ID)
-	if err != nil || j.Status != "queued" {
+	if err != nil || j.Status != store.ReviewQueued {
 		return nil, err
 	}
 	a, ok := s.authorized(j)
 	if !ok {
-		j.Status, j.Error, j.Completed = "cancelled", "Review configuration changed or authorization revoked", time.Now().Unix()
+		j.Status, j.Error, j.Completed = store.ReviewCancelled, "Review configuration changed or authorization revoked", time.Now().Unix()
 		return nil, s.update(ctx, &j)
 	}
 	// Each cause is this job's own: a parent's deadline or error is a shutdown.
@@ -131,7 +128,7 @@ func (s *Service) claim(ctx context.Context) (run func() error, err error) {
 	explicit := func() { stop.Store(true); cancelCause(errStopped) }
 	release := func() { cancelCause(nil); cancelTimeout() }
 	// preflight means no check exists yet; a requeued attempt keeps its check.
-	j.Status, j.Phase = "running", "preflight"
+	j.Status, j.Phase = store.ReviewRunning, "preflight"
 	if j.CheckID != 0 {
 		j.Phase = "creating_check"
 	}
@@ -157,7 +154,7 @@ func (s *Service) claim(ctx context.Context) (run func() error, err error) {
 		// billing until the next maintenance pass. That includes a failed second
 		// reviewer, which archiving stops. Other outcomes, whose remote thread
 		// may still be working, and shutdown stay with maintenance.
-		if j.Status != "succeeded" || ctx.Err() != nil {
+		if j.Status != store.ReviewSucceeded || ctx.Err() != nil {
 			return nil
 		}
 		return s.clean(ctx, j)
@@ -177,9 +174,59 @@ func (s *Service) checkpoint(ctx context.Context, j *Job, phase string) error {
 	return s.update(ctx, j)
 }
 
+// closeCheck closes j's check with the conclusion matching status, failed or
+// cancelled, and never its findings, which a failed publication may have left
+// in j. It checkpoints first, so a lost close is confirmed by recovery rather
+// than resent; with authorize, the checkpoint also requires the review still
+// be authorized. It returns the outcome to record: status once closed, failed
+// on a definite rejection and unknown when the close may have reached GitHub.
+func (s *Service) closeCheck(ctx context.Context, gh *githubSession, j *Job, status, message string, authorize bool) (string, string, error) {
+	var err error
+	if authorize {
+		err = s.checkpoint(ctx, j, "finishing")
+	} else {
+		j.Phase = "finishing"
+		err = s.update(ctx, j)
+	}
+	if err != nil {
+		return "", "", err
+	}
+	conclusion := "failure"
+	if status == store.ReviewCancelled {
+		conclusion = "cancelled"
+	}
+	closing := *j
+	closing.Result = nil
+	if err := gh.finish(ctx, closing, conclusion, message); err != nil {
+		if errors.Is(err, errGitHubRejected) {
+			return store.ReviewFailed, err.Error(), nil
+		}
+		return store.ReviewUnknown, err.Error(), nil
+	}
+	return status, message, nil
+}
+
+// publish sends j's result to its check once the review is still authorized.
+// It checkpoints first, so a lost publication is confirmed by recovery and
+// its annotations are never resent. It returns the outcome to record:
+// succeeded, failed on a definite rejection, or unknown when the result may
+// have reached GitHub. An error, such as errUnauthorized, means nothing was sent.
+func (s *Service) publish(ctx context.Context, gh *githubSession, j *Job) (string, string, error) {
+	if err := s.checkpoint(ctx, j, "publishing"); err != nil {
+		return "", "", err
+	}
+	if err := gh.finish(ctx, *j, j.Conclusion, j.Result.Summary); err != nil {
+		if errors.Is(err, errGitHubRejected) {
+			return store.ReviewFailed, err.Error(), nil
+		}
+		return store.ReviewUnknown, "GitHub result publication outcome unknown; annotations will not be replayed.", nil
+	}
+	return store.ReviewSucceeded, "", nil
+}
+
 func (s *Service) review(ctx context.Context, a App, j *Job, stop *atomic.Bool) (persistErr error) {
 	j.Escalation = nil
-	status, message := "failed", "Review could not complete. Inspect its gateway history before rerunning."
+	status, message := store.ReviewFailed, "Review could not complete. Inspect its gateway history before rerunning."
 	var gh *githubSession
 	// rejected means GitHub definitely refused the publication: do not resend.
 	rejected := false
@@ -197,7 +244,7 @@ func (s *Service) review(ctx context.Context, a App, j *Job, stop *atomic.Bool) 
 			s.active[j.ID] = r
 		}
 		s.mu.Unlock()
-		if j.Status == "succeeded" {
+		if j.Status == store.ReviewSucceeded {
 			return
 		}
 		if ctx.Err() != nil {
@@ -208,17 +255,17 @@ func (s *Service) review(ctx context.Context, a App, j *Job, stop *atomic.Bool) 
 			// A timeout may still publish a saved first review; nothing else
 			// that a stop or timeout ended may publish later.
 			keepFirst := j.Phase == "escalating" && j.Result != nil && !stopped
-			if status != "unknown" {
-				status, message = "cancelled", "Review cancelled, superseded, timed out or configuration changed."
+			if status != store.ReviewUnknown {
+				status, message = store.ReviewCancelled, "Review cancelled, superseded, timed out or configuration changed."
 				// A shutdown, such as a deploy, decides nothing about the review:
 				// recovery requeues undispatched work and publishes a review once
 				// its threads stop. Unless explicitly stopped, likewise keep a
 				// saved first review recoverable.
 				// A check whose creation failed definitely stays closed.
 				if shutdown && (j.Phase != "creating_check" || j.CheckID != 0) {
-					status, message = "unknown", "Interrupted by a gateway restart; recovery finishes the review once its threads stop."
+					status, message = store.ReviewUnknown, "Interrupted by a gateway restart; recovery finishes the review once its threads stop."
 				} else if keepFirst {
-					status, message = "unknown", "Interrupted during the second review; recovery publishes the first review once its threads stop."
+					status, message = store.ReviewUnknown, "Interrupted during the second review; recovery publishes the first review once its threads stop."
 				}
 			} else if !shutdown && !keepFirst {
 				message = "Stopped or timed out while Amp was running; recovery stops its thread and closes the check."
@@ -229,30 +276,16 @@ func (s *Service) review(ctx context.Context, a App, j *Job, stop *atomic.Bool) 
 		// annotations. Leave a visible unknown outcome for recovery/operator.
 		// A requeued attempt already has a check, which it must close even if
 		// it ended before opening its own GitHub session.
-		if status != "unknown" && j.CheckID != 0 && !rejected && gh == nil {
+		if status != store.ReviewUnknown && j.CheckID != 0 && !rejected && gh == nil {
 			var err error
 			if gh, err = s.github.session(finishCtx, a, j.Repository); err != nil && !errors.Is(err, errGitHubRejected) {
-				status, message = "unknown", "Could not reach GitHub to close the review's check; recovery closes it."
+				status, message = store.ReviewUnknown, "Could not reach GitHub to close the review's check; recovery closes it."
 			}
 		}
-		if status != "unknown" && j.CheckID != 0 && !rejected && gh != nil {
-			conclusion := "failure"
-			if status == "cancelled" {
-				conclusion = "cancelled"
-			}
-			j.Phase = "finishing"
-			if persistErr = s.update(finishCtx, j); persistErr != nil {
+		// Configuration may have been revoked: close the check anyway.
+		if status != store.ReviewUnknown && j.CheckID != 0 && !rejected && gh != nil {
+			if status, message, persistErr = s.closeCheck(finishCtx, gh, j, status, message, false); persistErr != nil {
 				return
-			}
-			// A result can exist even when its publication checkpoint failed.
-			// Retain it in history, but only send the failure/cancellation message.
-			closing := *j
-			closing.Result = nil
-			if err := gh.finish(finishCtx, closing, conclusion, message); err != nil {
-				message = err.Error()
-				if !errors.Is(err, errGitHubRejected) {
-					status = "unknown"
-				}
 			}
 		}
 		j.Status, j.Error, j.Completed = status, message, time.Now().Unix()
@@ -278,7 +311,7 @@ func (s *Service) review(ctx context.Context, a App, j *Job, stop *atomic.Bool) 
 		return
 	}
 	if !current {
-		status, message = "cancelled", "PR is closed, draft, transferred or superseded."
+		status, message = store.ReviewCancelled, "PR is closed, draft, transferred or superseded."
 		return
 	}
 	if j.CheckID == 0 {
@@ -287,9 +320,9 @@ func (s *Service) review(ctx context.Context, a App, j *Job, stop *atomic.Bool) 
 		}
 		j.CheckID, err = gh.createCheck(ctx, *j)
 		if err != nil {
-			status, message = "unknown", "GitHub check creation outcome unknown; no automatic retry."
+			status, message = store.ReviewUnknown, "GitHub check creation outcome unknown; no automatic retry."
 			if errors.Is(err, errGitHubRejected) {
-				status, message = "failed", err.Error()
+				status, message = store.ReviewFailed, err.Error()
 			}
 			return
 		}
@@ -459,10 +492,10 @@ func (s *Service) review(ctx context.Context, a App, j *Job, stop *atomic.Bool) 
 	text, executeErr := s.amp.Execute(ctx, a.AmpKey, reviewMode, snapshot, onThread(false), onUsage)
 	if executeErr != nil {
 		if errors.Is(executeErr, errAmbiguous) {
-			status = "unknown"
+			status = store.ReviewUnknown
 		}
 		if errors.Is(executeErr, errCancelled) {
-			status = "cancelled"
+			status = store.ReviewCancelled
 		}
 		message = executeErr.Error()
 		return
@@ -501,7 +534,7 @@ func (s *Service) review(ctx context.Context, a App, j *Job, stop *atomic.Bool) 
 	}
 	stopWatch()
 	if ctx.Err() != nil {
-		status, message = "cancelled", "Review cancelled, superseded, timed out or configuration changed."
+		status, message = store.ReviewCancelled, "Review cancelled, superseded, timed out or configuration changed."
 		return
 	}
 	// The poll can miss a close in its last interval.
@@ -511,7 +544,7 @@ func (s *Service) review(ctx context.Context, a App, j *Job, stop *atomic.Bool) 
 		return
 	}
 	if !current {
-		status, message = "cancelled", "PR is closed, draft, transferred or superseded."
+		status, message = store.ReviewCancelled, "PR is closed, draft, transferred or superseded."
 		return
 	}
 	j.Conclusion, j.Omitted = conclusion, omitted
@@ -533,21 +566,18 @@ func (s *Service) review(ctx context.Context, a App, j *Job, stop *atomic.Bool) 
 		}
 	}
 	j.Result = &result
-	if err := s.checkpoint(ctx, j, "publishing"); err != nil {
+	published, text, err := s.publish(ctx, gh, j)
+	if err != nil {
 		return
 	}
-	if err := gh.finish(ctx, *j, j.Conclusion, result.Summary); err != nil {
-		status, message = "unknown", "GitHub result publication outcome unknown; annotations will not be replayed."
-		if errors.Is(err, errGitHubRejected) {
-			status, message = "failed", err.Error()
-			rejected = true
-		}
+	if published != store.ReviewSucceeded {
+		status, message, rejected = published, text, published == store.ReviewFailed
 		return
 	}
-	j.Status, j.Completed, j.Phase, j.Error = "succeeded", time.Now().Unix(), "completed", ""
+	j.Status, j.Completed, j.Phase, j.Error = store.ReviewSucceeded, time.Now().Unix(), "completed", ""
 	if err := s.update(ctx, j); err != nil {
-		j.Status = "unknown"
-		status = "unknown"
+		j.Status = store.ReviewUnknown
+		status = store.ReviewUnknown
 	}
 	return
 }
@@ -611,7 +641,7 @@ func (s *Service) Reconcile(ctx context.Context) {
 // Maintain archives completed threads and records usage outside review slots.
 // Unknown external writes stay unknown: recovery must not consume more credits.
 func (s *Service) Maintain(ctx context.Context) error {
-	jobs, err := s.list(ctx, "maintenance", 20)
+	jobs, err := s.decodeAll(s.store.MaintenanceReviews(ctx, 20))
 	if err != nil {
 		return err
 	}
@@ -620,7 +650,7 @@ func (s *Service) Maintain(ctx context.Context) error {
 		if ctx.Err() != nil || count >= 20 {
 			break
 		}
-		if j.Status == "queued" || j.Status == "running" {
+		if j.Status == store.ReviewQueued || j.Status == store.ReviewRunning {
 			continue
 		}
 		count++
@@ -655,14 +685,14 @@ func (s *Service) clean(ctx context.Context, j Job) error {
 	if key == "" || j.OwnerID != s.owner || hash(key) != j.ExecutionBinding {
 		return nil
 	}
-	if j.Status == "unknown" {
+	if j.Status == store.ReviewUnknown {
 		if !ok {
 			return nil
 		}
 		if err := s.recover(ctx, a, key, &j); err != nil {
 			return err
 		}
-		if j.Status == "unknown" || j.Status == "queued" {
+		if j.Status == store.ReviewUnknown || j.Status == store.ReviewQueued {
 			return nil
 		}
 	}
@@ -703,7 +733,7 @@ func (s *Service) Cancel(ctx context.Context, id string, acknowledge bool) error
 	if err != nil {
 		return err
 	}
-	if j.Status != "queued" && j.Status != "running" && !(j.Status == "unknown" && acknowledge) {
+	if j.Status != store.ReviewQueued && j.Status != store.ReviewRunning && !(j.Status == store.ReviewUnknown && acknowledge) {
 		return fmt.Errorf("review is %s", j.Status)
 	}
 	if r, ok := s.active[id]; ok {
@@ -713,7 +743,7 @@ func (s *Service) Cancel(ctx context.Context, id string, acknowledge bool) error
 		r.cancel()
 		return nil
 	}
-	j.Status, j.Completed, j.Error = "cancelled", time.Now().Unix(), "Cancelled by owner"
+	j.Status, j.Completed, j.Error = store.ReviewCancelled, time.Now().Unix(), "Cancelled by owner"
 	if acknowledge {
 		j.Error = "Owner acknowledged external outcome and stopped any old execution"
 	}
@@ -733,16 +763,16 @@ func (s *Service) CloseCheck(ctx context.Context, id string) error {
 	var a App
 	ok := false
 	if err == nil {
-		a, ok = s.config.resolve(j.App, j.InstallationID, j.Repository)
+		a, ok = s.config.ownsCheck(j)
 	}
 	s.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	if j.Status != "failed" && j.Status != "cancelled" || j.CheckID == 0 {
+	if j.Status != store.ReviewFailed && j.Status != store.ReviewCancelled || j.CheckID == 0 {
 		return fmt.Errorf("review is %s", j.Status)
 	}
-	if !ok || a.RepositoryID != j.RepositoryID {
+	if !ok {
 		return errors.New("review not authorized")
 	}
 	gh, err := s.github.session(ctx, a, j.Repository)
@@ -774,16 +804,16 @@ func (s *Service) Accept(ctx context.Context, id, by, reason string) error {
 	var a App
 	ok := false
 	if err == nil {
-		a, ok = s.config.resolve(j.App, j.InstallationID, j.Repository)
+		a, ok = s.config.ownsCheck(j)
 	}
 	s.mu.Unlock()
 	if err != nil {
 		return err
 	}
-	if j.Status != "succeeded" || j.Conclusion != "failure" || j.Result == nil || j.CheckID == 0 || j.Accepted != nil {
+	if j.Status != store.ReviewSucceeded || j.Conclusion != "failure" || j.Result == nil || j.CheckID == 0 || j.Accepted != nil {
 		return errors.New("review has no blocking findings to accept")
 	}
-	if !ok || a.RepositoryID != j.RepositoryID {
+	if !ok {
 		return errors.New("review not authorized")
 	}
 	gh, err := s.github.session(ctx, a, j.Repository)

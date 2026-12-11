@@ -88,6 +88,33 @@ func (c Configuration) resolve(id string, installation int64, repo string) (App,
 	return App{}, false
 }
 
+// A review's access depends on what it does, so there are four rules:
+//
+//   - authorizes: running, recovering and publishing a queued review need the
+//     exact binding it was queued with, so any change to the integration's
+//     settings, key or repositories stops it.
+//   - admits: new reviews and reruns need the integration enabled for the
+//     same repository, and take its current settings.
+//   - ownsCheck: owner actions on an ended review's check, closing it or
+//     accepting its findings, need only the same repository, so they work
+//     while the integration is paused or after its settings change.
+//   - Cleanup archives threads with the execution key the review ran under,
+//     matched by its ExecutionBinding, so removed repositories are cleaned up.
+func (c Configuration) authorizes(j Job) (App, bool) {
+	a, ok := c.ownsCheck(j)
+	return a, ok && a.Enabled && a.binding() == j.Binding
+}
+
+func (c Configuration) admits(j Job) (App, bool) {
+	a, ok := c.ownsCheck(j)
+	return a, ok && a.Enabled
+}
+
+func (c Configuration) ownsCheck(j Job) (App, bool) {
+	a, ok := c.resolve(j.App, j.InstallationID, j.Repository)
+	return a, ok && a.RepositoryID == j.RepositoryID
+}
+
 func (c Configuration) apps() []App {
 	var apps []App
 	for id, in := range c.Integrations {
@@ -332,7 +359,7 @@ func (s *Service) saveIntegration(ctx context.Context, in Integration, credentia
 			return err
 		}
 		// A finishing review has no cancel: the stop can no longer apply.
-		if a, ok := next.resolve(j.App, j.InstallationID, j.Repository); r.cancel != nil && (!ok || !a.Enabled || a.binding() != j.Binding) {
+		if _, ok := next.authorizes(j); r.cancel != nil && !ok {
 			revoked = append(revoked, r.cancel)
 		}
 	}

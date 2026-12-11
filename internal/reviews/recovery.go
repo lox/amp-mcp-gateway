@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"slices"
 	"time"
+
+	"ampcode.com/lox/amp-mcp-gateway/internal/store"
 )
 
 type checkRun struct {
@@ -67,45 +69,29 @@ func (s *Service) recoverLaunch(ctx context.Context, gh *githubSession, key stri
 		}
 		return nil
 	}
-	conclusion, message := "failure", "Amp did not start this review: no thread was created. Rerun it once the cause is fixed."
+	status, message := store.ReviewFailed, "Amp did not start this review: no thread was created. Rerun it once the cause is fixed."
 	if j.Stopped {
-		conclusion, message = "cancelled", "Review stopped or timed out before Amp started it."
+		status, message = store.ReviewCancelled, "Review stopped or timed out before Amp started it."
 	}
 	if closed {
-		j.Status, j.Error, j.Completed = "failed", message, time.Now().Unix()
-		if j.Stopped {
-			j.Status = "cancelled"
-		}
+		j.Status, j.Error, j.Completed = status, message, time.Now().Unix()
 		return s.update(ctx, j)
 	}
-	return s.recoverClose(ctx, gh, j, conclusion, message)
+	return s.recoverClose(ctx, gh, j, status, message)
 }
 
 const exhausted = "Restart recovery attempts exhausted"
 
-// recoverClose closes a review's check with a conclusion and never findings,
-// then records the matching outcome. It checkpoints first, so a lost close is
-// confirmed on a later pass rather than resent, and writes nothing to GitHub
-// once the integration is paused or reconfigured.
-func (s *Service) recoverClose(ctx context.Context, gh *githubSession, j *Job, conclusion, message string) error {
-	if err := s.checkpoint(ctx, j, "finishing"); err != nil {
-		if errors.Is(err, errUnauthorized) {
-			return nil
-		}
+// recoverClose closes an unknown review's check as failed or cancelled and
+// records the outcome. It writes nothing to GitHub once the integration is
+// paused or reconfigured, and an unconfirmed close stays unknown for a later pass.
+func (s *Service) recoverClose(ctx context.Context, gh *githubSession, j *Job, status, message string) error {
+	status, message, err := s.closeCheck(ctx, gh, j, status, message, true)
+	if errors.Is(err, errUnauthorized) || err == nil && status == store.ReviewUnknown {
+		return nil
+	}
+	if err != nil {
 		return err
-	}
-	status := "failed"
-	if conclusion == "cancelled" {
-		status = "cancelled"
-	}
-	closing := *j
-	closing.Result = nil
-	if err := gh.finish(ctx, closing, conclusion, message); err != nil {
-		if !errors.Is(err, errGitHubRejected) {
-			return nil
-		}
-		// Definite rejection: the check stays open, so record a failure.
-		status, message = "failed", err.Error()
 	}
 	j.Status, j.Error, j.Completed = status, message, time.Now().Unix()
 	return s.update(ctx, j)
@@ -126,7 +112,7 @@ func (s *Service) recoverAnswer(ctx context.Context, gh *githubSession, key stri
 	}
 	result, err := ParseResult(text)
 	if err != nil {
-		return true, s.recoverClose(ctx, gh, j, "failure", "The review was interrupted, and its thread ended without a valid review. Rerun it.")
+		return true, s.recoverClose(ctx, gh, j, store.ReviewFailed, "The review was interrupted, and its thread ended without a valid review. Rerun it.")
 	}
 	changed, err := gh.changed(ctx, *j)
 	if err != nil {
@@ -152,9 +138,9 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 		j.Phase = "creating_check"
 	}
 	if j.Phase == "preflight" {
-		j.Status, j.Error, j.Completed = "queued", "", 0
+		j.Status, j.Error, j.Completed = store.ReviewQueued, "", 0
 		if j.Attempts >= 3 {
-			j.Status, j.Error, j.Completed = "failed", exhausted, time.Now().Unix()
+			j.Status, j.Error, j.Completed = store.ReviewFailed, exhausted, time.Now().Unix()
 		}
 		return s.update(ctx, j)
 	}
@@ -181,23 +167,20 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 			}
 		}
 		if j.CheckID != 0 && !j.Stopped && j.Attempts < 3 { // No Amp dispatch occurred before this checkpoint.
-			j.Status, j.Error, j.Completed = "queued", "", 0
+			j.Status, j.Error, j.Completed = store.ReviewQueued, "", 0
 			return s.update(ctx, j)
 		}
 	}
 	// Out of attempts before anything was dispatched: close the known check
 	// rather than leave the account paused on it.
 	if j.Phase == "creating_check" && j.CheckID != 0 && !j.Stopped {
-		return s.recoverClose(ctx, gh, j, "failure", exhausted)
+		return s.recoverClose(ctx, gh, j, store.ReviewFailed, exhausted)
 	}
 	if j.CheckID == 0 {
 		return nil
 	}
-	var check checkRun
-	if gh.request(ctx, "GET", fmt.Sprintf("/check-runs/%d", j.CheckID), nil, &check) != nil {
-		return nil
-	}
-	if check.ID != j.CheckID || check.ExternalID != j.ID || check.HeadSHA != j.HeadSHA || check.App.ID != a.AppID {
+	check, err := gh.check(ctx, a, *j)
+	if err != nil {
 		return nil
 	}
 	if j.Phase == "starting_thread" && firstThread(*j) < 0 {
@@ -272,36 +255,33 @@ func (s *Service) recover(ctx context.Context, a App, key string, j *Job) error 
 			if j.Escalation != nil {
 				j.Escalation.Error = "Gateway restarted during the review; published the first review alone."
 			}
-			if err := s.checkpoint(ctx, j, "publishing"); err != nil {
-				if errors.Is(err, errUnauthorized) {
-					return nil // Paused or reconfigured: publish nothing.
-				}
+			status, message, err := s.publish(ctx, gh, j)
+			if errors.Is(err, errUnauthorized) || err == nil && status == store.ReviewUnknown {
+				return nil // Paused, reconfigured or unconfirmed: a later pass decides.
+			}
+			if err != nil {
 				return err
 			}
-			if err := gh.finish(ctx, *j, j.Conclusion, j.Result.Summary); err != nil {
-				if !errors.Is(err, errGitHubRejected) {
-					return nil
-				}
-				j.Status, j.Error, j.Completed = "failed", err.Error(), time.Now().Unix()
-				return s.update(ctx, j)
+			if status == store.ReviewSucceeded {
+				j.Phase = "completed"
 			}
-			j.Status, j.Phase, j.Error, j.Completed = "succeeded", "completed", "", time.Now().Unix()
+			j.Status, j.Error, j.Completed = status, message, time.Now().Unix()
 			return s.update(ctx, j)
 		}
 		message := "PR closed, draft or superseded during review; Amp thread confirmed stopped."
 		if j.Stopped {
 			message = "Review stopped or timed out; Amp thread confirmed stopped."
 		}
-		return s.recoverClose(ctx, gh, j, "cancelled", message)
+		return s.recoverClose(ctx, gh, j, store.ReviewCancelled, message)
 	}
 	if (j.Phase == "publishing" || j.Phase == "completed") && j.Result != nil && check.Conclusion == j.Conclusion {
-		j.Status, j.Phase, j.Error, j.Completed = "succeeded", "completed", "", time.Now().Unix()
+		j.Status, j.Phase, j.Error, j.Completed = store.ReviewSucceeded, "completed", "", time.Now().Unix()
 		return s.update(ctx, j)
 	}
 	if j.Phase == "finishing" && (check.Conclusion == "failure" || check.Conclusion == "cancelled") {
-		j.Status = "failed"
+		j.Status = store.ReviewFailed
 		if check.Conclusion == "cancelled" {
-			j.Status = "cancelled"
+			j.Status = store.ReviewCancelled
 		}
 		j.Completed = time.Now().Unix()
 		return s.update(ctx, j)

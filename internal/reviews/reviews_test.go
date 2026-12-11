@@ -2109,6 +2109,48 @@ func TestOwnerClosesCheckLeftOpenByResolve(t *testing.T) {
 	if f.checks[j.CheckID]["status"] != "in_progress" {
 		t.Fatalf("fixture: resolve changed the check: %v", f.checks[j.CheckID])
 	}
+	// The owner can still close it after pausing the integration and
+	// changing its settings, which revoke the review's exact binding.
+	a.Enabled, a.TimeoutMinutes = false, 10
+	if err := s.Save(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	// A failed close leaves the ended review as it was, never unknown.
+	f.mu.Lock()
+	f.rejectPublish = 502
+	f.mu.Unlock()
+	if s.CloseCheck(t.Context(), j.ID) == nil {
+		t.Fatal("reported a failed close as closed")
+	}
+	if got := history(t, s)[0]; got.Status != "cancelled" || f.checks[j.CheckID]["status"] != "in_progress" {
+		t.Fatalf("failed close changed the review or check: %s %v", got.Status, f.checks[j.CheckID])
+	}
+	f.mu.Lock()
+	f.rejectPublish = 0
+	f.mu.Unlock()
+	// A repository recreated under the same name does not own the check.
+	recreate := func(id int64) {
+		t.Helper()
+		projects := a.Projects
+		a.Projects = map[string]string{}
+		if err := s.Save(t.Context(), a); err != nil {
+			t.Fatal(err)
+		}
+		f.mu.Lock()
+		p := f.pulls["lox/repo"]
+		p.Base.Repo.ID = id
+		f.pulls["lox/repo"] = p
+		f.mu.Unlock()
+		a.Projects = projects
+		if err := s.Save(t.Context(), a); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recreate(45)
+	if s.CloseCheck(t.Context(), j.ID) == nil || f.checks[j.CheckID]["status"] != "in_progress" {
+		t.Fatal("closed a check from a recreated repository")
+	}
+	recreate(44)
 	if err := s.CloseCheck(t.Context(), j.ID); err != nil {
 		t.Fatal(err)
 	}

@@ -2,7 +2,6 @@ package reviews
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
@@ -25,12 +24,9 @@ func (s *Service) UsageSummary(ctx context.Context, now time.Time) ([]DailyUsage
 		days[i].Date = start.AddDate(0, 0, i)
 	}
 	err := s.store.VisitReviews(ctx, start.UnixNano(), now.UnixNano(), func(r store.ReviewRecord) error {
-		j, err := decode(r)
+		j, err := s.decode(r)
 		if err != nil {
 			return err
-		}
-		if j.OwnerID != s.owner {
-			return errors.New("review owner mismatch")
 		}
 		d := &days[time.Unix(0, r.Created).Sub(start)/(24*time.Hour)]
 		d.Reviews++

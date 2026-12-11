@@ -374,7 +374,7 @@ func TestReviewSummaryTimesAndPartialCost(t *testing.T) {
 
 // Review data stays inside the workspace: the owner's private and shared
 // threads can read it, public threads cannot. Agents filter only by the
-// statuses reviews have; "maintenance" selects an internal store query.
+// statuses reviews have.
 func TestReviewToolsAdmitWorkspaceThreadsAndStatuses(t *testing.T) {
 	g, st, _ := fixture(t)
 	var err error
