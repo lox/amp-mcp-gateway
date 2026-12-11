@@ -17,6 +17,7 @@ import (
 	"ampcode.com/lox/amp-mcp-gateway/internal/reviews"
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
 	"ampcode.com/lox/amp-mcp-gateway/internal/upstream"
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/sync/semaphore"
 )
 
@@ -343,5 +344,76 @@ func TestReviewHistoryAtAGlance(t *testing.T) {
 				t.Fatal("missing usage shown as zero")
 			}
 		})
+	}
+}
+
+// Reviews store Created and Started in nanoseconds but Completed and
+// Accepted.At in seconds;
+// agents read all three as the same instants the page shows.
+func TestReviewSummaryTimesAndPartialCost(t *testing.T) {
+	created := time.Date(2026, 12, 10, 1, 0, 0, 0, time.UTC)
+	j := reviews.Job{ID: "r1", Repository: "lox/repo", Number: 7, Status: "succeeded", Conclusion: "failure",
+		Created: created.UnixNano(), Started: created.Add(30 * time.Second).UnixNano(), Completed: created.Add(5 * time.Minute).Unix(),
+		Accepted: &reviews.Acceptance{By: "Lachlan", Reason: "known flake", At: created.Add(time.Hour).Unix()},
+		Threads:  []reviews.Thread{{ID: "T-a", Usage: &reviews.Usage{CostUSD: .25, ProviderEstimateUSD: new(1.5)}}, {ID: "T-b", UsageError: "unavailable"}},
+		Result:   &reviews.Result{Findings: []reviews.Finding{{Severity: "high"}, {Severity: "low"}, {Severity: "high"}}}}
+	got := summarizeReview(j)
+	if got.Created != "2026-12-10T01:00:00Z" || got.Started != "2026-12-10T01:00:30Z" || got.Completed != "2026-12-10T01:05:00Z" {
+		t.Fatalf("times: %s %s %s", got.Created, got.Started, got.Completed)
+	}
+	if got.Accepted == nil || *got.Accepted != (reviewAccept{By: "Lachlan", Reason: "known flake", At: "2026-12-10T02:00:00Z"}) {
+		t.Fatalf("accepted: %+v", got.Accepted)
+	}
+	if got.Cost != (reviewCost{CreditsUSD: .25, ProviderEstimateUSD: 1.5, Attempts: 2, AttemptsWithUsage: 1, AttemptsWithEstimate: 1}) {
+		t.Fatalf("cost: %+v", got.Cost)
+	}
+	if got.Findings["high"] != 2 || got.Findings["low"] != 1 || len(got.Findings) != 2 || strings.Join(got.Threads, ",") != "T-a,T-b" {
+		t.Fatalf("findings or threads: %+v %v", got.Findings, got.Threads)
+	}
+}
+
+// Review data stays inside the workspace: the owner's private and shared
+// threads can read it, public threads cannot. Agents filter only by the
+// statuses reviews have; "maintenance" selects an internal store query.
+func TestReviewToolsAdmitWorkspaceThreadsAndStatuses(t *testing.T) {
+	g, st, _ := fixture(t)
+	var err error
+	if g.Reviews, err = reviews.New(t.Context(), g.cfg.AmpUserID, st, reviews.CLI{Binary: "/nonexistent"}, &reviews.GitHub{}, semaphore.NewWeighted(1)); err != nil {
+		t.Fatal(err)
+	}
+	call := func(visibility, tool string, args map[string]any) (bool, string) {
+		t.Helper()
+		identity := demoIdentity(g.cfg.AmpUserID)
+		identity.ThreadVisibility = visibility
+		h := g.mcpHandler()
+		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			h.ServeHTTP(w, r.WithContext(withAmpIdentity(r.Context(), identity)))
+		}))
+		defer server.Close()
+		session, err := mcp.NewClient(&mcp.Implementation{Name: "reviews-test", Version: "1"}, nil).Connect(t.Context(), &mcp.StreamableClientTransport{Endpoint: server.URL, MaxRetries: -1, DisableStandaloneSSE: true}, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer session.Close()
+		result, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: tool, Arguments: args})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result.IsError, result.Content[0].(*mcp.TextContent).Text
+	}
+	const publicRefusal = "review state is unavailable in public threads"
+	for visibility, allowed := range map[string]bool{"private": true, "thread_group_shared": true, "thread_workspace_shared": true, "public_unlisted": false, "": false} {
+		if failed, text := call(visibility, "list_reviews", map[string]any{}); failed == allowed || !allowed && text != publicRefusal {
+			t.Errorf("list_reviews from %q thread: error=%v %q", visibility, failed, text)
+		}
+		// With no stored review, an admitted caller reaches the lookup.
+		if _, text := call(visibility, "get_review", map[string]any{"id": "missing"}); allowed != (text == "review unavailable") || !allowed && text != publicRefusal {
+			t.Errorf("get_review from %q thread: %q", visibility, text)
+		}
+	}
+	for status, refused := range map[string]bool{"maintenance": true, "failed": false, "": false} {
+		if failed, text := call("private", "list_reviews", map[string]any{"status": status}); failed != refused {
+			t.Errorf("status %q: refused=%v, want %v (%q)", status, failed, refused, text)
+		}
 	}
 }

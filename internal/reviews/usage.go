@@ -35,17 +35,11 @@ func (s *Service) UsageSummary(ctx context.Context, now time.Time) ([]DailyUsage
 		d := &days[time.Unix(0, r.Created).Sub(start)/(24*time.Hour)]
 		d.Reviews++
 		d.Threads += len(j.Threads)
-		for _, thread := range j.Threads {
-			if thread.Usage == nil {
-				continue
-			}
-			d.Known++
-			d.Credits += thread.Usage.CostUSD
-			if thread.Usage.ProviderEstimateUSD != nil {
-				d.Estimates++
-				d.ProviderEstimate += *thread.Usage.ProviderEstimateUSD
-			}
-		}
+		c := j.Cost()
+		d.Known += c.Known
+		d.Credits += c.Credits
+		d.Estimates += c.Estimates
+		d.ProviderEstimate += c.ProviderEstimate
 		return nil
 	})
 	return days, err

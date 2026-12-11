@@ -5,13 +5,14 @@ Streamable HTTP MCP connection. It centralizes credentials, lets owners review
 or deny consequential tool calls in a browser, and keeps a durable history of
 requests and outcomes.
 
-The gateway exposes five tools to agents:
+The gateway exposes seven tools to agents:
 
 - `find_tools` searches the owner's reviewed tool catalogue.
 - `call_tools` submits one tool call for execution or human approval.
 - `get_operation` returns the persisted status and result.
 - `propose_policy_changes` prepares permission changes for human review.
 - `propose_integration` prepares a [JavaScript adapter](docs/javascript.md) for owner review and installation.
+- `list_reviews` and `get_review` read the account's [code reviews](docs/reviews.md#inspect-reviews-from-an-agent) without changing them.
 
 Extension-aware clients also discover a [gateway usage skill](docs/dev.md#mcp-usage-skills),
 with instructions loaded only when needed.

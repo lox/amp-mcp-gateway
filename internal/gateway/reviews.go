@@ -129,20 +129,9 @@ func reviewStats(j reviews.Job) any {
 			}
 		}
 	}
-	credits, estimate, known, estimates := 0.0, 0.0, 0, 0
-	pending := j.Status == "queued" || j.Status == "running"
-	for _, t := range j.Threads {
-		if t.Usage == nil {
-			pending = pending || t.UsageError == ""
-			continue
-		}
-		known++
-		credits += t.Usage.CostUSD
-		if t.Usage.ProviderEstimateUSD != nil {
-			estimates++
-			estimate += *t.Usage.ProviderEstimateUSD
-		}
-	}
+	cost := j.Cost()
+	credits, estimate, known, estimates := cost.Credits, cost.ProviderEstimate, cost.Known, cost.Estimates
+	pending := j.Status == "queued" || j.Status == "running" || slices.ContainsFunc(j.Threads, func(t reviews.Thread) bool { return t.Usage == nil && t.UsageError == "" })
 	if len(j.Threads) > 0 || pending {
 		v.Credits, v.Estimate = "Unavailable", "Not reported"
 		if pending {
@@ -452,6 +441,15 @@ func (g *Gateway) renderReviews(w http.ResponseWriter, r *http.Request, message 
 		filter.Status = status
 	}
 	jobs, err := g.Reviews.History(r.Context(), filter)
+	// Unfiltered history always shows the review pausing the queue, even when
+	// it is older than the latest page.
+	if err == nil && filter == (reviews.HistoryFilter{}) {
+		var blocker *reviews.Job
+		blocker, err = g.Reviews.Blocker(r.Context())
+		if blocker != nil && !slices.ContainsFunc(jobs, func(j reviews.Job) bool { return j.ID == blocker.ID }) {
+			jobs = append([]reviews.Job{*blocker}, jobs...)
+		}
+	}
 	// Refresh keeps the accepted filters; Clear is the explicit reset.
 	refresh := url.Values{}
 	for key, value := range map[string]string{"repo": filter.Repository, "status": filter.Status} {
