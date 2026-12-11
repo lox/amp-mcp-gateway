@@ -224,8 +224,8 @@ func encodeCatalogue(c Catalogue) ([]byte, map[string][]byte, error) {
 }
 
 // Caller holds g.mu. Validate before persistence; publish only after commit.
-func (g *Gateway) saveCatalogue(ctx context.Context, c Catalogue, m *upstream.Manager, events ...store.Event) error {
-	return g.commitCatalogue(ctx, c, m, nil, events...)
+func (g *Gateway) saveCatalogue(ctx context.Context, c Catalogue, events ...store.Event) error {
+	return g.commitCatalogue(ctx, c, nil, events...)
 }
 
 // connectionChange marks a catalogue that differs from the current one only in
@@ -237,7 +237,7 @@ type connectionChange struct {
 }
 
 // Caller holds g.mu. A nil change revokes all queued and standing authority.
-func (g *Gateway) commitCatalogue(ctx context.Context, c Catalogue, m *upstream.Manager, change *connectionChange, events ...store.Event) error {
+func (g *Gateway) commitCatalogue(ctx context.Context, c Catalogue, change *connectionChange, events ...store.Event) error {
 	revision := digest(g.catalogue())
 	next := g.cfg
 	next.Catalogue = c
@@ -280,16 +280,16 @@ func (g *Gateway) commitCatalogue(ctx context.Context, c Catalogue, m *upstream.
 		}
 		err = g.store.SaveCatalogueProtectingWithSecrets(ctx, raw, private, secrets, events...)
 		if err == nil {
-			m.Install(manager)
+			g.upstream.Install(manager)
 		}
 	case change.remove:
-		err = m.Remove(change.id, manager, func() error {
+		err = g.upstream.Remove(change.id, manager, func() error {
 			return g.store.SaveConnectionCatalogue(ctx, raw, change.id, change.reason, true, events...)
 		})
 	default:
 		err = g.store.SaveConnectionCatalogue(ctx, raw, change.id, change.reason, false, events...)
 		if err == nil {
-			m.Install(manager)
+			g.upstream.Install(manager)
 		}
 	}
 	if err != nil {
@@ -369,17 +369,17 @@ func (g *Gateway) newDraft(draft toolDraft) (string, error) {
 
 var connectionID = regexp.MustCompile(`^[a-zA-Z0-9_-]{1,60}$`)
 
-func (g *Gateway) registerConnections(mux *http.ServeMux, m *upstream.Manager) {
+func (g *Gateway) registerConnections(mux *http.ServeMux) {
 	mux.HandleFunc("GET /policy-proposals/{ticket}", g.reviewPolicies)
-	mux.HandleFunc("POST /policy-proposals/{ticket}/{decision}", func(w http.ResponseWriter, r *http.Request) { g.decidePolicies(w, r, m) })
+	mux.HandleFunc("POST /policy-proposals/{ticket}/{decision}", g.decidePolicies)
 	mux.HandleFunc("GET /connections/new", func(w http.ResponseWriter, r *http.Request) { g.addPage(w, r, nil, "", false) })
-	mux.HandleFunc("POST /connections", func(w http.ResponseWriter, r *http.Request) { g.addConnection(w, r, m) })
-	mux.HandleFunc("GET /connections/{id}/tools", func(w http.ResponseWriter, r *http.Request) { g.connectionTools(w, r, m) })
-	mux.HandleFunc("POST /connections/{id}/discover", func(w http.ResponseWriter, r *http.Request) { g.discoverTools(w, r, m) })
-	mux.HandleFunc("POST /connections/{id}/tools", func(w http.ResponseWriter, r *http.Request) { g.saveTools(w, r, m) })
-	mux.HandleFunc("POST /connections/{id}/disable", func(w http.ResponseWriter, r *http.Request) { g.setConnectionDisabled(w, r, m, true) })
-	mux.HandleFunc("POST /connections/{id}/enable", func(w http.ResponseWriter, r *http.Request) { g.setConnectionDisabled(w, r, m, false) })
-	mux.HandleFunc("POST /connections/{id}/remove", func(w http.ResponseWriter, r *http.Request) { g.removeConnection(w, r, m) })
+	mux.HandleFunc("POST /connections", g.addConnection)
+	mux.HandleFunc("GET /connections/{id}/tools", g.connectionTools)
+	mux.HandleFunc("POST /connections/{id}/discover", g.discoverTools)
+	mux.HandleFunc("POST /connections/{id}/tools", g.saveTools)
+	mux.HandleFunc("POST /connections/{id}/disable", func(w http.ResponseWriter, r *http.Request) { g.setConnectionDisabled(w, r, true) })
+	mux.HandleFunc("POST /connections/{id}/enable", func(w http.ResponseWriter, r *http.Request) { g.setConnectionDisabled(w, r, false) })
+	mux.HandleFunc("POST /connections/{id}/remove", g.removeConnection)
 	mux.HandleFunc("POST /connections/{id}/test", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		g.mu.RLock()
@@ -395,10 +395,10 @@ func (g *Gateway) registerConnections(mux *http.ServeMux, m *upstream.Manager) {
 			return
 		}
 		// Only presentation-safe health is returned, never provider errors or tools.
-		_ = m.TestConnection(r.Context(), id)
+		_ = g.upstream.TestConnection(r.Context(), id)
 		if r.Header.Get("Accept") == "text/vnd.gateway.connection-row+html" {
 			// The summary is swapped out of band so bulk tests keep the header counts current.
-			rows, err := g.connectionRows(r.Context(), m)
+			rows, err := g.connectionRows(r.Context())
 			i := slices.IndexFunc(rows, func(row connectionRow) bool { return row.ID == id })
 			if err != nil || i < 0 {
 				http.Error(w, "could not render connection status", 500)
@@ -421,7 +421,7 @@ func (g *Gateway) registerConnections(mux *http.ServeMux, m *upstream.Manager) {
 		}
 		if r.Header.Get("Accept") == "text/vnd.gateway.health+html" {
 			w.Header().Set("Content-Type", "text/html; charset=utf-8")
-			if err := page.ExecuteTemplate(w, "health", m.Health(r.Context(), id)); err != nil {
+			if err := page.ExecuteTemplate(w, "health", g.upstream.Health(r.Context(), id)); err != nil {
 				http.Error(w, "could not render connection status", 500)
 			}
 			return
@@ -437,9 +437,8 @@ func (g *Gateway) addPage(w http.ResponseWriter, r *http.Request, values map[str
 	g.render(w, r, map[string]any{"AddConnection": true, "Values": values, "Error": message, "BaseURL": g.cfg.BaseURL, "ExistingOAuthClientRequired": existingClientRequired})
 }
 
-func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request, m *upstream.Manager) {
-	r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
-	if r.ParseForm() != nil {
+func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request) {
+	if parseForm(w, r, 32<<10) != nil {
 		http.Error(w, "invalid form", 400)
 		return
 	}
@@ -502,7 +501,7 @@ func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request, m *upstr
 	}
 	next := g.catalogue()
 	next.Connections = append(append([]upstream.Connection(nil), next.Connections...), c)
-	err := g.saveCatalogue(r.Context(), next, m)
+	err := g.saveCatalogue(r.Context(), next)
 	g.mu.Unlock()
 	if err != nil {
 		fail(err.Error())
@@ -519,7 +518,7 @@ func (g *Gateway) remoteConnection(id string) bool {
 // setConnectionDisabled hides a remote connection's tools from agents without
 // forgetting its credentials or saved permissions. Disabling denies its queued
 // requests and revokes its standing approvals; other connections are unaffected.
-func (g *Gateway) setConnectionDisabled(w http.ResponseWriter, r *http.Request, m *upstream.Manager, disabled bool) {
+func (g *Gateway) setConnectionDisabled(w http.ResponseWriter, r *http.Request, disabled bool) {
 	id := r.PathValue("id")
 	g.mu.Lock()
 	if !g.remoteConnection(id) {
@@ -540,7 +539,7 @@ func (g *Gateway) setConnectionDisabled(w http.ResponseWriter, r *http.Request, 
 		} else {
 			delete(next.DisabledConnections, id)
 		}
-		err = g.commitCatalogue(r.Context(), next, m, &connectionChange{id: id, reason: kind}, store.Event{Kind: kind, Actor: browserActor(r)})
+		err = g.commitCatalogue(r.Context(), next, &connectionChange{id: id, reason: kind}, store.Event{Kind: kind, Actor: browserActor(r)})
 	}
 	g.mu.Unlock()
 	if err != nil {
@@ -553,9 +552,8 @@ func (g *Gateway) setConnectionDisabled(w http.ResponseWriter, r *http.Request, 
 // removeConnection deletes a remote connection, its saved tools and policies,
 // and every stored OAuth credential for it. Its queued requests are denied and
 // its standing approvals revoked; audit history and past results remain.
-func (g *Gateway) removeConnection(w http.ResponseWriter, r *http.Request, m *upstream.Manager) {
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	if r.ParseForm() != nil || r.PostForm.Get("confirm") != "remove" {
+func (g *Gateway) removeConnection(w http.ResponseWriter, r *http.Request) {
+	if parseForm(w, r, 4096) != nil || r.PostForm.Get("confirm") != "remove" {
 		http.Error(w, "Confirm removal to delete this connection.", http.StatusBadRequest)
 		return
 	}
@@ -578,7 +576,7 @@ func (g *Gateway) removeConnection(w http.ResponseWriter, r *http.Request, m *up
 	delete(next.ToolDefaults, id)
 	delete(next.PrivateConnections, id)
 	delete(next.DisabledConnections, id)
-	err := g.commitCatalogue(r.Context(), next, m, &connectionChange{id: id, reason: "connection-removed", remove: true}, store.Event{Kind: "connection-removed", Actor: browserActor(r)})
+	err := g.commitCatalogue(r.Context(), next, &connectionChange{id: id, reason: "connection-removed", remove: true}, store.Event{Kind: "connection-removed", Actor: browserActor(r)})
 	g.mu.Unlock()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
@@ -671,7 +669,7 @@ func summarizeConnections(rows []connectionRow) connectionSummary {
 }
 
 // connectionRows lists connections, with those needing owner action first.
-func (g *Gateway) connectionRows(ctx context.Context, m *upstream.Manager) ([]connectionRow, error) {
+func (g *Gateway) connectionRows(ctx context.Context) ([]connectionRow, error) {
 	calls, err := g.store.RecentCalls(ctx)
 	if err != nil {
 		return nil, err
@@ -720,7 +718,7 @@ func (g *Gateway) connectionRows(ctx context.Context, m *upstream.Manager) ([]co
 	g.mu.RUnlock()
 	for i := range rows {
 		row := &rows[i]
-		row.Health = m.Health(ctx, row.ID)
+		row.Health = g.upstream.Health(ctx, row.ID)
 		if row.Disabled {
 			continue // Agents cannot use it, so its health needs no action.
 		}
@@ -746,7 +744,7 @@ func (g *Gateway) connectionRows(ctx context.Context, m *upstream.Manager) ([]co
 	return rows, nil
 }
 
-func (g *Gateway) connectionSettings(w http.ResponseWriter, r *http.Request, m *upstream.Manager) {
+func (g *Gateway) connectionSettings(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	g.mu.RLock()
 	remote := g.remoteConnection(id)
@@ -756,11 +754,11 @@ func (g *Gateway) connectionSettings(w http.ResponseWriter, r *http.Request, m *
 		http.NotFound(w, r)
 		return
 	}
-	connection["Health"] = m.Health(r.Context(), id)
+	connection["Health"] = g.upstream.Health(r.Context(), id)
 	g.render(w, r, map[string]any{"ConnectionSettings": true, "Connection": connection})
 }
 
-func (g *Gateway) toolsPage(w http.ResponseWriter, r *http.Request, m *upstream.Manager, id string, tools []Tool, ticket, message string, saved bool) {
+func (g *Gateway) toolsPage(w http.ResponseWriter, r *http.Request, id string, tools []Tool, ticket, message string, saved bool) {
 	connection := g.connectionView(id)
 	g.mu.RLock()
 	draft := g.drafts[ticket]
@@ -769,7 +767,7 @@ func (g *Gateway) toolsPage(w http.ResponseWriter, r *http.Request, m *upstream.
 		http.NotFound(w, nil)
 		return
 	}
-	connection["Health"] = m.Health(r.Context(), id)
+	connection["Health"] = g.upstream.Health(r.Context(), id)
 	rows := []map[string]any{}
 	added, changed := 0, 0
 	for _, tool := range tools {
@@ -785,7 +783,7 @@ func (g *Gateway) toolsPage(w http.ResponseWriter, r *http.Request, m *upstream.
 	g.render(w, r, map[string]any{"ToolReview": true, "Connection": connection, "Rows": rows, "Ticket": ticket, "Draft": draft, "JevAvailable": g.policyClient.Key != "", "Added": added, "Changed": changed, "Error": message, "Saved": saved})
 }
 
-func (g *Gateway) connectionTools(w http.ResponseWriter, r *http.Request, m *upstream.Manager) {
+func (g *Gateway) connectionTools(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	g.mu.Lock()
 	tools := []Tool{}
@@ -800,12 +798,11 @@ func (g *Gateway) connectionTools(w http.ResponseWriter, r *http.Request, m *ups
 	if err != nil {
 		message = err.Error()
 	}
-	g.toolsPage(w, r, m, id, tools, ticket, message, r.URL.Query().Get("saved") == "1")
+	g.toolsPage(w, r, id, tools, ticket, message, r.URL.Query().Get("saved") == "1")
 }
 
-func (g *Gateway) discoverTools(w http.ResponseWriter, r *http.Request, m *upstream.Manager) {
-	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-	if r.ParseForm() != nil {
+func (g *Gateway) discoverTools(w http.ResponseWriter, r *http.Request) {
+	if parseForm(w, r, 64<<10) != nil {
 		http.Error(w, "invalid form", 400)
 		return
 	}
@@ -833,9 +830,9 @@ func (g *Gateway) discoverTools(w http.ResponseWriter, r *http.Request, m *upstr
 	}
 	g.mu.Unlock()
 	failed := func(message string) {
-		g.toolsPage(w, r, m, id, previous.Tools, previousTicket, message, false)
+		g.toolsPage(w, r, id, previous.Tools, previousTicket, message, false)
 	}
-	discovered, err := m.ListTools(r.Context(), id)
+	discovered, err := g.upstream.ListTools(r.Context(), id)
 	if err != nil {
 		failed("Could not fetch tools. Check the URL and credentials, or connect OAuth first. Existing policies are unchanged.")
 		return
@@ -860,7 +857,7 @@ func (g *Gateway) discoverTools(w http.ResponseWriter, r *http.Request, m *upstr
 	g.mu.Lock()
 	if revision != digest(g.catalogue()) {
 		g.mu.Unlock()
-		g.toolsPage(w, r, m, id, nil, "", "Configuration changed while fetching. Fetch again.", false)
+		g.toolsPage(w, r, id, nil, "", "Configuration changed while fetching. Fetch again.", false)
 		return
 	}
 	draft := toolDraft{Connection: id, Tools: tools, Default: previous.Default, Private: previous.Private, Changes: map[string]string{}}
@@ -944,12 +941,11 @@ func (g *Gateway) discoverTools(w http.ResponseWriter, r *http.Request, m *upstr
 	if err != nil {
 		message = err.Error()
 	}
-	g.toolsPage(w, r, m, id, tools, ticket, message, false)
+	g.toolsPage(w, r, id, tools, ticket, message, false)
 }
 
-func (g *Gateway) saveTools(w http.ResponseWriter, r *http.Request, m *upstream.Manager) {
-	r.Body = http.MaxBytesReader(w, r.Body, 64<<10)
-	if r.ParseForm() != nil {
+func (g *Gateway) saveTools(w http.ResponseWriter, r *http.Request) {
+	if parseForm(w, r, 64<<10) != nil {
 		http.Error(w, "invalid form", 400)
 		return
 	}
@@ -989,7 +985,7 @@ func (g *Gateway) saveTools(w http.ResponseWriter, r *http.Request, m *upstream.
 		}
 	}
 	next.Tools = append(next.Tools, draft.Tools...)
-	err = g.saveCatalogue(r.Context(), next, m)
+	err = g.saveCatalogue(r.Context(), next)
 	if err != nil {
 		g.drafts[ticket] = draft
 	} else {
@@ -999,7 +995,7 @@ func (g *Gateway) saveTools(w http.ResponseWriter, r *http.Request, m *upstream.
 	}
 	g.mu.Unlock()
 	if err != nil {
-		g.toolsPage(w, r, m, id, draft.Tools, ticket, err.Error(), false)
+		g.toolsPage(w, r, id, draft.Tools, ticket, err.Error(), false)
 		return
 	}
 	http.Redirect(w, r, "/connections/"+id+"/tools?saved=1", http.StatusSeeOther)

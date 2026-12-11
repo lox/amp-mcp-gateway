@@ -3,9 +3,9 @@ package gateway
 import (
 	_ "embed"
 	"html/template"
-	"log/slog"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -17,6 +17,9 @@ import (
 
 //go:embed audit.html
 var auditHTML string
+
+// outcomes are the audit filters: two groups of statuses, then each status.
+var outcomes = append([]string{"active", "investigate"}, store.OperationStatuses...)
 
 var auditTemplateFuncs = template.FuncMap{
 	"stamp": func(epoch int64, zone string) string {
@@ -192,7 +195,6 @@ func (g *Gateway) audit(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "Audit unavailable. Try again shortly.", http.StatusServiceUnavailable)
 			return
 		}
-		w.Header().Set("Cache-Control", "no-store")
 		g.renderAudit(w, r, "audit-list", map[string]any{"Section": "audit", "RawAudit": true, "Events": events, "Zone": zone})
 		return
 	}
@@ -214,9 +216,7 @@ func (g *Gateway) audit(w http.ResponseWriter, r *http.Request) {
 		bad()
 		return
 	}
-	switch f.Outcome {
-	case "", "active", "investigate", "pending", "ready", "running", "succeeded", "failed", "unknown", "denied", "expired":
-	default:
+	if f.Outcome != "" && !slices.Contains(outcomes, f.Outcome) {
 		bad()
 		return
 	}
@@ -244,7 +244,6 @@ func (g *Gateway) audit(w http.ResponseWriter, r *http.Request) {
 		values.Set("before_id", last.ID)
 		older = "/audit?" + values.Encode()
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	g.mu.RLock()
 	connections := make([]map[string]string, 0, len(g.cfg.Connections))
 	for _, c := range g.cfg.Connections {
@@ -255,7 +254,7 @@ func (g *Gateway) audit(w http.ResponseWriter, r *http.Request) {
 		"Section":  "audit",
 		"Requests": requests, "Filter": f, "Period": period, "Zone": zone,
 		"Connections": connections,
-		"Outcomes":    []string{"active", "investigate", "pending", "ready", "running", "succeeded", "failed", "unknown", "denied", "expired"},
+		"Outcomes":    outcomes,
 		"Older":       older, "Latest": latest,
 	})
 }
@@ -271,16 +270,6 @@ func (g *Gateway) actorNames(r *http.Request) map[string]string {
 }
 
 func (g *Gateway) renderAudit(w http.ResponseWriter, r *http.Request, fragment string, data map[string]any) {
-	w.Header().Set("Vary", "HX-Request")
 	data["Current"] = r.URL.RequestURI()
-	data["ActorNames"] = g.actorNames(r)
-	if r.Header.Get("HX-Request") == "true" {
-		data["AmpNames"] = g.ampNames(r, data)
-		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		if err := page.ExecuteTemplate(w, fragment, data); err != nil {
-			slog.Error("render audit fragment", "error", err)
-		}
-		return
-	}
-	g.render(w, r, data)
+	g.renderLive(w, r, fragment, data)
 }

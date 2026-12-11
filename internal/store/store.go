@@ -579,7 +579,7 @@ func (s *Store) Submit(ctx context.Context, o Operation) (Operation, error) {
 	if !errors.Is(err, sql.ErrNoRows) {
 		return o, err
 	}
-	if o.Status == "pending" {
+	if o.Status == OperationPending {
 		for _, id := range approvalGrantIDs(o) {
 			grant, err := s.activeGrant(ctx, tx, id)
 			if err != nil {
@@ -588,7 +588,7 @@ func (s *Store) Submit(ctx context.Context, o Operation) (Operation, error) {
 			if grant != nil {
 				o.ApprovalScope, o.ApprovalGrant = grant.Scope, grant.ID
 				o.ApprovalGrantSource = grant.OperationID
-				o.Status = "ready"
+				o.Status = OperationReady
 				break
 			}
 		}
@@ -603,7 +603,7 @@ func (s *Store) Submit(ctx context.Context, o Operation) (Operation, error) {
 	}
 	encrypted := s.seal("operation:"+o.ID, b)
 	delta := ledgerUsage{operations: 1, events: 1, bytes: int64(len(encrypted) + len(o.ID) + len(o.Status) + len(actor))}
-	if o.Status == "pending" || o.Status == "ready" || o.Status == "running" {
+	if o.Status == OperationPending || o.Status == OperationReady || o.Status == OperationRunning {
 		delta.outstanding = 1
 	}
 	if err := s.checkAdmission(ctx, tx, delta); err != nil {
@@ -621,7 +621,7 @@ func (s *Store) Submit(ctx context.Context, o Operation) (Operation, error) {
 	if err := tx.Commit(); err != nil {
 		return o, err
 	}
-	if o.Status == "ready" {
+	if o.Status == OperationReady {
 		s.signalReady()
 	}
 	return o, nil
@@ -643,6 +643,23 @@ func event(ctx context.Context, tx *sql.Tx, id, kind, actor string) error {
 	return err
 }
 
+// Operation statuses, which are also the kinds of the events that record
+// them. Pending awaits the owner, ready awaits the worker; the last four
+// statuses end an operation.
+const (
+	OperationPending   = "pending"
+	OperationReady     = "ready"
+	OperationRunning   = "running"
+	OperationSucceeded = "succeeded"
+	OperationFailed    = "failed"
+	OperationUnknown   = "unknown"
+	OperationDenied    = "denied"
+	OperationExpired   = "expired"
+)
+
+// OperationStatuses lists every operation status in lifecycle order.
+var OperationStatuses = []string{OperationPending, OperationReady, OperationRunning, OperationSucceeded, OperationFailed, OperationUnknown, OperationDenied, OperationExpired}
+
 // ErrNotPending reports a decision on a request that was already decided or expired.
 var ErrNotPending = errors.New("operation no longer awaiting approval or expired")
 
@@ -657,9 +674,9 @@ func (s *Store) Decide(ctx context.Context, id, actor string, approve bool) erro
 }
 
 func (s *Store) decide(ctx context.Context, id, actor string, approve bool, options *ApprovalOptions, current func(Operation) bool, shown string) (int, error) {
-	status := "denied"
+	status := OperationDenied
 	if approve {
-		status = "ready"
+		status = OperationReady
 	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -718,7 +735,7 @@ func (s *Store) decide(ctx context.Context, id, actor string, approve bool, opti
 // just created, recording the grant as its authority as Submit does.
 func (s *Store) approveByGrant(ctx context.Context, tx *sql.Tx, o Operation, g ApprovalGrant, actor string) error {
 	o.ApprovalScope, o.ApprovalGrant, o.ApprovalGrantSource = g.Scope, g.ID, g.OperationID
-	o.Status = "ready"
+	o.Status = OperationReady
 	b, err := json.Marshal(o)
 	if err != nil {
 		return err
@@ -793,7 +810,7 @@ func (s *Store) Claim(ctx context.Context) (Operation, error) {
 
 // Finish persists the outcome and corresponding audit event atomically.
 func (s *Store) Finish(ctx context.Context, o Operation, status string, result json.RawMessage) error {
-	if status != "succeeded" && status != "failed" && status != "unknown" && status != "denied" {
+	if status != OperationSucceeded && status != OperationFailed && status != OperationUnknown && status != OperationDenied {
 		return errors.New("invalid terminal status")
 	}
 	o.Result = result

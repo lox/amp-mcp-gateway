@@ -71,7 +71,8 @@ func TestDeepJSONPresentation(t *testing.T) {
 		t.Fatal(err)
 	}
 	w := httptest.NewRecorder()
-	g.toolsPage(w, httptest.NewRequest("GET", "/connections/notes/tools", nil), m, "notes", []Tool{tool}, "fixture", "", false)
+	g.upstream = m
+	g.toolsPage(w, httptest.NewRequest("GET", "/connections/notes/tools", nil), "notes", []Tool{tool}, "fixture", "", false)
 	if w.Body.Len() > 100<<10 || !strings.Contains(html.UnescapeString(w.Body.String()), nested) {
 		t.Fatalf("schema presentation expanded or lost content: %d bytes", w.Body.Len())
 	}

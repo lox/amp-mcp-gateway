@@ -14,7 +14,6 @@ import (
 	"ampcode.com/lox/amp-mcp-gateway/internal/browserauth"
 	"ampcode.com/lox/amp-mcp-gateway/internal/fly"
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
-	"ampcode.com/lox/amp-mcp-gateway/internal/upstream"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
@@ -83,19 +82,19 @@ func (g *Gateway) integration(id string) (Integration, bool) {
 	return Integration{}, false
 }
 
-func (g *Gateway) registerIntegrations(mux *http.ServeMux, m *upstream.Manager) {
+func (g *Gateway) registerIntegrations(mux *http.ServeMux) {
 	mux.HandleFunc("GET /integrations/javascript", g.javascriptPage)
 	mux.HandleFunc("GET /integration-proposals/{ticket}", g.reviewIntegration)
-	mux.HandleFunc("POST /integration-proposals/{ticket}/{decision}", func(w http.ResponseWriter, r *http.Request) { g.decideIntegration(w, r, m) })
-	mux.HandleFunc("POST /integrations/javascript", func(w http.ResponseWriter, r *http.Request) { g.uploadJavaScript(w, r, m) })
+	mux.HandleFunc("POST /integration-proposals/{ticket}/{decision}", g.decideIntegration)
+	mux.HandleFunc("POST /integrations/javascript", g.uploadJavaScript)
 	mux.HandleFunc("GET /integrations/javascript/{id}", g.javascriptPage)
-	mux.HandleFunc("POST /integrations/javascript/{id}", func(w http.ResponseWriter, r *http.Request) { g.uploadJavaScript(w, r, m) })
+	mux.HandleFunc("POST /integrations/javascript/{id}", g.uploadJavaScript)
 	mux.HandleFunc("GET /integrations/fly", g.flyIntegrationPage)
-	mux.HandleFunc("POST /integrations/fly", func(w http.ResponseWriter, r *http.Request) { g.saveFlyIntegration(w, r, m) })
-	mux.HandleFunc("POST /integrations/fly/remove", func(w http.ResponseWriter, r *http.Request) { g.removeFlyIntegration(w, r, m) })
+	mux.HandleFunc("POST /integrations/fly", g.saveFlyIntegration)
+	mux.HandleFunc("POST /integrations/fly/remove", g.removeFlyIntegration)
 	mux.HandleFunc("GET /secrets", g.secretsPage)
-	mux.HandleFunc("POST /secrets", func(w http.ResponseWriter, r *http.Request) { g.saveSecret(w, r, m) })
-	mux.HandleFunc("POST /secrets/{id}/remove", func(w http.ResponseWriter, r *http.Request) { g.removeSecret(w, r, m) })
+	mux.HandleFunc("POST /secrets", g.saveSecret)
+	mux.HandleFunc("POST /secrets/{id}/remove", g.removeSecret)
 }
 
 func (g *Gateway) secretIntegrations() []Integration {
@@ -120,9 +119,8 @@ func (g *Gateway) secretsPage(w http.ResponseWriter, r *http.Request) {
 	g.render(w, r, map[string]any{"SecretsPage": true, "Secrets": views, "Saved": r.URL.Query().Get("saved") == "1"})
 }
 
-func (g *Gateway) saveSecret(w http.ResponseWriter, r *http.Request, m *upstream.Manager) {
-	r.Body = http.MaxBytesReader(w, r.Body, 3*maxSecretBytes+(8<<10))
-	if r.ParseForm() != nil {
+func (g *Gateway) saveSecret(w http.ResponseWriter, r *http.Request) {
+	if parseForm(w, r, 3*maxSecretBytes+(8<<10)) != nil {
 		http.Error(w, "invalid form", http.StatusBadRequest)
 		return
 	}
@@ -184,7 +182,7 @@ func (g *Gateway) saveSecret(w http.ResponseWriter, r *http.Request, m *upstream
 	next := g.catalogue()
 	next.Integrations = slices.DeleteFunc(next.Integrations, func(i Integration) bool { return i.ID == id })
 	next.Integrations = append(next.Integrations, Integration{ID: id, Provider: secretProvider, Account: name, Credential: credential, Policy: policy})
-	err := g.saveCatalogue(r.Context(), next, m, store.Event{Kind: "secret-saved", Actor: browserActor(r)})
+	err := g.saveCatalogue(r.Context(), next, store.Event{Kind: "secret-saved", Actor: browserActor(r)})
 	g.mu.Unlock()
 	if err != nil {
 		fail(err.Error())
@@ -193,7 +191,7 @@ func (g *Gateway) saveSecret(w http.ResponseWriter, r *http.Request, m *upstream
 	http.Redirect(w, r, "/secrets?saved=1", http.StatusSeeOther)
 }
 
-func (g *Gateway) removeSecret(w http.ResponseWriter, r *http.Request, m *upstream.Manager) {
+func (g *Gateway) removeSecret(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	g.mu.Lock()
 	integration, configured := g.integration(id)
@@ -204,7 +202,7 @@ func (g *Gateway) removeSecret(w http.ResponseWriter, r *http.Request, m *upstre
 	}
 	next := g.catalogue()
 	next.Integrations = slices.DeleteFunc(next.Integrations, func(i Integration) bool { return i.ID == id })
-	err := g.saveCatalogue(r.Context(), next, m, store.Event{Kind: "secret-removed", Actor: browserActor(r)})
+	err := g.saveCatalogue(r.Context(), next, store.Event{Kind: "secret-removed", Actor: browserActor(r)})
 	g.mu.Unlock()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
@@ -227,9 +225,8 @@ func (g *Gateway) flyIntegrationPage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func (g *Gateway) saveFlyIntegration(w http.ResponseWriter, r *http.Request, m *upstream.Manager) {
-	r.Body = http.MaxBytesReader(w, r.Body, 24<<10)
-	if r.ParseForm() != nil {
+func (g *Gateway) saveFlyIntegration(w http.ResponseWriter, r *http.Request) {
+	if parseForm(w, r, 24<<10) != nil {
 		http.Error(w, "invalid form", http.StatusBadRequest)
 		return
 	}
@@ -271,7 +268,7 @@ func (g *Gateway) saveFlyIntegration(w http.ResponseWriter, r *http.Request, m *
 	next := g.catalogue()
 	next.Integrations = slices.DeleteFunc(next.Integrations, func(i Integration) bool { return i.ID == flyIntegrationID })
 	next.Integrations = append(next.Integrations, Integration{ID: flyIntegrationID, Provider: "fly", Account: account, Credential: credential, Policy: policy})
-	err := g.saveCatalogue(r.Context(), next, m, store.Event{Kind: "integration-saved", Actor: browserActor(r)})
+	err := g.saveCatalogue(r.Context(), next, store.Event{Kind: "integration-saved", Actor: browserActor(r)})
 	g.mu.Unlock()
 	if err != nil {
 		fail(err.Error())
@@ -280,7 +277,7 @@ func (g *Gateway) saveFlyIntegration(w http.ResponseWriter, r *http.Request, m *
 	http.Redirect(w, r, "/integrations/fly?saved=1", http.StatusSeeOther)
 }
 
-func (g *Gateway) removeFlyIntegration(w http.ResponseWriter, r *http.Request, m *upstream.Manager) {
+func (g *Gateway) removeFlyIntegration(w http.ResponseWriter, r *http.Request) {
 	g.mu.Lock()
 	if _, configured := g.integration(flyIntegrationID); !configured {
 		g.mu.Unlock()
@@ -289,7 +286,7 @@ func (g *Gateway) removeFlyIntegration(w http.ResponseWriter, r *http.Request, m
 	}
 	next := g.catalogue()
 	next.Integrations = slices.DeleteFunc(next.Integrations, func(i Integration) bool { return i.ID == flyIntegrationID })
-	err := g.saveCatalogue(r.Context(), next, m, store.Event{Kind: "integration-removed", Actor: browserActor(r)})
+	err := g.saveCatalogue(r.Context(), next, store.Event{Kind: "integration-removed", Actor: browserActor(r)})
 	g.mu.Unlock()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)

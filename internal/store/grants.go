@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"slices"
 	"time"
 )
@@ -54,6 +55,13 @@ func argumentsDigest(arguments map[string]any) string {
 	return hex.EncodeToString(h[:])
 }
 
+// ErrInvalidApproval means the approval options cannot apply to the operation,
+// such as thread trust for a request without a verified thread.
+var ErrInvalidApproval = errors.New("invalid approval")
+
+// ErrGrantUnavailable means the standing approval is already revoked or never existed.
+var ErrGrantUnavailable = errors.New("approval grant unavailable or already revoked")
+
 func approvalGrant(o Operation, options ApprovalOptions) (ApprovalGrant, error) {
 	g := ApprovalGrant{
 		Scope: options.Scope, Breadth: options.Breadth, Expiry: options.Expiry,
@@ -67,27 +75,27 @@ func approvalGrant(o Operation, options ApprovalOptions) (ApprovalGrant, error) 
 	case "tool":
 	case "connection":
 		if o.ConnectionBinding == "" {
-			return g, errors.New("connection approval requires connection binding")
+			return g, fmt.Errorf("%w: connection approval requires connection binding", ErrInvalidApproval)
 		}
 		g.Tool, g.Binding = "", o.ConnectionBinding
 	default:
-		return g, errors.New("invalid approval breadth")
+		return g, fmt.Errorf("%w breadth", ErrInvalidApproval)
 	}
 	if options.Expiry != "1h" && options.Expiry != "24h" && options.Expiry != "never" {
-		return g, errors.New("invalid approval expiry")
+		return g, fmt.Errorf("%w expiry", ErrInvalidApproval)
 	}
 	switch options.Scope {
 	case "thread":
 		if o.AmpUserID == "" || o.AmpThreadID == "" {
-			return g, errors.New("thread approval requires verified Amp user and thread identity")
+			return g, fmt.Errorf("%w: thread approval requires verified Amp user and thread identity", ErrInvalidApproval)
 		}
 		g.AmpThreadID = o.AmpThreadID
 	case "project":
 		if o.AmpUserID == "" || o.AmpProjectID == "" {
-			return g, errors.New("project approval requires verified Amp user and project identity")
+			return g, fmt.Errorf("%w: project approval requires verified Amp user and project identity", ErrInvalidApproval)
 		}
 	default:
-		return g, errors.New("invalid approval scope")
+		return g, fmt.Errorf("%w scope", ErrInvalidApproval)
 	}
 	g.ID = grantID(g)
 	return g, nil
@@ -261,7 +269,7 @@ func (s *Store) RevokeApprovalGrant(ctx context.Context, id, actor string) error
 	defer tx.Rollback()
 	g, err := s.decodeGrant(tx.QueryRowContext(ctx, "SELECT id,payload FROM approval_grants WHERE id=? AND active=1", id))
 	if errors.Is(err, sql.ErrNoRows) {
-		return errors.New("approval grant unavailable or already revoked")
+		return ErrGrantUnavailable
 	}
 	if err != nil {
 		return err
@@ -275,7 +283,7 @@ func (s *Store) RevokeApprovalGrant(ctx context.Context, id, actor string) error
 		return err
 	}
 	if n != 1 {
-		return errors.New("approval grant unavailable or already revoked")
+		return ErrGrantUnavailable
 	}
 	if err := event(ctx, tx, g.OperationID, "approval-revoked", actor); err != nil {
 		return err

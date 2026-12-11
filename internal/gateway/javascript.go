@@ -73,7 +73,6 @@ func (g *Gateway) javascriptPage(w http.ResponseWriter, r *http.Request) {
 		}
 		data["Installations"], data["Proposals"] = installations, proposals
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	g.render(w, r, data)
 }
 
@@ -243,14 +242,12 @@ func (g *Gateway) javascriptUploadPage(w http.ResponseWriter, r *http.Request, m
 		}
 		data["Installation"] = connection
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	g.render(w, r, data)
 }
 
-func (g *Gateway) uploadJavaScript(w http.ResponseWriter, r *http.Request, m *upstream.Manager) {
+func (g *Gateway) uploadJavaScript(w http.ResponseWriter, r *http.Request) {
 	fail := func(message string) {
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
-		w.Header().Set("Cache-Control", "no-store")
 		w.WriteHeader(http.StatusBadRequest)
 		g.javascriptUploadPage(w, r, message)
 	}
@@ -285,7 +282,7 @@ func (g *Gateway) uploadJavaScript(w http.ResponseWriter, r *http.Request, m *up
 	next, err := g.javascriptCandidate(upload, token, secretRef, id, r.PostForm.Get("revision"))
 	if err == nil {
 		// Old tools retain saved blocks, but their artifact pins no longer match.
-		err = g.saveCatalogue(r.Context(), next, m)
+		err = g.saveCatalogue(r.Context(), next)
 	}
 	g.mu.Unlock()
 	if errors.Is(err, errJavaScriptChanged) {

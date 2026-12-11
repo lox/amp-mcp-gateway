@@ -259,7 +259,9 @@ func TestBulkDecisions(t *testing.T) {
 			t.Fatalf("requests not grouped by thread:\n%s", page)
 		}
 	}
-	for _, values := range []url.Values{{"decision": {"approve"}}, {"decision": {"trust"}, "id": {"bulk-one"}}} {
+	// Forms past their size limit are refused before any decision.
+	oversized := url.Values{"decision": {"deny"}, "id": {"bulk-one"}, "padding": {strings.Repeat("x", 64<<10)}}
+	for _, values := range []url.Values{{"decision": {"approve"}}, {"decision": {"trust"}, "id": {"bulk-one"}}, oversized} {
 		if w := formRequest(h, cookie, "POST", "/approvals/bulk", values); w.Code != 400 {
 			t.Fatalf("%v = %d", values, w.Code)
 		}
@@ -286,10 +288,34 @@ func TestBulkDecisions(t *testing.T) {
 	if o, _ := s.Get(t.Context(), "bulk-other"); o.Status != "denied" {
 		t.Fatalf("bulk-other = %s", o.Status)
 	}
+	// A single decision tells a decided request from an approval it cannot
+	// take: project trust for a request with no verified project.
+	noProject := thread
+	noProject.ProjectID = ""
+	if _, err := g.submit(withAmpIdentity(t.Context(), noProject), input("single-request", "single-request")); err != nil {
+		t.Fatal(err)
+	}
+	if w := formRequest(h, cookie, "POST", "/operations/bulk-decided/approve", nil); w.Code != http.StatusConflict {
+		t.Fatalf("decided request = %d", w.Code)
+	}
+	if w := formRequest(h, cookie, "POST", "/operations/single-request/approve", url.Values{"trust": {"project"}, "shown-project": {"none"}}); w.Code != http.StatusBadRequest {
+		t.Fatalf("invalid trust = %d %s", w.Code, w.Body.String())
+	}
+	if o, _ := s.Get(t.Context(), "single-request"); o.Status != "pending" {
+		t.Fatalf("invalid trust changed the request: %s", o.Status)
+	}
+	if w := formRequest(h, cookie, "POST", "/approval-grants/missing/revoke", nil); w.Code != http.StatusConflict {
+		t.Fatalf("missing grant = %d", w.Code)
+	}
 	// A storage failure is reported, not counted as already decided.
 	s.Close()
 	if w := formRequest(h, cookie, "POST", "/approvals/bulk", url.Values{"decision": {"deny"}, "id": {"bulk-one"}}); w.Code != 503 || !strings.Contains(w.Body.String(), "Recorded 0 decisions") {
 		t.Fatalf("storage failure = %d %s", w.Code, w.Body.String())
+	}
+	for _, path := range []string{"/operations/single-request/deny", "/approval-grants/missing/revoke"} {
+		if w := formRequest(h, cookie, "POST", path, nil); w.Code != http.StatusServiceUnavailable {
+			t.Fatalf("%s with storage failure = %d", path, w.Code)
+		}
 	}
 }
 
