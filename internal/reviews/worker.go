@@ -645,9 +645,22 @@ func (s *Service) Maintain(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	// A slow GitHub must not hold up the rest of maintenance.
+	// Settle pending acceptances first, within one read budget, so slow
+	// cleanup cannot spend it. Cleanup moves each review to the back of the
+	// queue, so a slow read does not keep starving the same claims.
 	read, cancel := context.WithTimeout(ctx, acceptRead)
 	defer cancel()
+	for i, j := range jobs {
+		if j.Accepted == nil || !j.Accepted.Pending || j.Status == store.ReviewQueued || j.Status == store.ReviewRunning {
+			continue
+		}
+		if err := s.checkAcceptance(ctx, read, j); err != nil {
+			return err
+		}
+		if jobs[i], err = s.get(ctx, j.ID); err != nil {
+			return err
+		}
+	}
 	count := 0
 	for _, j := range jobs {
 		if ctx.Err() != nil || count >= 20 {
@@ -657,14 +670,6 @@ func (s *Service) Maintain(ctx context.Context) error {
 			continue
 		}
 		count++
-		if j.Accepted != nil && j.Accepted.Pending {
-			if err := s.checkAcceptance(ctx, read, j); err != nil {
-				return err
-			}
-			if j, err = s.get(ctx, j.ID); err != nil {
-				return err
-			}
-		}
 		if err := s.clean(ctx, j); err != nil {
 			return err
 		}
