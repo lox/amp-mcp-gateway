@@ -158,9 +158,9 @@ func migrateAccounts(ctx context.Context, sourceConfigPath, destinationDir, encr
 			}
 		}
 		clean := cleanLegacyTokens(a.snapshot.Tokens)
-		clean[identityKey] = []byte(a.id)
+		clean[store.KeyAccountIdentity] = []byte(a.id)
 		if a.id == source.AmpUserID {
-			clean[registryKey], _ = json.Marshal(ids)
+			clean[store.KeyAccountRegistry], _ = json.Marshal(ids)
 		}
 		if err = importSnapshot(ctx, path, key, a.snapshot.Catalogue, clean); err != nil {
 			return fmt.Errorf("import account %q: %w", a.id, err)

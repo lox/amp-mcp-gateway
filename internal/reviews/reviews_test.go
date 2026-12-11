@@ -1660,7 +1660,7 @@ func TestConfigurationRevocationSurvivesBrowserDisconnect(t *testing.T) {
 	if request.Err() == nil {
 		t.Fatal("configuration commit did not trigger disconnect")
 	}
-	raw, err := st.LoadToken(t.Context(), configKey)
+	raw, err := st.LoadToken(t.Context(), store.KeyReviewsConfig)
 	var saved Configuration
 	if err != nil || json.Unmarshal(raw, &saved) != nil || saved.Integrations[a.ID].Enabled {
 		t.Fatal("revocation was not persisted")

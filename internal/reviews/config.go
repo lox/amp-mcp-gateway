@@ -8,6 +8,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"ampcode.com/lox/amp-mcp-gateway/internal/store"
 )
 
 // Configuration is the sole persisted source of review policy and credentials.
@@ -338,7 +340,7 @@ func (s *Service) saveIntegration(ctx context.Context, in Integration, credentia
 	if err != nil {
 		return err
 	}
-	if err := s.store.SaveToken(ctx, configKey, b); err != nil {
+	if err := s.store.SaveToken(ctx, store.KeyReviewsConfig, b); err != nil {
 		return err
 	}
 	s.config = next

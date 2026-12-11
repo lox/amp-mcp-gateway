@@ -68,6 +68,20 @@ type Event struct {
 	Time                   int64
 }
 
+// lockDatabase holds path's lock file for the life of the process, so a
+// second gateway cannot open the same database.
+func lockDatabase(path string) (*os.File, error) {
+	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	if err != nil {
+		return nil, err
+	}
+	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
+		lock.Close()
+		return nil, errors.New("database already in use by another gateway")
+	}
+	return lock, nil
+}
+
 // Open opens the database, excludes other gateway processes, and recovers ambiguous dispatches.
 func Open(path, key string) (*Store, error) {
 	aead, err := newAEAD(key)
@@ -77,13 +91,9 @@ func Open(path, key string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return nil, err
 	}
-	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	lock, err := lockDatabase(path)
 	if err != nil {
 		return nil, err
-	}
-	if err = unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		lock.Close()
-		return nil, errors.New("database already in use by another gateway")
 	}
 	info, statErr := os.Stat(path)
 	fresh := errors.Is(statErr, os.ErrNotExist) || statErr == nil && info.Size() == 0
@@ -183,7 +193,35 @@ func (s *Store) open(id string, b []byte) ([]byte, error) {
 	return s.aead.Open(nil, nil, b, []byte(id))
 }
 
-// LoadToken implements upstream.TokenStore.
+// credentialKey is where an OAuth grant lives in the tokens table: the
+// connection ID and the 64-hex digest of the configuration it was granted
+// under. Removing a connection deletes every key of this shape for it.
+func credentialKey(connection, binding string) (string, error) {
+	if connection == "" || strings.Contains(connection, ":") || len(binding) != 64 || strings.Trim(binding, "0123456789abcdef") != "" {
+		return "", errors.New("invalid credential key")
+	}
+	return connection + ":" + binding, nil
+}
+
+// LoadCredential returns connection's OAuth grant under binding, or nil.
+func (s *Store) LoadCredential(ctx context.Context, connection, binding string) ([]byte, error) {
+	key, err := credentialKey(connection, binding)
+	if err != nil {
+		return nil, err
+	}
+	return s.LoadToken(ctx, key)
+}
+
+// SaveCredential persists a refreshed OAuth grant before it is used.
+func (s *Store) SaveCredential(ctx context.Context, connection, binding string, raw []byte) error {
+	key, err := credentialKey(connection, binding)
+	if err != nil {
+		return err
+	}
+	return s.SaveToken(ctx, key, raw)
+}
+
+// LoadToken returns the record stored under id, or nil. See keys.go.
 func (s *Store) LoadToken(ctx context.Context, id string) ([]byte, error) {
 	var b []byte
 	err := s.db.QueryRowContext(ctx, "SELECT payload FROM tokens WHERE id=?", id).Scan(&b)
@@ -196,7 +234,7 @@ func (s *Store) LoadToken(ctx context.Context, id string) ([]byte, error) {
 	return s.open("token:"+id, b)
 }
 
-// SaveToken implements upstream.TokenStore, persisting rotation before dispatch.
+// SaveToken stores b under id. See keys.go.
 // An explicit transaction ensures cancellation either rolls back before commit
 // or lets Commit finish without reporting a committed write as cancelled.
 func (s *Store) SaveToken(ctx context.Context, id string, b []byte) error {
@@ -385,10 +423,7 @@ func (s *Store) saveCatalogue(ctx context.Context, b []byte, privateConnections 
 			return err
 		}
 	} else {
-		if _, err := tx.ExecContext(ctx, "INSERT INTO events(operation,kind,actor,time) SELECT id,'denied','catalogue-changed',unixepoch() FROM operations WHERE status IN ('pending','ready')"); err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, "UPDATE operations SET status='denied' WHERE status IN ('pending','ready')"); err != nil {
+		if err := denyQueued(ctx, tx, "catalogue-changed"); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, "UPDATE approval_grants SET active=0 WHERE active=1"); err != nil {
@@ -439,9 +474,9 @@ func (s *Store) revokeConnection(ctx context.Context, tx *sql.Tx, scope connecti
 		return err
 	}
 	if scope.forget {
-		// OAuth grants use "<connection>:<64 hex binding hash>", including grants
-		// under earlier configurations. Match only that shape so other records in
-		// this table can never be deleted by a connection name.
+		// Delete every credentialKey for this connection, including grants
+		// under earlier configurations. Match only that shape so other records
+		// in this table can never be deleted by a connection name.
 		prefix := scope.id + ":"
 		if _, err := tx.ExecContext(ctx, "DELETE FROM tokens WHERE length(id)=? AND substr(id,1,?)=?", len(prefix)+64, len(prefix), prefix); err != nil {
 			return err
@@ -450,15 +485,30 @@ func (s *Store) revokeConnection(ctx context.Context, tx *sql.Tx, scope connecti
 	return nil
 }
 
+// denyQueued denies every pending and ready operation, recording reason as the
+// actor, because the authority they were submitted under changed.
+func denyQueued(ctx context.Context, tx *sql.Tx, reason string) error {
+	if _, err := tx.ExecContext(ctx, "INSERT INTO events(operation,kind,actor,time) SELECT id,'denied',?,unixepoch() FROM operations WHERE status IN ('pending','ready')", reason); err != nil {
+		return err
+	}
+	_, err := tx.ExecContext(ctx, "UPDATE operations SET status='denied' WHERE status IN ('pending','ready')")
+	return err
+}
+
 // RecordEvent records a payload-free review lifecycle event.
 func (s *Store) RecordEvent(ctx context.Context, e Event) error {
 	_, err := s.db.ExecContext(ctx, "INSERT INTO events(operation,kind,actor,time) VALUES(?,?,?,unixepoch())", e.Operation, e.Kind, e.Actor)
 	return err
 }
 
-// Reauthorize invalidates queued requests when a human replaces an OAuth grant.
-// A running request must finish first so it cannot switch accounts mid-dispatch.
-func (s *Store) Reauthorize(ctx context.Context, id string, b []byte) error {
+// Reauthorize saves an OAuth grant a person just made and invalidates queued
+// requests and the connection's standing approvals. A running request must
+// finish first so it cannot switch accounts mid-dispatch.
+func (s *Store) Reauthorize(ctx context.Context, connection, binding string, b []byte) error {
+	id, err := credentialKey(connection, binding)
+	if err != nil {
+		return err
+	}
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
@@ -471,16 +521,11 @@ func (s *Store) Reauthorize(ctx context.Context, id string, b []byte) error {
 	if running != 0 {
 		return errors.New("wait for running operations before reconnecting")
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO events(operation,kind,actor,time) SELECT id,'denied','connection-reauthorized',unixepoch() FROM operations WHERE status IN ('pending','ready')"); err != nil {
+	if err := denyQueued(ctx, tx, "connection-reauthorized"); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "UPDATE operations SET status='denied' WHERE status IN ('pending','ready')"); err != nil {
+	if err := s.revokeConnectionGrants(ctx, tx, connection); err != nil {
 		return err
-	}
-	if connection, _, ok := strings.Cut(id, ":"); ok {
-		if err := s.revokeConnectionGrants(ctx, tx, connection); err != nil {
-			return err
-		}
 	}
 	if _, err := tx.ExecContext(ctx, "INSERT INTO tokens VALUES (?,?) ON CONFLICT(id) DO UPDATE SET payload=excluded.payload", id, s.seal("token:"+id, b)); err != nil {
 		return err

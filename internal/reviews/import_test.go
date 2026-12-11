@@ -19,7 +19,7 @@ func TestLegacyOfflineImport(t *testing.T) {
 	if err := s.Save(t.Context(), a); err != nil {
 		t.Fatal(err)
 	}
-	if err := st.SaveToken(t.Context(), "account-identity", []byte("user")); err != nil {
+	if err := st.SaveToken(t.Context(), store.KeyAccountIdentity, []byte("user")); err != nil {
 		t.Fatal(err)
 	}
 	p := fixturePull("lox/repo", 44)

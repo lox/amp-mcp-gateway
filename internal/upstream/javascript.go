@@ -30,11 +30,6 @@ func WithOperation(ctx context.Context, id, expectedBinding string) context.Cont
 	return context.WithValue(ctx, operationContext{}, operationContext{id: id, binding: expectedBinding})
 }
 
-type attemptStore interface {
-	BeginHTTPAttempt(context.Context, string, json.RawMessage) (int, error)
-	CompleteHTTPAttempt(context.Context, string, int, json.RawMessage) error
-}
-
 var javascriptEngine = sync.OnceValues(func() (*jsruntime.Engine, error) { return jsruntime.New(context.Background()) })
 
 // Fresh connections prevent net/http's transparent retry on a reused socket,
@@ -91,10 +86,7 @@ func (m *Manager) runJavaScript(ctx context.Context, c *managedConnection, name 
 	if binding != op.binding {
 		return nil, errors.New("JavaScript authority changed")
 	}
-	journal, ok := m.store.(attemptStore)
-	if !ok {
-		return nil, errors.New("HTTP journal unavailable")
-	}
+	journal := m.store
 	parent := op.id
 	if parent == "" {
 		return nil, errors.New("claimed operation required")

@@ -300,15 +300,20 @@ func TestExpiredDeniedAndTamperedCiphertext(t *testing.T) {
 func TestReauthorizationInvalidatesQueueButCannotChangeRunningGrant(t *testing.T) {
 	s, _, _ := testStore(t)
 	ctx := t.Context()
-	if err := s.SaveToken(ctx, "provider", []byte("old")); err != nil {
+	binding := strings.Repeat("d", 64)
+	if err := s.SaveCredential(ctx, "provider", binding, []byte("old")); err != nil {
 		t.Fatal(err)
+	}
+	// Grants saved by earlier releases live under "<connection>:<binding>".
+	if raw, err := s.LoadToken(ctx, "provider:"+binding); err != nil || string(raw) != "old" {
+		t.Fatalf("stored credential key changed: %q %v", raw, err)
 	}
 	for id, status := range map[string]string{"waiting": "pending", "approved": "ready"} {
 		if _, err := s.Submit(ctx, operation(id, status)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := s.Reauthorize(ctx, "provider", []byte("new")); err != nil {
+	if err := s.Reauthorize(ctx, "provider", binding, []byte("new")); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"waiting", "approved"} {
@@ -323,10 +328,10 @@ func TestReauthorizationInvalidatesQueueButCannotChangeRunningGrant(t *testing.T
 	if _, err := s.Claim(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Reauthorize(ctx, "provider", []byte("unsafe")); err == nil {
+	if err := s.Reauthorize(ctx, "provider", binding, []byte("unsafe")); err == nil {
 		t.Fatal("replaced running grant")
 	}
-	raw, err := s.LoadToken(ctx, "provider")
+	raw, err := s.LoadCredential(ctx, "provider", binding)
 	if err != nil || string(raw) != "new" {
 		t.Fatalf("grant changed: %v", err)
 	}

@@ -21,8 +21,6 @@ import (
 	"golang.org/x/sync/semaphore"
 )
 
-const configKey = "reviews/config/v1"
-
 var (
 	namePattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`)
 	shaPattern    = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -203,7 +201,7 @@ func New(ctx context.Context, owner string, st *store.Store, amp Executor, githu
 	if err := st.InitReviews(ctx); err != nil {
 		return nil, err
 	}
-	b, err := st.LoadToken(ctx, configKey)
+	b, err := st.LoadToken(ctx, store.KeyReviewsConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -211,7 +209,7 @@ func New(ctx context.Context, owner string, st *store.Store, amp Executor, githu
 	if err != nil {
 		return nil, errors.New("invalid reviews configuration")
 	}
-	if b, err = st.LoadToken(ctx, pendingKey); err != nil {
+	if b, err = st.LoadToken(ctx, store.KeyReviewsPending); err != nil {
 		return nil, err
 	}
 	if s.pending, err = readPending(b); err != nil {

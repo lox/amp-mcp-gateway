@@ -16,10 +16,6 @@ import (
 	"golang.org/x/oauth2"
 )
 
-type reauthorizer interface {
-	Reauthorize(context.Context, string, []byte) error
-}
-
 const stateCookie = "mcp_gateway_oauth_state"
 
 var authorizationPage = template.Must(template.New("authorize").Parse(`<!doctype html>
@@ -139,10 +135,8 @@ func (m *Manager) callbackHandler(w http.ResponseWriter, r *http.Request) {
 		if current, ok := m.connection(c.config.ID); !ok || current != c {
 			// Removed or reconfigured during the exchange; never resurrect its grant.
 			err = errors.New("connection changed during authorization")
-		} else if replacement, ok := m.store.(reauthorizer); ok {
-			err = replacement.Reauthorize(ctx, tokenKey(c.config), raw)
 		} else {
-			err = m.store.SaveToken(ctx, tokenKey(c.config), raw)
+			err = m.store.Reauthorize(ctx, c.config.ID, credentialBinding(c.config), raw)
 		}
 		if err == nil {
 			c.check = Health{}

@@ -40,7 +40,7 @@ func TestLoginRetainsCredentialsInTheCanonicalAccount(t *testing.T) {
 		t.Fatal("login created duplicate accounts")
 	}
 	for id, account := range r.users {
-		raw, err := account.store.LoadToken(t.Context(), "amp-api-oauth/v1")
+		raw, err := account.store.LoadToken(t.Context(), store.KeyAmpAPIToken)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -74,7 +74,7 @@ func TestAccountProvisioningRecoversInterruptedCreation(t *testing.T) {
 				return &accountRuntime{store: child}, nil
 			}
 			r, err := newRegistry(ctx, primary, base, func(c accountConfig) (*accountRuntime, error) {
-				marker, err := s.LoadToken(ctx, provisioningKey)
+				marker, err := s.LoadToken(ctx, store.KeyAccountProvisioning)
 				if err != nil || string(marker) != "child" {
 					t.Fatal("database creation preceded durable provisioning intent")
 				}
@@ -112,13 +112,13 @@ func TestAccountProvisioningRecoversInterruptedCreation(t *testing.T) {
 					t.Fatal("recovery replaced existing database")
 				}
 			}
-			if raw, err := s.LoadToken(ctx, provisioningKey); err != nil || len(raw) != 0 {
+			if raw, err := s.LoadToken(ctx, store.KeyAccountProvisioning); err != nil || len(raw) != 0 {
 				t.Fatal("recovery left provisioning pending")
 			}
 			r.close()
 			// A crash after registry publication but before marker cleanup must
 			// not allow recreation of a now-committed missing database.
-			if err := s.SaveToken(ctx, provisioningKey, []byte("child")); err != nil {
+			if err := s.SaveToken(ctx, store.KeyAccountProvisioning, []byte("child")); err != nil {
 				t.Fatal(err)
 			}
 			r, err = newRegistry(ctx, primary, base, open)
@@ -130,7 +130,7 @@ func TestAccountProvisioningRecoversInterruptedCreation(t *testing.T) {
 				t.Fatal(err)
 			}
 			r.close()
-			if err := s.SaveToken(ctx, provisioningKey, []byte("child")); err != nil {
+			if err := s.SaveToken(ctx, store.KeyAccountProvisioning, []byte("child")); err != nil {
 				t.Fatal(err)
 			}
 			if err := os.Remove(cfg.Config.Database); err != nil {
