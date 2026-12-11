@@ -3,6 +3,7 @@ package reviews
 import (
 	"cmp"
 	"context"
+	"slices"
 	"time"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
@@ -17,24 +18,27 @@ type DailyUsage struct {
 	// Outcomes: Issues are succeeded reviews with blocking or advisory
 	// findings; Open is queued, running or unknown.
 	Passed, Issues, Failed, Cancelled, Open int
-	// Timed reviews have a queue/run split; Queued and Running sum it and
-	// MaxQueued is the longest wait, to now for unfinished reviews.
-	Timed                      int
+	// Queued sums the waits of Waited reviews and Running the review time of
+	// Ran ones (see Job.Timing); MaxQueued is the longest wait.
+	Waited, Ran                int
 	Queued, Running, MaxQueued time.Duration
-	// Pauses started this day by reviews created in the window, and their
-	// length to now while ongoing. Concurrent pauses each count.
+	// Pauses counts queue pauses that began this day, and Paused how much of
+	// this day the queue was paused. Overlapping unknown reviews are one pause.
 	Pauses int
 	Paused time.Duration
 }
 
 // UsageSummary returns today's partial UTC day and the preceding 29 days,
-// including records beyond the history list's page limit.
+// including records beyond the history list's page limit. Pauses come from
+// reviews created in the window and older reviews still unknown; an older
+// review's pause that has already ended is not included.
 func (s *Service) UsageSummary(ctx context.Context, now time.Time) ([]DailyUsage, error) {
 	start := now.UTC().Truncate(24*time.Hour).AddDate(0, 0, -29)
 	days := make([]DailyUsage, 30)
 	for i := range days {
 		days[i].Date = start.AddDate(0, 0, i)
 	}
+	var pauses []Pause
 	err := s.store.VisitReviews(ctx, start.UnixNano(), now.UnixNano(), func(r store.ReviewRecord) error {
 		j, err := s.decode(r)
 		if err != nil {
@@ -60,22 +64,52 @@ func (s *Service) UsageSummary(ctx context.Context, now time.Time) ([]DailyUsage
 		default:
 			d.Open++
 		}
-		if t := j.Timing(now); t.Split {
-			d.Timed++
+		t := j.Timing(now)
+		if t.Waited {
+			d.Waited++
 			d.Queued += t.Queued
-			d.Running += t.Running
 			d.MaxQueued = max(d.MaxQueued, t.Queued)
 		}
-		for _, p := range j.Pauses {
-			day := time.Unix(0, p.Start).Sub(start) / (24 * time.Hour)
-			if p.Start < start.UnixNano() || day >= 30 {
-				continue
-			}
-			end := time.Unix(0, cmp.Or(p.End, now.UnixNano()))
-			days[day].Pauses++
-			days[day].Paused += max(0, end.Sub(time.Unix(0, p.Start)))
+		if t.Ran {
+			d.Ran++
+			d.Running += t.Running
 		}
+		pauses = append(pauses, j.Pauses...)
 		return nil
 	})
+	if err != nil {
+		return days, err
+	}
+	unknown, err := s.list(ctx, store.ReviewUnknown, 100)
+	for _, j := range unknown {
+		if j.Created < start.UnixNano() {
+			pauses = append(pauses, j.Pauses...)
+		}
+	}
+	// The queue is paused while any review is unknown: merge overlaps, then
+	// split each pause across the UTC days it covers.
+	for i := range pauses {
+		pauses[i].End = cmp.Or(pauses[i].End, now.UnixNano())
+	}
+	slices.SortFunc(pauses, func(a, b Pause) int { return cmp.Compare(a.Start, b.Start) })
+	var merged []Pause
+	for _, p := range pauses {
+		if n := len(merged); n > 0 && p.Start <= merged[n-1].End {
+			merged[n-1].End = max(merged[n-1].End, p.End)
+		} else {
+			merged = append(merged, p)
+		}
+	}
+	for _, p := range merged {
+		from, to := max(p.Start, start.UnixNano()), min(p.End, now.UnixNano())
+		if from >= to && p.Start < start.UnixNano() {
+			continue
+		}
+		days[time.Unix(0, from).Sub(start)/(24*time.Hour)].Pauses++
+		for i := range days {
+			dayStart, dayEnd := days[i].Date.UnixNano(), days[i].Date.Add(24*time.Hour).UnixNano()
+			days[i].Paused += time.Duration(max(0, min(to, dayEnd)-max(from, dayStart)))
+		}
+	}
 	return days, err
 }

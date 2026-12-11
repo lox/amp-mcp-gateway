@@ -190,42 +190,49 @@ func (j Job) Cost() Cost {
 type Pause struct{ Start, End int64 }
 
 // trackPause opens a pause when the review is unknown and closes it once
-// resolved. A crash marks running reviews unknown in the store alone, so
-// decode opens their pause, which the next write, usually maintenance's
-// shortly after restart, makes durable.
-func (j *Job) trackPause(now time.Time) {
+// resolved. Completed is when the worker or recovery recorded the unknown
+// outcome; only a crash leaves it unset, when RecoverReviews marks running
+// reviews unknown in the store at restart, so their pause starts then.
+func (j *Job) trackPause(now time.Time, restarted int64) {
 	open := len(j.Pauses) > 0 && j.Pauses[len(j.Pauses)-1].End == 0
 	switch {
 	case j.Status == store.ReviewUnknown && !open:
-		// Completed is when an unknown outcome was recorded, if it was.
-		j.Pauses = append(j.Pauses, Pause{Start: cmp.Or(j.Completed*int64(time.Second), now.UnixNano())})
+		j.Pauses = append(j.Pauses, Pause{Start: cmp.Or(j.Completed*int64(time.Second), restarted, now.UnixNano())})
 	case j.Status != store.ReviewUnknown && open:
 		j.Pauses[len(j.Pauses)-1].End = now.UnixNano()
 	}
 }
 
-// Timing splits a review's time between waiting in the queue and running,
-// measured to now while it has no end. Split is false for reviews recorded
-// before Started existed, whose wait is unknown.
+// Timing splits a review's time between waiting in the queue and reviewing,
+// measured to now while unfinished. Waited and Ran say which part is known:
+// reviews recorded before Started existed have neither, and a queued review
+// has only its wait so far.
 type Timing struct {
 	Queued, Running time.Duration
-	Split           bool
+	Waited, Ran     bool
 }
 
 func (j Job) Timing(now time.Time) Timing {
+	created := time.Unix(0, j.Created)
+	if j.Status == store.ReviewQueued {
+		return Timing{Queued: max(0, now.Sub(created)), Waited: true}
+	}
+	if j.Started == 0 {
+		return Timing{}
+	}
+	// Restart recovery requeues only work Amp never received, so the latest
+	// claim starts the review and earlier attempts count as waiting.
+	claimed := time.Unix(0, cmp.Or(j.Attempted, j.Started))
 	end := now
-	if j.Completed > 0 && j.Status != store.ReviewQueued && j.Status != store.ReviewRunning {
+	if j.Completed > 0 && j.Status != store.ReviewRunning {
 		end = time.Unix(j.Completed, 0)
 	}
-	created := time.Unix(0, j.Created)
-	if j.Started == 0 {
-		if j.Status != store.ReviewQueued {
-			return Timing{}
-		}
-		return Timing{Queued: max(0, end.Sub(created)), Split: true}
+	// Resolving an unknown outcome rewrites Completed; the review itself
+	// stopped when it became unknown.
+	if len(j.Pauses) > 0 && j.Pauses[0].Start < end.UnixNano() {
+		end = time.Unix(0, j.Pauses[0].Start)
 	}
-	started := time.Unix(0, j.Started)
-	return Timing{Queued: max(0, started.Sub(created)), Running: max(0, end.Sub(started)), Split: true}
+	return Timing{Queued: max(0, claimed.Sub(created)), Running: max(0, end.Sub(claimed)), Waited: true, Ran: true}
 }
 
 func (j Job) headKey() string { return hash([]any{j.RepositoryID, j.Number, j.HeadSHA}) }
@@ -249,7 +256,7 @@ func (s *Service) decode(r store.ReviewRecord) (Job, error) {
 		err = errors.New("review owner mismatch")
 	}
 	j.Status, j.Revision = r.Status, r.Revision
-	j.trackPause(time.Now())
+	j.trackPause(time.Now(), s.restarted)
 	return j, err
 }
 
@@ -285,6 +292,8 @@ type Service struct {
 	slots   *semaphore.Weighted
 	// active holds running reviews by job ID; at most one per pull request.
 	active map[string]activeReview
+	// restarted is when New marked interrupted reviews unknown (Unix nanoseconds).
+	restarted int64
 }
 
 // activeReview's cancel is an explicit stop: owner cancellation, revoked
@@ -319,6 +328,7 @@ func New(ctx context.Context, owner string, st *store.Store, amp Executor, githu
 	if s.pending, err = readPending(b); err != nil {
 		return nil, errors.New("invalid pending reviews state")
 	}
+	s.restarted = time.Now().UnixNano()
 	if err := st.RecoverReviews(ctx); err != nil {
 		return nil, err
 	}
@@ -340,7 +350,7 @@ func (s *Service) authorized(j Job) (App, bool) {
 }
 
 func (s *Service) update(ctx context.Context, j *Job) error {
-	j.trackPause(time.Now())
+	j.trackPause(time.Now(), s.restarted)
 	if err := s.store.UpdateReview(ctx, j.record()); err != nil {
 		return err
 	}

@@ -94,7 +94,7 @@
 <g transform="translate(0 120) scale(1 -1)">{{range $usage.Days}}{{$d := .}}<g class="{{if .Partial}}review-day-partial{{end}}">{{range .Outcomes}}<rect class="{{.Class}}" x="{{$d.X}}" y="{{.Y}}" width="14" height="{{.Height}}"/>{{end}}</g>{{end}}</g>
 <text x="48" y="145">{{$usage.From}}</text><text x="590" y="145" text-anchor="end">Today so far</text></svg></div>
 <div><h3>Time per review</h3><p class="help review-chart-key"><span class="review-queued">Waiting in queue</span><span class="review-running">Reviewing</span> · daily average</p>
-{{if $usage.Timed}}<svg viewBox="0 0 600 150" role="img" aria-label="Daily average queue and review time; exact values in daily breakdown">
+{{if $usage.Waited}}<svg viewBox="0 0 600 150" role="img" aria-label="Daily average queue and review time; exact values in daily breakdown">
 <path class="review-gridline" d="M46 20H590 M46 120H590"/><text x="0" y="24">{{$usage.MaxTime}}</text><text x="0" y="124">0</text>
 <g transform="translate(0 120) scale(1 -1)">{{range $usage.Days}}{{$d := .}}<g class="{{if .Partial}}review-day-partial{{end}}">{{range .Times}}<rect class="{{.Class}}" x="{{$d.X}}" y="{{.Y}}" width="14" height="{{.Height}}"/>{{end}}</g>{{end}}</g>
 <text x="48" y="145">{{$usage.From}}</text><text x="590" y="145" text-anchor="end">Today so far</text></svg>{{else}}<p class="empty">No timed reviews yet.</p>{{end}}</div>
@@ -110,7 +110,7 @@
 <text x="48" y="145">{{$usage.From}}</text><text x="590" y="145" text-anchor="end">Today so far</text></svg></div>
 </div>
 <p class="help">By UTC creation day. Outlined bars are today so far. Costs may rise after cleanup.</p>
-<details class="review-usage-details"><summary>Daily breakdown</summary><div class="scroll"><table><caption>— means not recorded</caption><thead><tr><th>Date</th><th>Reviews</th><th>Average wait</th><th>Longest wait</th><th>Average review</th><th>Paused</th><th>Amp credits (USD)</th><th>Provider estimate (USD)</th></tr></thead><tbody>{{range $usage.Days}}<tr><td>{{.Date}}{{if .Partial}} · so far{{end}}</td><td>{{.Count}}</td><td>{{.Queued}}</td><td>{{.MaxQueued}}</td><td>{{.Running}}</td><td>{{.Paused}}{{if gt .Pauses 1}} · {{.Pauses}}×{{end}}</td><td>{{.Credits}}</td><td>{{.Estimate}}</td></tr>{{end}}</tbody></table></div></details>
+<details class="review-usage-details"><summary>Daily breakdown</summary><div class="scroll"><table><caption>— means not recorded</caption><thead><tr><th>Date</th><th>Reviews</th><th>Passed</th><th>Issues</th><th>Failed</th><th>Cancelled</th><th>Open</th><th>Average wait</th><th>Longest wait</th><th>Average review</th><th>Paused</th><th>Amp credits (USD)</th><th>Provider estimate (USD)</th></tr></thead><tbody>{{range $usage.Days}}<tr><td>{{.Date}}{{if .Partial}} · so far{{end}}</td><td>{{.Count}}</td><td>{{.Passed}}</td><td>{{.Issues}}</td><td>{{.Failed}}</td><td>{{.Cancelled}}</td><td>{{.Open}}</td><td>{{.Queued}}</td><td>{{.MaxQueued}}</td><td>{{.Running}}</td><td>{{.Paused}}{{if gt .Pauses 1}} · {{.Pauses}}×{{end}}</td><td>{{.Credits}}</td><td>{{.Estimate}}</td></tr>{{end}}</tbody></table></div></details>
 {{else}}<p class="empty">No reviews requested in this period. Usage will appear after reviews run.</p>{{end}}
 </section>
 {{end}}

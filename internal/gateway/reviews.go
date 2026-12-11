@@ -103,7 +103,7 @@ func reviewStats(j reviews.Job) any {
 			v.Elapsed = elapsed.Round(time.Second).String()
 		}
 		// The worker polls every second, so a few seconds is pickup, not a wait.
-		if t := j.Timing(end); t.Split && t.Queued.Round(time.Second) >= 5*time.Second && t.Queued <= elapsed {
+		if t := j.Timing(end); t.Waited && t.Queued.Round(time.Second) >= 5*time.Second && t.Queued <= elapsed {
 			v.Queued = t.Queued.Round(time.Second).String()
 		}
 	}
@@ -173,6 +173,14 @@ func reviewDuration(d time.Duration) string {
 	return fmt.Sprintf("%dh%dm", d/time.Hour, d%time.Hour/time.Minute)
 }
 
+// average is sum over n samples, or 0 without any.
+func average(sum time.Duration, n int) time.Duration {
+	if n == 0 {
+		return 0
+	}
+	return sum / time.Duration(n)
+}
+
 // ceilMinute is a time axis's top: whole minutes, never zero.
 func ceilMinute(d time.Duration) time.Duration {
 	return max(time.Minute, (d+time.Minute-1)/time.Minute*time.Minute)
@@ -201,29 +209,31 @@ var reviewOutcomes = []string{"review-passed", "review-issues", "review-failed",
 
 func reviewUsage(days []reviews.DailyUsage) any {
 	type day struct {
-		Date, Credits, Estimate, Queued, Running, MaxQueued, Paused string
-		Count, Pauses, X, EstimateX                                 int
-		CreditHeight, EstimateHeight, PauseHeight                   float64
-		Outcomes, Times                                             []reviewSegment
-		Partial                                                     bool
+		Date, Credits, Estimate, Queued, Running, MaxQueued, Paused          string
+		Count, Passed, Issues, Failed, Cancelled, Open, Pauses, X, EstimateX int
+		CreditHeight, EstimateHeight, PauseHeight                            float64
+		Outcomes, Times                                                      []reviewSegment
+		Partial                                                              bool
 	}
 	v := struct {
 		Days                                       []day
 		Count, Threads, Known, Estimates, MaxCount int
-		Pauses, Timed                              int
+		Pauses, Waited                             int
 		Credits, Estimate, From, To, MaxCost       string
 		AvgQueued, AvgRunning, MaxQueued, Paused   string
 		MaxTime, MaxPaused                         string
 	}{MaxCount: 1}
 	credits, estimate, maxCost := 0.0, 0.0, 0.0
 	var queued, running, maxQueued, paused, maxTime, maxPaused time.Duration
+	ran := 0
 	for _, d := range days {
 		v.Count += d.Reviews
 		v.Threads += d.Threads
 		v.Known += d.Known
 		v.Estimates += d.Estimates
 		v.Pauses += d.Pauses
-		v.Timed += d.Timed
+		v.Waited += d.Waited
+		ran += d.Ran
 		credits += d.Credits
 		estimate += d.ProviderEstimate
 		queued += d.Queued
@@ -231,9 +241,7 @@ func reviewUsage(days []reviews.DailyUsage) any {
 		paused += d.Paused
 		maxQueued = max(maxQueued, d.MaxQueued)
 		maxPaused = max(maxPaused, d.Paused)
-		if d.Timed > 0 {
-			maxTime = max(maxTime, (d.Queued+d.Running)/time.Duration(d.Timed))
-		}
+		maxTime = max(maxTime, average(d.Queued, d.Waited)+average(d.Running, d.Ran))
 		maxCost = max(maxCost, d.Credits, d.ProviderEstimate)
 		v.MaxCount = max(v.MaxCount, d.Reviews)
 	}
@@ -243,10 +251,11 @@ func reviewUsage(days []reviews.DailyUsage) any {
 	v.Credits = usageCost(credits, v.Known, v.Threads)
 	v.Estimate = usageCost(estimate, v.Estimates, v.Threads)
 	v.AvgQueued, v.AvgRunning, v.MaxQueued = "—", "—", "—"
-	if v.Timed > 0 {
-		v.AvgQueued = reviewDuration(queued / time.Duration(v.Timed))
-		v.AvgRunning = reviewDuration(running / time.Duration(v.Timed))
-		v.MaxQueued = reviewDuration(maxQueued)
+	if v.Waited > 0 {
+		v.AvgQueued, v.MaxQueued = reviewDuration(average(queued, v.Waited)), reviewDuration(maxQueued)
+	}
+	if ran > 0 {
+		v.AvgRunning = reviewDuration(average(running, ran))
 	}
 	v.Paused = reviewDuration(paused)
 	maxTime, maxPaused = ceilMinute(maxTime), ceilMinute(maxPaused)
@@ -254,19 +263,22 @@ func reviewUsage(days []reviews.DailyUsage) any {
 	for i, d := range days {
 		x := day{
 			Date: d.Date.Format("02 Jan"), Credits: usageCost(d.Credits, d.Known, d.Threads), Estimate: usageCost(d.ProviderEstimate, d.Estimates, d.Threads),
-			Count: d.Reviews, Pauses: d.Pauses, X: 48 + i*18, EstimateX: 56 + i*18,
+			Count: d.Reviews, Passed: d.Passed, Issues: d.Issues, Failed: d.Failed, Cancelled: d.Cancelled, Open: d.Open, Pauses: d.Pauses, X: 48 + i*18, EstimateX: 56 + i*18,
 			CreditHeight: 100 * d.Credits / maxCost, EstimateHeight: 100 * d.ProviderEstimate / maxCost,
 			PauseHeight: 100 * float64(d.Paused) / float64(maxPaused),
 			Outcomes:    stack([]float64{float64(d.Passed), float64(d.Issues), float64(d.Failed), float64(d.Cancelled), float64(d.Open)}, reviewOutcomes, float64(v.MaxCount)),
 			Queued:      "—", Running: "—", MaxQueued: "—", Paused: "—",
 			Partial: i == len(days)-1,
 		}
-		if d.Timed > 0 {
-			q, r := d.Queued/time.Duration(d.Timed), d.Running/time.Duration(d.Timed)
-			x.Queued, x.Running, x.MaxQueued = reviewDuration(q), reviewDuration(r), reviewDuration(d.MaxQueued)
-			x.Times = stack([]float64{float64(q), float64(r)}, []string{"review-queued", "review-running"}, float64(maxTime))
+		q, r := average(d.Queued, d.Waited), average(d.Running, d.Ran)
+		if d.Waited > 0 {
+			x.Queued, x.MaxQueued = reviewDuration(q), reviewDuration(d.MaxQueued)
 		}
-		if d.Pauses > 0 {
+		if d.Ran > 0 {
+			x.Running = reviewDuration(r)
+		}
+		x.Times = stack([]float64{float64(q), float64(r)}, []string{"review-queued", "review-running"}, float64(maxTime))
+		if d.Paused > 0 {
 			x.Paused = reviewDuration(d.Paused)
 		}
 		v.Days = append(v.Days, x)
