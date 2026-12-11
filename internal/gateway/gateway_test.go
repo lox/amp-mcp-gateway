@@ -44,7 +44,7 @@ func fixture(t *testing.T) (*Gateway, *store.Store, *fixtureBackend) {
 	}
 	t.Cleanup(func() { s.Close() })
 	b := &fixtureBackend{}
-	cfg := Config{AmpUserID: "owner", Demo: true, BaseURL: "http://localhost", Catalogue: Catalogue{Connections: []upstream.Connection{{ID: "notes", URL: "http://localhost/mcp", Account: "test account", TokenEnv: "TEST_TOKEN"}}, Tools: []Tool{{ID: "notes.write", Connection: "notes", Name: "write", Policy: "require_approval", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}, "required": []any{"text"}, "additionalProperties": false}}}}}
+	cfg := Config{Settings: Settings{BaseURL: "http://localhost"}, AmpUserID: "owner", Demo: true, Catalogue: Catalogue{Connections: []upstream.Connection{{ID: "notes", URL: "http://localhost/mcp", Account: "test account", TokenEnv: "TEST_TOKEN"}}, Tools: []Tool{{ID: "notes.write", Connection: "notes", Name: "write", Policy: "require_approval", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}, "required": []any{"text"}, "additionalProperties": false}}}}}
 	g, err := New(cfg, s, b)
 	if err != nil {
 		t.Fatal(err)
@@ -282,7 +282,7 @@ func TestPendingApprovalLifetime(t *testing.T) {
 				t.Fatal(err)
 			}
 			t.Cleanup(func() { s.Close() })
-			cfg := Config{AmpUserID: "owner", Demo: true, BaseURL: "http://localhost", PendingApprovalMinutes: tc.minutes,
+			cfg := Config{Settings: Settings{BaseURL: "http://localhost", PendingApprovalMinutes: tc.minutes}, AmpUserID: "owner", Demo: true,
 				Catalogue: Catalogue{Connections: []upstream.Connection{{ID: "notes", URL: "http://localhost/mcp", Account: "test account", TokenEnv: "TEST_TOKEN"}},
 					Tools: []Tool{{ID: "notes.write", Connection: "notes", Name: "write", Policy: "require_approval", InputSchema: schema}}}}
 			g, err := New(cfg, s, &fixtureBackend{})
@@ -299,7 +299,7 @@ func TestPendingApprovalLifetime(t *testing.T) {
 		})
 	}
 	for _, minutes := range []int{-1, 7*24*60 + 1} {
-		if _, err := New(Config{AmpUserID: "owner", PendingApprovalMinutes: minutes}, nil, nil); err == nil {
+		if _, err := New(Config{Settings: Settings{PendingApprovalMinutes: minutes}, AmpUserID: "owner"}, nil, nil); err == nil {
 			t.Fatalf("PendingApprovalMinutes %d accepted", minutes)
 		}
 	}

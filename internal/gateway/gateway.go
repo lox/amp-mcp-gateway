@@ -45,11 +45,19 @@ type Tool struct {
 
 // Config holds non-secret configuration. Secrets are supplied by environment variables.
 type Config struct {
-	Listen, BaseURL, Database string
-	AmpUserID                 string
-	AccountPage               bool `json:"-"`
-	Demo                      bool `json:"-"`
+	Listen string
+	Settings
+	Database    string
+	AmpUserID   string
+	AccountPage bool `json:"-"`
+	Demo        bool `json:"-"`
 	Catalogue
+}
+
+// Settings are deployment-wide: every account on one host shares them, while
+// identity, storage and the Catalogue belong to one account.
+type Settings struct {
+	BaseURL string
 	// PendingApprovalMinutes is how long a submitted operation may wait for
 	// approval and dispatch; zero means 24 hours.
 	PendingApprovalMinutes int `json:",omitempty"`

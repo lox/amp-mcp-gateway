@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"time"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/browserauth"
@@ -85,11 +86,11 @@ func (a *accountRuntime) ampNames(ctx context.Context, auth *browserauth.Auth, p
 // apiToken loads the stored Amp API token, refreshing it once when expired.
 // The caller must hold tokenMu.
 func (a *accountRuntime) apiToken(ctx context.Context, auth *browserauth.Auth) *oauth2.Token {
-	raw, err := a.store.LoadToken(ctx, store.KeyAmpAPIToken)
-	var token oauth2.Token
-	if err != nil || len(raw) == 0 || json.Unmarshal(raw, &token) != nil {
+	saved, err := a.loadAPIToken(ctx)
+	if err != nil || saved == nil {
 		return nil
 	}
+	token := *saved
 	if token.Valid() {
 		return &token
 	}
@@ -100,17 +101,35 @@ func (a *accountRuntime) apiToken(ctx context.Context, auth *browserauth.Auth) *
 	// never replay an ambiguously rotated refresh token. Sign in to recover.
 	retired := token
 	retired.RefreshToken = ""
-	raw, err = json.Marshal(&retired)
-	if err != nil || a.store.SaveToken(ctx, store.KeyAmpAPIToken, raw) != nil {
+	if a.saveAPIToken(ctx, &retired) != nil {
 		return nil
 	}
 	updated, err := auth.RefreshToken(ctx, &token)
-	if err != nil {
-		return nil
-	}
-	raw, err = json.Marshal(updated)
-	if err != nil || a.store.SaveToken(ctx, store.KeyAmpAPIToken, raw) != nil {
+	if err != nil || a.saveAPIToken(ctx, updated) != nil {
 		return nil
 	}
 	return updated
+}
+
+// loadAPIToken returns the owner's saved Amp API token, or nil if none.
+// Callers hold tokenMu.
+func (a *accountRuntime) loadAPIToken(ctx context.Context) (*oauth2.Token, error) {
+	raw, err := a.store.LoadToken(ctx, store.KeyAmpAPIToken)
+	if err != nil || len(raw) == 0 {
+		return nil, err
+	}
+	var token oauth2.Token
+	if json.Unmarshal(raw, &token) != nil {
+		return nil, errors.New("invalid saved Amp credentials")
+	}
+	return &token, nil
+}
+
+// saveAPIToken persists the owner's Amp API token. Callers hold tokenMu.
+func (a *accountRuntime) saveAPIToken(ctx context.Context, token *oauth2.Token) error {
+	raw, err := json.Marshal(token)
+	if err != nil {
+		return err
+	}
+	return a.store.SaveToken(ctx, store.KeyAmpAPIToken, raw)
 }

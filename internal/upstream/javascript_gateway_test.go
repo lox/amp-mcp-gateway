@@ -119,7 +119,7 @@ export async function createIssue(args,ctx) {
 		{Name: "listIssues", Handler: "listIssues", Description: "List disposable issues", InputSchema: input, OutputSchema: object, HTTP: []jsintegration.Grant{{Method: "GET", Path: "/repos/test/issues"}}},
 	}}
 	server := httptest.NewUnstartedServer(nil)
-	cfg := gateway.Config{AmpUserID: "demo-owner", Demo: true, BaseURL: "http://" + server.Listener.Addr().String()}
+	cfg := gateway.Config{Settings: gateway.Settings{BaseURL: "http://" + server.Listener.Addr().String()}, AmpUserID: "demo-owner", Demo: true}
 	m, err := upstream.New(cfg.BaseURL, cfg.Connections, s)
 	if err != nil {
 		t.Fatal(err)

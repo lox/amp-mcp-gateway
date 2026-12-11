@@ -121,7 +121,7 @@ func run() error {
 		}
 		identity, _ := json.Marshal([]string{"amp-login/v2", deployment.AmpLoginClientID, deployment.AmpWorkspaceID})
 		var err error
-		authCfg.SessionKey, err = accountKey(secrets.SessionKey, "browser-session", identity)
+		authCfg.SessionKey, err = accountKey(secrets.SessionKey, accountKeyVersion, "browser-session", identity)
 		if err != nil {
 			return err
 		}

@@ -161,21 +161,15 @@ func (r *accountRegistry) login(ctx context.Context, id string, token *oauth2.To
 	defer account.tokenMu.Unlock()
 	retained := *token
 	if retained.RefreshToken == "" {
-		raw, err := account.store.LoadToken(ctx, store.KeyAmpAPIToken)
+		previous, err := account.loadAPIToken(ctx)
 		if err != nil {
 			return err
 		}
-		var previous oauth2.Token
-		if len(raw) != 0 && json.Unmarshal(raw, &previous) != nil {
-			return errors.New("invalid saved Amp credentials")
+		if previous != nil {
+			retained.RefreshToken = previous.RefreshToken
 		}
-		retained.RefreshToken = previous.RefreshToken
 	}
-	raw, err := json.Marshal(&retained)
-	if err == nil {
-		err = account.store.SaveToken(ctx, store.KeyAmpAPIToken, raw)
-	}
-	if err != nil {
+	if err := account.saveAPIToken(ctx, &retained); err != nil {
 		return err
 	}
 	account.names = nil
@@ -239,13 +233,14 @@ func (r *accountRegistry) provision(ctx context.Context, id string) error {
 
 func (r *accountRegistry) userConfig(id string) (accountConfig, error) {
 	c := r.config.Config
-	identity := []byte(id)
-	hash := sha256.Sum256(identity)
-	key, err := accountKey(r.config.Secrets.EncryptionKey, "storage", identity)
+	key, err := accountKey(r.config.Secrets.EncryptionKey, accountKeyVersion, "storage", []byte(id))
 	if err != nil {
 		return accountConfig{}, err
 	}
-	return accountConfig{Config: gateway.Config{BaseURL: c.BaseURL, AmpUserID: id, Database: filepath.Join(c.Database+".accounts", hex.EncodeToString(hash[:])+".db"), AccountPage: true, PendingApprovalMinutes: c.PendingApprovalMinutes}, Secrets: demo.Secrets{EncryptionKey: key, SessionKey: r.config.Secrets.SessionKey}, auth: r.config.auth, verifier: r.config.verifier}, nil
+	// A linked account shares the deployment's settings and nothing of the
+	// primary owner's identity, storage or catalogue.
+	cfg := gateway.Config{Settings: c.Settings, AmpUserID: id, Database: accountDatabase(c.Database, []byte(id)), AccountPage: true}
+	return accountConfig{Config: cfg, Secrets: demo.Secrets{EncryptionKey: key, SessionKey: r.config.Secrets.SessionKey}, auth: r.config.auth, verifier: r.config.verifier}, nil
 }
 
 // The primary is closed by main, after serving and workers stop.
@@ -261,13 +256,26 @@ func (r *accountRegistry) close() {
 	}
 }
 
-func accountKey(master, purpose string, identity []byte) (string, error) {
+// accountKeyVersion labels keys for linked accounts. Version 1 keys belong to
+// deployments that only migration still reads.
+const accountKeyVersion = "v2"
+
+// accountKey derives a linked account's key for purpose from the deployment's
+// master key and the account's identity.
+func accountKey(master, version, purpose string, identity []byte) (string, error) {
 	key, err := base64.StdEncoding.Strict().DecodeString(master)
 	if err != nil || len(key) != 32 {
 		return "", errors.New("account master keys must be base64-encoded 32 bytes")
 	}
 	mac := hmac.New(sha256.New, key)
-	mac.Write([]byte("amp-mcp-gateway/account/v2/" + purpose + "\x00"))
+	mac.Write([]byte("amp-mcp-gateway/account/" + version + "/" + purpose + "\x00"))
 	mac.Write(identity)
 	return base64.StdEncoding.EncodeToString(mac.Sum(nil)), nil
+}
+
+// accountDatabase is where the linked account with identity keeps its
+// database, beside the primary database.
+func accountDatabase(primary string, identity []byte) string {
+	hash := sha256.Sum256(identity)
+	return filepath.Join(primary+".accounts", hex.EncodeToString(hash[:])+".db")
 }

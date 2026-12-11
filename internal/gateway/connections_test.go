@@ -73,7 +73,7 @@ func TestSecretsPersistOutsideLegacyIntegrations(t *testing.T) {
 	if len(legacy.Integrations) != 0 || len(legacy.Tools) != 0 {
 		t.Fatalf("rollback exposed an unsupported secret integration: integrations=%#v tools=%#v", legacy.Integrations, legacy.Tools)
 	}
-	if _, err := New(Config{AmpUserID: "owner", BaseURL: "http://localhost", Catalogue: Catalogue{Connections: legacy.Connections, Integrations: legacy.Integrations, Tools: legacy.Tools, ToolDefaults: legacy.ToolDefaults}}, s, b); err != nil {
+	if _, err := New(Config{Settings: Settings{BaseURL: "http://localhost"}, AmpUserID: "owner", Catalogue: Catalogue{Connections: legacy.Connections, Integrations: legacy.Integrations, Tools: legacy.Tools, ToolDefaults: legacy.ToolDefaults}}, s, b); err != nil {
 		t.Fatalf("rollback configuration did not start: %v", err)
 	}
 	for i, preRelease := range [][]byte{
@@ -118,7 +118,7 @@ func TestSecretsPersistOutsideLegacyIntegrations(t *testing.T) {
 	if err := s.SaveCatalogue(t.Context(), rollbackCollision); err != nil {
 		t.Fatal(err)
 	}
-	restored := Config{AmpUserID: "owner", BaseURL: "http://localhost"}
+	restored := Config{Settings: Settings{BaseURL: "http://localhost"}, AmpUserID: "owner"}
 	if err := LoadCatalogue(t.Context(), &restored, s); err != nil {
 		t.Fatal(err)
 	}
