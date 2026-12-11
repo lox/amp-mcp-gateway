@@ -44,7 +44,7 @@ func fixture(t *testing.T) (*Gateway, *store.Store, *fixtureBackend) {
 	}
 	t.Cleanup(func() { s.Close() })
 	b := &fixtureBackend{}
-	cfg := Config{AmpUserID: "owner", Demo: true, BaseURL: "http://localhost", Connections: []upstream.Connection{{ID: "notes", URL: "http://localhost/mcp", Account: "test account", TokenEnv: "TEST_TOKEN"}}, Tools: []Tool{{ID: "notes.write", Connection: "notes", Name: "write", Policy: "require_approval", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}, "required": []any{"text"}, "additionalProperties": false}}}}
+	cfg := Config{AmpUserID: "owner", Demo: true, BaseURL: "http://localhost", Catalogue: Catalogue{Connections: []upstream.Connection{{ID: "notes", URL: "http://localhost/mcp", Account: "test account", TokenEnv: "TEST_TOKEN"}}, Tools: []Tool{{ID: "notes.write", Connection: "notes", Name: "write", Policy: "require_approval", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}, "required": []any{"text"}, "additionalProperties": false}}}}}
 	g, err := New(cfg, s, b)
 	if err != nil {
 		t.Fatal(err)
@@ -234,6 +234,24 @@ func TestApprovalBindingsSurviveBrowserRemoval(t *testing.T) {
 	if got := g.connectionBinding("notes"); got != "cd8dac02842f40e6c5a0638c0e976258e59272c6044173fe802d71586520fceb" {
 		t.Errorf("connection binding changed: %s", got)
 	}
+	// A tool that inherits its connection default binds the effective policy,
+	// while the catalogue keeps the empty exception.
+	cfg := g.cfg
+	cfg.Tools[0].Policy = ""
+	cfg.ToolDefaults = map[string]string{"notes": "allow"}
+	g, err := New(cfg, g.store, g.backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := g.binding(g.tools["notes.write"]); got != "049f90e093fa0aa9c1959432ba90ecadecde916bb7abbad0c650a7f2f98f18d3" {
+		t.Errorf("inherited tool binding changed: %s", got)
+	}
+	if got := g.connectionBinding("notes"); got != "06df16a0579c792d016ad61768ba5f77ea7642ae694ff3402221bd63ab67d1cd" {
+		t.Errorf("inherited connection binding changed: %s", got)
+	}
+	if g.cfg.Tools[0].Policy != "" {
+		t.Errorf("catalogue stored the effective policy %q", g.cfg.Tools[0].Policy)
+	}
 }
 
 func TestPendingApprovalLifetime(t *testing.T) {
@@ -253,8 +271,8 @@ func TestPendingApprovalLifetime(t *testing.T) {
 			}
 			t.Cleanup(func() { s.Close() })
 			cfg := Config{AmpUserID: "owner", Demo: true, BaseURL: "http://localhost", PendingApprovalMinutes: tc.minutes,
-				Connections: []upstream.Connection{{ID: "notes", URL: "http://localhost/mcp", Account: "test account", TokenEnv: "TEST_TOKEN"}},
-				Tools:       []Tool{{ID: "notes.write", Connection: "notes", Name: "write", Policy: "require_approval", InputSchema: schema}}}
+				Catalogue: Catalogue{Connections: []upstream.Connection{{ID: "notes", URL: "http://localhost/mcp", Account: "test account", TokenEnv: "TEST_TOKEN"}},
+					Tools: []Tool{{ID: "notes.write", Connection: "notes", Name: "write", Policy: "require_approval", InputSchema: schema}}}}
 			g, err := New(cfg, s, &fixtureBackend{})
 			if err != nil {
 				t.Fatal(err)

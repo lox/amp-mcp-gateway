@@ -168,12 +168,18 @@ func ValidPath(p string) bool {
 	return true
 }
 
-// CompileSchema allows only document-local references, never network loading.
+// CompileSchema compiles a JavaScript tool schema of at most 64 KiB.
 func CompileSchema(s map[string]any) (*jsonschema.Schema, error) {
 	b, err := json.Marshal(s)
 	if err != nil || s == nil || len(b) > 64<<10 {
 		return nil, errors.New("invalid JavaScript schema")
 	}
+	return CompileLocalSchema(s)
+}
+
+// CompileLocalSchema compiles an untrusted schema. It resolves only references
+// within the document and never loads anything from the network or disk.
+func CompileLocalSchema(s map[string]any) (*jsonschema.Schema, error) {
 	c := jsonschema.NewCompiler()
 	c.UseLoader(jsonschema.SchemeURLLoader{})
 	if err := c.AddResource("schema.json", s); err != nil {

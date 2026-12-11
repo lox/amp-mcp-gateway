@@ -302,44 +302,44 @@ func (g *Gateway) uploadJavaScript(w http.ResponseWriter, r *http.Request, m *up
 var errJavaScriptChanged = errors.New("integration changed or bundle ID does not match; reopen the replacement form or create a new proposal")
 
 // Caller holds g.mu. Uploads and agent proposals share validation and installation semantics.
-func (g *Gateway) javascriptCandidate(upload javascriptUpload, token, secretRef, id, revision string) (catalogue, error) {
+func (g *Gateway) javascriptCandidate(upload javascriptUpload, token, secretRef, id, revision string) (Catalogue, error) {
 	if !connectionID.MatchString(upload.ID) || len(upload.Account) > 200 {
-		return catalogue{}, errors.New("use a connection ID of 1–60 letters, numbers, dashes or underscores, and an account label up to 200 characters")
+		return Catalogue{}, errors.New("use a connection ID of 1–60 letters, numbers, dashes or underscores, and an account label up to 200 characters")
 	}
 	definition := &jsintegration.Definition{Origin: upload.Origin, Auth: upload.Auth, Source: upload.Source, Tools: upload.Tools, Generation: rand.Text()}
 	if err := definition.Validate(); err != nil {
-		return catalogue{}, errors.New("invalid JavaScript definition; check source size, HTTPS origin, tool schemas and exact HTTP grants")
+		return Catalogue{}, errors.New("invalid JavaScript definition; check source size, HTTPS origin, tool schemas and exact HTTP grants")
 	}
 	if err := upstream.ValidatePublicURL(upload.Origin); err != nil {
-		return catalogue{}, errors.New("use a public HTTPS API origin")
+		return Catalogue{}, errors.New("use a public HTTPS API origin")
 	}
 	if secretRef != "" && (token != "" || !connectionID.MatchString(secretRef)) {
-		return catalogue{}, errors.New("select a stored secret or enter a separate credential, not both")
+		return Catalogue{}, errors.New("select a stored secret or enter a separate credential, not both")
 	}
 	next := g.catalogue()
 	index := slices.IndexFunc(next.Connections, func(c upstream.Connection) bool { return c.ID == upload.ID })
 	if id != "" {
 		if id != upload.ID || index < 0 || !next.Connections[index].ManagedJavaScript || g.javascriptArtifact(id) != revision {
-			return catalogue{}, errJavaScriptChanged
+			return Catalogue{}, errJavaScriptChanged
 		}
 		if token == "" && secretRef == "" {
 			token = next.Connections[index].BearerToken
 			secretRef = next.Connections[index].SecretRef
 		}
-	} else if index >= 0 || slices.ContainsFunc(next.Integrations, func(i Integration) bool { return i.ID == upload.ID }) {
-		return catalogue{}, errors.New("that connection name is already in use")
+	} else if g.cfg.idInUse(upload.ID) {
+		return Catalogue{}, errors.New("that connection name is already in use")
 	}
 	if token != "" && !definition.ValidCredential(token) {
-		return catalogue{}, errors.New("Enter a valid API credential without line breaks, up to 16 KiB.")
+		return Catalogue{}, errors.New("Enter a valid API credential without line breaks, up to 16 KiB.")
 	}
 	connection := upstream.Connection{ID: upload.ID, Account: upload.Account, JavaScript: definition, ManagedJavaScript: true, SecretRef: secretRef, BearerToken: token}
 	if secretRef != "" {
 		if g.cfg.resolveJavaScriptSecret(connection).BearerToken == "" {
-			return catalogue{}, errors.New("select an available secret with a valid API credential of at most 16 KiB and no line breaks")
+			return Catalogue{}, errors.New("select an available secret with a valid API credential of at most 16 KiB and no line breaks")
 		}
 	}
 	if token == "" && secretRef == "" {
-		return catalogue{}, errors.New("select a stored secret or enter a separate credential")
+		return Catalogue{}, errors.New("select a stored secret or enter a separate credential")
 	}
 	if index < 0 {
 		next.Connections = append(next.Connections, connection)

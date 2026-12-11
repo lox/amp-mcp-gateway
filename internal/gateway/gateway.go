@@ -26,6 +26,7 @@ import (
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/browserauth"
 	"ampcode.com/lox/amp-mcp-gateway/internal/fly"
+	"ampcode.com/lox/amp-mcp-gateway/internal/jsintegration"
 	"ampcode.com/lox/amp-mcp-gateway/internal/policy"
 	"ampcode.com/lox/amp-mcp-gateway/internal/reviews"
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
@@ -48,12 +49,7 @@ type Config struct {
 	AmpUserID                 string
 	AccountPage               bool `json:"-"`
 	Demo                      bool `json:"-"`
-	Connections               []upstream.Connection
-	Integrations              []Integration `json:",omitempty"`
-	Tools                     []Tool
-	ToolDefaults              map[string]string `json:",omitempty"`
-	PrivateConnections        map[string]bool   `json:",omitempty"`
-	DisabledConnections       map[string]bool   `json:",omitempty"`
+	Catalogue
 	// PendingApprovalMinutes is how long a submitted operation may wait for
 	// approval and dispatch; zero means 24 hours.
 	PendingApprovalMinutes int `json:",omitempty"`
@@ -104,9 +100,34 @@ func New(cfg Config, s *store.Store, b Backend) (*Gateway, error) {
 	if cfg.PendingApprovalMinutes < 0 || time.Duration(cfg.PendingApprovalMinutes)*time.Minute > maxApprovalLifetime {
 		return nil, errors.New("PendingApprovalMinutes must be between 0 (24 hours) and 10080 (7 days)")
 	}
+	c, err := compile(cfg)
+	if err != nil {
+		return nil, err
+	}
+	g := &Gateway{cfg: c.cfg, store: s, backend: b, tools: c.tools, schemas: c.schemas, bindings: c.bindings}
+	g.policyClient = policy.Client{Key: os.Getenv("TYPESAFE_API_KEY")}
+	return g, nil
+}
+
+// compiled is a validated catalogue: the configuration with generated
+// integration tools, and the active tools with effective policies, schemas and
+// binding digests.
+type compiled struct {
+	cfg      Config
+	tools    map[string]Tool
+	schemas  map[string]*jsonschema.Schema
+	bindings map[string]string
+}
+
+// errInvalidSchema hides schema compiler detail, which can echo untrusted
+// upstream $ref values.
+var errInvalidSchema = errors.New("tool definitions are invalid; schemas must be self-contained")
+
+// compile validates cfg's catalogue. Its errors are safe to show the owner.
+func compile(cfg Config) (compiled, error) {
 	for _, connection := range cfg.Connections {
 		if connection.SecretRef != "" && (connection.JavaScript == nil || !connection.ManagedJavaScript || !connectionID.MatchString(connection.SecretRef) || connection.BearerToken != "" || connection.TokenEnv != "") {
-			return nil, errors.New("secret references require an owner-uploaded JavaScript installation without a separate credential")
+			return compiled{}, errors.New("secret references require an owner-uploaded JavaScript installation without a separate credential")
 		}
 	}
 	cfg.Integrations = slices.Clone(cfg.Integrations)
@@ -115,37 +136,37 @@ func New(cfg Config, s *store.Store, b Backend) (*Gateway, error) {
 	integrations := make(map[string]Integration, len(cfg.Integrations))
 	for i, integration := range cfg.Integrations {
 		if !connectionID.MatchString(integration.ID) {
-			return nil, errors.New("invalid integration ID")
+			return compiled{}, errors.New("invalid integration ID")
 		}
 		if integration.Provider != "fly" && integration.Provider != secretProvider {
-			return nil, errors.New("unsupported integration configuration")
+			return compiled{}, errors.New("unsupported integration configuration")
 		}
 		if integration.Provider == "fly" && integration.ID != flyIntegrationID {
-			return nil, errors.New("invalid Fly.io integration ID")
+			return compiled{}, errors.New("invalid Fly.io integration ID")
 		}
 		if integration.Provider == secretProvider && integration.ID == flyIntegrationID {
-			return nil, errors.New("reserved secret ID")
+			return compiled{}, errors.New("reserved secret ID")
 		}
 		if _, exists := integrations[integration.ID]; exists {
-			return nil, errors.New("duplicate integration ID")
+			return compiled{}, errors.New("duplicate integration ID")
 		}
 		for _, connection := range cfg.Connections {
 			if connection.ID == integration.ID {
-				return nil, errors.New("connection and integration IDs must be unique")
+				return compiled{}, errors.New("connection and integration IDs must be unique")
 			}
 		}
 		if integration.Provider == "fly" {
 			if err := fly.ValidateToken(integration.Credential); err != nil {
-				return nil, errors.New("invalid Fly.io integration credential")
+				return compiled{}, errors.New("invalid Fly.io integration credential")
 			}
 		} else if integration.Credential == "" || len(integration.Credential) > maxSecretBytes || integration.Account == "" || len(integration.Account) > 200 {
-			return nil, errors.New("invalid secret integration")
+			return compiled{}, errors.New("invalid secret integration")
 		}
 		if integration.Policy == "" {
 			integration.Policy = cfg.defaultPolicy(integration.ID)
 		}
 		if !validPolicy(integration.Policy) {
-			return nil, errors.New("invalid integration policy")
+			return compiled{}, errors.New("invalid integration policy")
 		}
 		cfg.Integrations[i] = integration
 		integrations[integration.ID] = integration
@@ -161,25 +182,22 @@ func New(cfg Config, s *store.Store, b Backend) (*Gateway, error) {
 		cfg.ToolDefaults[integration.ID] = integration.Policy
 		cfg.Tools = append(cfg.Tools, generated)
 	}
-	g := &Gateway{cfg: cfg, store: s, backend: b, tools: map[string]Tool{}, schemas: map[string]*jsonschema.Schema{}, bindings: map[string]string{}}
-	g.policyClient = policy.Client{Key: os.Getenv("TYPESAFE_API_KEY")}
+	g := compiled{tools: map[string]Tool{}, schemas: map[string]*jsonschema.Schema{}, bindings: map[string]string{}}
 	for _, policy := range cfg.ToolDefaults {
 		if !validPolicy(policy) {
-			return nil, errors.New("invalid connection default")
+			return compiled{}, errors.New("invalid connection default")
 		}
 	}
 	for _, t := range cfg.Tools {
 		if t.ID == "" || t.Name == "" || t.InputSchema == nil {
-			return nil, errors.New("tool ID, name and input schema required")
+			return compiled{}, errors.New("tool ID, name and input schema required")
 		}
 		if _, ok := g.tools[t.ID]; ok {
-			return nil, errors.New("duplicate tool ID")
+			return compiled{}, errors.New("duplicate tool ID")
 		}
-		if t.Policy == "" {
-			t.Policy = cfg.defaultPolicy(t.Connection)
-		}
+		t.Policy = cfg.effectivePolicy(t)
 		if !validPolicy(t.Policy) {
-			return nil, fmt.Errorf("invalid policy for %s", t.ID)
+			return compiled{}, fmt.Errorf("invalid policy for %s", t.ID)
 		}
 		var connection *upstream.Connection
 		for _, c := range cfg.Connections {
@@ -190,12 +208,12 @@ func New(cfg Config, s *store.Store, b Backend) (*Gateway, error) {
 		}
 		integration, native := integrations[t.Connection]
 		if connection == nil && !native {
-			return nil, fmt.Errorf("unknown connection for %s", t.ID)
+			return compiled{}, fmt.Errorf("unknown connection for %s", t.ID)
 		}
 		if native {
 			generated := integrationTool(integration, t.Policy)
 			if t.ID != generated.ID || t.Name != generated.Name {
-				return nil, errors.New("invalid native integration tool")
+				return compiled{}, errors.New("invalid native integration tool")
 			}
 		}
 		if connection != nil && connection.JavaScript != nil {
@@ -204,15 +222,9 @@ func New(cfg Config, s *store.Store, b Backend) (*Gateway, error) {
 				continue
 			} // Candidate code is unavailable until its metadata and credential are reviewed.
 		}
-		compiler := jsonschema.NewCompiler()
-		// Upstream schemas are untrusted: only references within this document are allowed.
-		compiler.UseLoader(jsonschema.SchemeURLLoader{})
-		if err := compiler.AddResource("schema.json", t.InputSchema); err != nil {
-			return nil, err
-		}
-		schema, err := compiler.Compile("schema.json")
+		schema, err := jsintegration.CompileLocalSchema(t.InputSchema)
 		if err != nil {
-			return nil, err
+			return compiled{}, errInvalidSchema
 		}
 		g.schemas[t.ID] = schema
 		g.tools[t.ID] = t
@@ -222,6 +234,7 @@ func New(cfg Config, s *store.Store, b Backend) (*Gateway, error) {
 			g.bindings[t.ID] = digest([]any{t, connection, cfg.privateConnection(t.Connection), cfg.AmpUserID, os.Getenv(connection.TokenEnv)})
 		}
 	}
+	g.cfg = cfg
 	return g, nil
 }
 

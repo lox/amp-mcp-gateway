@@ -252,6 +252,25 @@ func TestSecretAccessUsesStandingApprovalsAndIdentityBoundRedemption(t *testing.
 	}
 }
 
+// Connections and integrations share one ID namespace, so a secret cannot take
+// a connection's ID, and the owner is told why.
+func TestSecretRejectsConnectionID(t *testing.T) {
+	g, s, _ := fixture(t)
+	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, cookie := adminUI(t, g, m)
+	values := url.Values{"id": {"notes"}, "name": {"Clash"}, "value_base64": {base64.StdEncoding.EncodeToString([]byte("value"))}, "policy": {"allow"}}
+	w := formRequest(h, cookie, "POST", "/secrets", values)
+	if w.Code == http.StatusSeeOther || !strings.Contains(w.Body.String(), "already used by a connection or integration") {
+		t.Fatalf("clashing secret: %d %s", w.Code, w.Body.String())
+	}
+	if g.cfg.secret("notes").ID != "" {
+		t.Fatal("clashing secret saved")
+	}
+}
+
 func TestSecretRotationInvalidatesQueuedAuthorityAndLeases(t *testing.T) {
 	g, s, _ := fixture(t)
 	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)

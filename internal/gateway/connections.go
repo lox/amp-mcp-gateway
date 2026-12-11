@@ -22,9 +22,12 @@ import (
 	"ampcode.com/lox/amp-mcp-gateway/internal/upstream"
 )
 
-// catalogue becomes the source of truth after the first browser save. Identity
-// and deployment settings remain in the startup configuration.
-type catalogue struct {
+// Catalogue is the owner-editable part of Config: connections, integrations,
+// tools and their policies. It becomes the source of truth after the first
+// browser save; identity and deployment settings stay in the startup
+// configuration. Tool.Policy here is the owner's exception, empty when the tool
+// inherits its connection default (see effectivePolicy).
+type Catalogue struct {
 	Connections        []upstream.Connection
 	Integrations       []Integration `json:",omitempty"`
 	Tools              []Tool
@@ -37,13 +40,8 @@ type catalogue struct {
 // persistedCatalogue reads records written by earlier versions of the secrets
 // branch so they can move to dedicated rollback-safe storage.
 type persistedCatalogue struct {
-	Connections         []upstream.Connection
-	Integrations        []Integration `json:",omitempty"`
-	Secrets             []Integration `json:",omitempty"`
-	Tools               []Tool
-	ToolDefaults        map[string]string `json:",omitempty"`
-	PrivateConnections  map[string]bool   `json:",omitempty"`
-	DisabledConnections map[string]bool   `json:",omitempty"`
+	Catalogue
+	Secrets []Integration `json:",omitempty"`
 }
 
 // LoadCatalogue restores saved connections and policies before startup validation.
@@ -60,7 +58,7 @@ func LoadCatalogue(ctx context.Context, cfg *Config, s *store.Store) error {
 	if raw == nil && len(storedSecrets) == 0 {
 		return javascriptGenerations(ctx, cfg, nil, s)
 	}
-	var c catalogue
+	var c Catalogue
 	hadEmbeddedSecrets := false
 	if raw != nil {
 		var persisted persistedCatalogue
@@ -72,11 +70,8 @@ func LoadCatalogue(ctx context.Context, cfg *Config, s *store.Store) error {
 		if decoder.Decode(new(any)) != io.EOF {
 			return errors.New("invalid stored catalogue")
 		}
-		c = catalogue{
-			Connections: persisted.Connections, Integrations: append(persisted.Integrations, persisted.Secrets...),
-			Tools: persisted.Tools, ToolDefaults: persisted.ToolDefaults, PrivateConnections: persisted.PrivateConnections,
-			DisabledConnections: persisted.DisabledConnections,
-		}
+		c = persisted.Catalogue
+		c.Integrations = append(c.Integrations, persisted.Secrets...)
 		hadEmbeddedSecrets = slices.ContainsFunc(c.Integrations, func(integration Integration) bool {
 			return integration.Provider == secretProvider
 		})
@@ -135,8 +130,7 @@ func LoadCatalogue(ctx context.Context, cfg *Config, s *store.Store) error {
 			return err
 		}
 	}
-	cfg.Connections, cfg.Integrations, cfg.Tools = c.Connections, c.Integrations, c.Tools
-	cfg.ToolDefaults, cfg.PrivateConnections, cfg.DisabledConnections = c.ToolDefaults, c.PrivateConnections, c.DisabledConnections
+	cfg.Catalogue = c
 	if err := reconcileJavaScript(cfg, startup); err != nil {
 		return err
 	}
@@ -159,14 +153,14 @@ func recoveredSecretID(id string, used map[string]bool) string {
 	}
 }
 
-func (g *Gateway) catalogue() catalogue {
+func (g *Gateway) catalogue() Catalogue {
 	tools, defaults := slices.Clone(g.cfg.Tools), maps.Clone(g.cfg.ToolDefaults)
 	for _, integration := range g.cfg.Integrations {
 		generated := integrationTool(integration, "")
 		tools = slices.DeleteFunc(tools, func(t Tool) bool { return t.ID == generated.ID })
 		delete(defaults, integration.ID)
 	}
-	return catalogue{Connections: slices.Clone(g.cfg.Connections), Integrations: slices.Clone(g.cfg.Integrations), Tools: tools, ToolDefaults: defaults, PrivateConnections: maps.Clone(g.cfg.PrivateConnections), DisabledConnections: maps.Clone(g.cfg.DisabledConnections)}
+	return Catalogue{Connections: slices.Clone(g.cfg.Connections), Integrations: slices.Clone(g.cfg.Integrations), Tools: tools, ToolDefaults: defaults, PrivateConnections: maps.Clone(g.cfg.PrivateConnections), DisabledConnections: maps.Clone(g.cfg.DisabledConnections)}
 }
 
 func validPolicy(policy string) bool {
@@ -191,6 +185,16 @@ func (cfg Config) idInUse(id string) bool {
 		slices.ContainsFunc(cfg.Integrations, func(i Integration) bool { return i.ID == id })
 }
 
+// effectivePolicy is the policy that applies to t: its own exception, or else
+// its connection's default. Compiled tools carry this value; the catalogue
+// keeps the exception.
+func (cfg Config) effectivePolicy(t Tool) string {
+	if t.Policy != "" {
+		return t.Policy
+	}
+	return cfg.defaultPolicy(t.Connection)
+}
+
 func (cfg Config) defaultPolicy(id string) string {
 	if policy := cfg.ToolDefaults[id]; policy != "" {
 		return policy
@@ -198,7 +202,7 @@ func (cfg Config) defaultPolicy(id string) string {
 	return "require_approval"
 }
 
-func encodeCatalogue(c catalogue) ([]byte, map[string][]byte, error) {
+func encodeCatalogue(c Catalogue) ([]byte, map[string][]byte, error) {
 	persisted := c
 	persisted.Integrations = slices.DeleteFunc(slices.Clone(c.Integrations), func(integration Integration) bool { return integration.Provider == secretProvider })
 	raw, err := json.Marshal(persisted)
@@ -220,7 +224,7 @@ func encodeCatalogue(c catalogue) ([]byte, map[string][]byte, error) {
 }
 
 // Caller holds g.mu. Validate before persistence; publish only after commit.
-func (g *Gateway) saveCatalogue(ctx context.Context, c catalogue, m *upstream.Manager, events ...store.Event) error {
+func (g *Gateway) saveCatalogue(ctx context.Context, c Catalogue, m *upstream.Manager, events ...store.Event) error {
 	return g.commitCatalogue(ctx, c, m, nil, events...)
 }
 
@@ -233,10 +237,9 @@ type connectionChange struct {
 }
 
 // Caller holds g.mu. A nil change revokes all queued and standing authority.
-func (g *Gateway) commitCatalogue(ctx context.Context, c catalogue, m *upstream.Manager, change *connectionChange, events ...store.Event) error {
+func (g *Gateway) commitCatalogue(ctx context.Context, c Catalogue, m *upstream.Manager, change *connectionChange, events ...store.Event) error {
 	next := g.cfg
-	next.Connections, next.Integrations, next.Tools = c.Connections, c.Integrations, c.Tools
-	next.ToolDefaults, next.PrivateConnections, next.DisabledConnections = c.ToolDefaults, c.PrivateConnections, c.DisabledConnections
+	next.Catalogue = c
 	// Invalidate dependent reviews even across rotate/revert and remove/recreate.
 	// Clone definitions before changing generations: failed saves leave live code intact.
 	for i, connection := range c.Connections {
@@ -255,9 +258,9 @@ func (g *Gateway) commitCatalogue(ctx context.Context, c catalogue, m *upstream.
 	if err != nil {
 		return errors.New("invalid connection configuration")
 	}
-	compiled, err := New(next, g.store, m)
+	compiled, err := compile(next)
 	if err != nil {
-		return errors.New("tool definitions are invalid; schemas must be self-contained")
+		return err
 	}
 	raw, secrets, err := encodeCatalogue(c)
 	if err != nil {
@@ -291,10 +294,12 @@ func (g *Gateway) commitCatalogue(ctx context.Context, c catalogue, m *upstream.
 	if err != nil {
 		return errors.New("could not save; wait for running operations to finish and try again")
 	}
-	g.cfg.Connections, g.cfg.Integrations, g.cfg.Tools = compiled.cfg.Connections, compiled.cfg.Integrations, compiled.cfg.Tools
-	g.cfg.ToolDefaults, g.cfg.PrivateConnections, g.cfg.DisabledConnections = compiled.cfg.ToolDefaults, compiled.cfg.PrivateConnections, compiled.cfg.DisabledConnections
+	g.cfg.Catalogue = compiled.cfg.Catalogue
 	g.tools, g.schemas, g.bindings = compiled.tools, compiled.schemas, compiled.bindings
-	clear(g.proposals) // A later identical catalogue must not resurrect old proposals.
+	// Every review was made against the old catalogue. Clear them even when the
+	// new catalogue is identical, so an old review cannot come back to life.
+	clear(g.drafts)
+	clear(g.proposals)
 	clear(g.integrationProposals)
 	return nil
 }
@@ -343,25 +348,18 @@ func (g *Gateway) newDraft(draft toolDraft) (string, error) {
 	if !found {
 		return "", errors.New("unknown connection")
 	}
-	if g.drafts == nil {
-		g.drafts = map[string]toolDraft{}
-	}
-	for key, old := range g.drafts {
-		// Page views replace offline edits for this connection, not discovery reviews.
-		if time.Now().After(old.Expires) || (draft.Changes == nil && old.Changes == nil && old.Connection == draft.Connection) {
-			delete(g.drafts, key)
-		}
-	}
-	if len(g.drafts) >= 32 {
-		return "", errors.New("Too many open reviews. Wait ten minutes and try again.")
-	}
 	draft.Revision = digest(g.catalogue())
 	if draft.Default == "" {
 		draft.Default = g.cfg.defaultPolicy(draft.Connection)
 	}
 	draft.Expires = time.Now().Add(10 * time.Minute)
-	ticket := rand.Text()
-	g.drafts[ticket] = draft
+	// Page views replace offline edits for this connection, not discovery reviews.
+	ticket, ok := addTicket(&g.drafts, draft, func(old toolDraft) bool {
+		return draft.Changes == nil && old.Changes == nil && old.Connection == draft.Connection
+	})
+	if !ok {
+		return "", errors.New("Too many open reviews. Wait ten minutes and try again.")
+	}
 	return ticket, nil
 }
 
@@ -691,11 +689,7 @@ func (g *Gateway) connectionRows(ctx context.Context, m *upstream.Manager) ([]co
 				continue
 			}
 			row.Tools++
-			policy := t.Policy
-			if policy == "" {
-				policy = g.cfg.defaultPolicy(c.ID)
-			}
-			switch policy {
+			switch g.cfg.effectivePolicy(t) {
 			case "allow":
 				allowed++
 			case "deny":
@@ -992,9 +986,7 @@ func (g *Gateway) saveTools(w http.ResponseWriter, r *http.Request, m *upstream.
 	}
 	next.Tools = append(next.Tools, draft.Tools...)
 	err = g.saveCatalogue(r.Context(), next, m)
-	if err == nil {
-		clear(g.drafts) // Every older snapshot is now stale.
-	} else {
+	if err != nil {
 		g.drafts[ticket] = draft
 	}
 	g.mu.Unlock()

@@ -3,7 +3,6 @@ package gateway
 import (
 	"bytes"
 	"context"
-	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -72,23 +71,15 @@ func (g *Gateway) proposeIntegration(ctx context.Context, in integrationInput) (
 	if _, err := g.javascriptCandidate(p.Bundle, "", p.SecretRef, replaceID, g.javascriptArtifact(replaceID)); err != nil {
 		return policyResult{}, err
 	}
-	if g.integrationProposals == nil {
-		g.integrationProposals = map[string]integrationProposal{}
-	}
-	for ticket, old := range g.integrationProposals {
-		if time.Now().After(old.Expires) {
-			delete(g.integrationProposals, ticket)
-		}
-	}
-	if len(g.integrationProposals) >= 32 {
+	ticket, ok := addTicket(&g.integrationProposals, p, nil)
+	if !ok {
 		return policyResult{}, errors.New("too many pending integration proposals; they clear after 24 hours, on restart, or when the owner saves any configuration change")
 	}
-	ticket := rand.Text()
 	actor := "amp:" + identity.UserID + " · thread " + identity.ThreadID + " · proposal " + digest(ticket)
 	if err := g.store.AdmitEvent(ctx, store.Event{Kind: "integration-proposed", Actor: actor}); err != nil {
+		delete(g.integrationProposals, ticket)
 		return policyResult{}, errors.New("could not record integration proposal")
 	}
-	g.integrationProposals[ticket] = p
 	return policyResult{ReviewURL: g.cfg.BaseURL + "/integration-proposals/" + ticket, Expires: p.Expires}, nil
 }
 
@@ -141,7 +132,5 @@ func (g *Gateway) decideIntegration(w http.ResponseWriter, r *http.Request, m *u
 		http.Error(w, "Could not install. Configuration must remain unchanged and running operations must finish; retry from the review page.", 409)
 		return
 	}
-	// Old tool-review drafts must not activate this new generation.
-	clear(g.drafts)
 	http.Redirect(w, r, "/connections/"+p.Bundle.ID+"/tools", http.StatusSeeOther)
 }
