@@ -849,41 +849,52 @@ func (s *Service) Accept(ctx context.Context, id, by, reason string) error {
 	err = gh.accept(write, j, j.Accepted)
 	switch {
 	case err == nil:
-		return s.settleAcceptance(write, id, true)
+		return s.settleAcceptance(write, id, j.Accepted.At, true)
 	case errors.Is(err, errGitHubRejected):
-		return errors.Join(err, s.settleAcceptance(write, id, false))
+		return errors.Join(err, s.settleAcceptance(write, id, j.Accepted.At, false))
 	default:
 		// The update may still land: maintenance reads the check back.
 		return err
 	}
 }
 
-// acceptWrite bounds the one acceptance write; acceptSettle is how long
-// after the claim a check still showing failure proves the write was lost.
-// acceptSettle is a variable only so tests can shorten it.
-const acceptWrite = 30 * time.Second
+// acceptWrite bounds the one acceptance write and acceptRead each later read
+// of its check. acceptSettle is how long after the claim a check still
+// failing proves the write was lost; a variable only so tests can shorten it.
+const (
+	acceptWrite = 30 * time.Second
+	acceptRead  = 10 * time.Second
+)
 
 var acceptSettle = 5 * time.Minute
 
-// settleAcceptance confirms or releases a pending acceptance.
-func (s *Service) settleAcceptance(ctx context.Context, id string, applied bool) error {
+// settleAcceptance confirms or releases a pending acceptance. Cleanup can
+// save the review concurrently, so a lost revision race reloads and retries
+// the local write while the same claim is still pending; GitHub is never
+// written again.
+func (s *Service) settleAcceptance(ctx context.Context, id string, claimed int64, applied bool) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	j, err := s.get(ctx, id)
-	if err != nil || j.Accepted == nil || !j.Accepted.Pending {
-		return err
+	for range 3 {
+		j, err := s.get(ctx, id)
+		if err != nil || j.Accepted == nil || !j.Accepted.Pending || j.Accepted.At != claimed {
+			return err
+		}
+		if applied {
+			j.Accepted.Pending = false
+		} else {
+			j.Accepted = nil
+		}
+		if err = s.update(ctx, &j); !errors.Is(err, store.ErrReviewConflict) {
+			return err
+		}
 	}
-	if applied {
-		j.Accepted.Pending = false
-	} else {
-		j.Accepted = nil
-	}
-	return s.update(ctx, &j)
+	return store.ErrReviewConflict
 }
 
 // checkAcceptance reads a pending acceptance's check: a neutral check
-// confirms it, and one still failing well after the claim releases it so
-// the owner can try again. Unreadable checks stay pending.
+// confirms it, and a failing one read after the settle period releases it
+// so the owner can try again. Unreadable checks stay pending.
 func (s *Service) checkAcceptance(ctx context.Context, j Job) error {
 	s.mu.Lock()
 	a, ok := s.config.ownsCheck(j)
@@ -891,18 +902,24 @@ func (s *Service) checkAcceptance(ctx context.Context, j Job) error {
 	if !ok {
 		return nil
 	}
+	// A slow GitHub must not hold up the rest of maintenance.
+	ctx, cancel := context.WithTimeout(ctx, acceptRead)
+	defer cancel()
 	gh, err := s.github.session(ctx, a, j.Repository)
 	if err != nil {
 		return nil
 	}
+	// Only a read that started after the settle period can prove a lost
+	// write: an earlier read may predate a write that landed since.
+	settled := time.Since(time.Unix(j.Accepted.At, 0)) >= acceptSettle
 	check, err := gh.check(ctx, a, j)
 	switch {
 	case err != nil:
 		return nil
 	case check.Conclusion == "neutral":
-		return s.settleAcceptance(ctx, j.ID, true)
-	case time.Since(time.Unix(j.Accepted.At, 0)) >= acceptSettle:
-		return s.settleAcceptance(ctx, j.ID, false)
+		return s.settleAcceptance(ctx, j.ID, j.Accepted.At, true)
+	case settled && check.Status == "completed":
+		return s.settleAcceptance(ctx, j.ID, j.Accepted.At, false)
 	}
 	return nil
 }

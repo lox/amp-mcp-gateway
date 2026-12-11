@@ -328,7 +328,8 @@ Public threads are refused.
 - `get_review` takes a review ID and adds the reviewer summary and findings, the
   second reviewer's outcome, each Amp thread with its archive state and usage,
   the check run ID and the job's settings. Both tools report `accepted` (who,
-  why and when) once the owner accepts a blocking review's findings.
+  why and when) once GitHub confirms the owner's acceptance of a blocking
+  review's findings, and `accepting` while that confirmation is pending.
 
 Times are RFC 3339 UTC. Costs report how many attempts recorded usage, so a
 partial or missing total is visible; a thread's `credits_usd` is null until its

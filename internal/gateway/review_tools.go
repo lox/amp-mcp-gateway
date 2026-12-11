@@ -35,6 +35,7 @@ type reviewSummary struct {
 	Error      string         `json:"error,omitempty"`
 	Conclusion string         `json:"conclusion,omitempty"`
 	Accepted   *reviewAccept  `json:"accepted,omitempty"`
+	Accepting  *reviewAccept  `json:"accepting,omitempty"`
 	Findings   map[string]int `json:"findings,omitempty"`
 	Threads    []string       `json:"threads,omitempty"`
 	Created    string         `json:"created"`
@@ -58,8 +59,6 @@ type reviewAccept struct {
 	By     string `json:"by"`
 	Reason string `json:"reason"`
 	At     string `json:"at"`
-	// Pending means GitHub has not yet confirmed the check update.
-	Pending bool `json:"pending,omitempty"`
 }
 
 type reviewThread struct {
@@ -191,8 +190,15 @@ func summarizeReview(j reviews.Job) reviewSummary {
 	if j.Completed != 0 {
 		v.Completed = reviewInstant(time.Unix(j.Completed, 0))
 	}
+	// Accepted means GitHub confirmed the check passed; Accepting is a
+	// claim whose update GitHub has not confirmed yet.
 	if a := j.Accepted; a != nil {
-		v.Accepted = &reviewAccept{By: a.By, Reason: a.Reason, At: reviewInstant(time.Unix(a.At, 0)), Pending: a.Pending}
+		view := &reviewAccept{By: a.By, Reason: a.Reason, At: reviewInstant(time.Unix(a.At, 0))}
+		if a.Pending {
+			v.Accepting = view
+		} else {
+			v.Accepted = view
+		}
 	}
 	for _, t := range j.Threads {
 		v.Threads = append(v.Threads, t.ID)
