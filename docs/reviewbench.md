@@ -57,8 +57,13 @@ python3 -I docs/reviewbench/scoreboard.py snapshot && python3 -I docs/reviewbenc
 One round of 25 PRs has 35 high and 128 medium golden issues, so high-severity
 recall differences below about 15 points are noise.
 
-`run.sh` judges only when all 25 PRs have valid findings, and judges against the
-saved golden sets in `data/golden`. To score a review that keeps failing as zero
+`run.sh <tag> <workers> full` reviews all 219 PRs instead; add those runs to
+`FULL_RUNS`. One round of a production-priced model is roughly 9 times a 25-PR
+run in credits and time, and checkouts are removed after each review to bound disk.
+
+`run.sh` judges only when every PR in the set has valid findings, and judges against
+the saved golden sets in `data/golden` (all 219, copied from ReviewBench at
+`4055596`). To score a review that keeps failing as zero
 findings, give it an empty findings file and rerun.
 
 Known gap: `try-agent.sh` does not enforce the portal's egress allowlist, so a

@@ -1,12 +1,12 @@
 #!/usr/bin/env bash
-# Usage: run.sh <tag> [workers]
-# Reviews the 25 ReviewBench test PRs with amp-review-bench:<tag> into
+# Usage: run.sh <tag> [workers] [test|full]
+# Reviews the 25 ReviewBench test PRs (or all 219 with full) with amp-review-bench:<tag> into
 # $RB_RUNS/<tag>/findings, skipping PRs that already have valid findings, then
 # judges them with claude-sonnet-5. Needs RB_SRC (a ReviewBench clone with its
 # judge configured in $RB_SRC/.judge), AMP_API_KEY, and the judge's Anthropic key.
 # Spends Amp credits.
 set -euo pipefail
-tag=$1 workers=${2:-4}
+tag=$1 workers=${2:-4} set=${3:-test}
 : "${RB_SRC:?set RB_SRC to a ReviewBench clone}"
 src=$(cd "$RB_SRC" && pwd)
 golden=$(cd "$(dirname "$0")/data/golden" && pwd)
@@ -14,7 +14,12 @@ runs=${RB_RUNS:-/tmp/rbruns}
 mkdir -p "$runs/$tag/findings"
 run=$(cd "$runs/$tag" && pwd)
 # One "<pr key> <head>" line per test PR, in manifest order.
-prs=$(jq -r '.[] | (.repo | sub("https://github.com/";"") | gsub("/";"_")) + "_" + (.pr_number|tostring) + "-" + .head[0:8] + " " + .head' "$src/corpus/test/test.json")
+case $set in
+  test) manifest=corpus/test/test.json ;;
+  full) manifest=corpus/manifest.json ;;
+  *) echo "set must be test or full" >&2; exit 2 ;;
+esac
+prs=$(jq -r '.[] | (.repo | sub("https://github.com/";"") | gsub("/";"_")) + "_" + (.pr_number|tostring) + "-" + .head[0:8] + " " + .head' "$src/$manifest")
 
 # Judge against the golden sets saved with the scoreboard, so stored golden
 # indices keep meaning the same issues if ReviewBench edits its copies. Check
@@ -46,9 +51,11 @@ for w in $(seq 0 $((workers-1))); do
       valid "$key" "$head" && continue
       rm -f "$run/findings/$key.json"
       t0=$(date +%s)
-      (cd "$run" && TRY_AGENT_WORK=$run/.work-$w "$src/scripts/try-agent.sh" "amp-review-bench:$tag" --pr "$i" -e AMP_API_KEY) >> "$run/w$w.log" 2>&1
+      (cd "$run" && TRY_AGENT_WORK=$run/.work-$w "$src/scripts/try-agent.sh" "amp-review-bench:$tag" --set "$set" --pr "$i" -e AMP_API_KEY) >> "$run/w$w.log" 2>&1
       # One line per attempt: PR index, exit code, seconds. scoreboard.py keeps the last.
       echo "$i $? $(( $(date +%s) - t0 ))" >> "$run/timing.txt"
+      # The full set clones 187 repositories; keep only one at a time per worker.
+      rm -rf "$run/.work-$w/repos"
     done <<< "$prs" ) &
 done
 wait
