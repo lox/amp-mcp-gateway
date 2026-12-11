@@ -9,6 +9,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+	"unicode/utf8"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
 	"golang.org/x/sync/errgroup"
@@ -768,8 +769,8 @@ func (s *Service) CloseCheck(ctx context.Context, id string) error {
 // so a new commit gets a normal review that is not accepted.
 func (s *Service) Accept(ctx context.Context, id, by, reason string) error {
 	reason = strings.TrimSpace(reason)
-	if by == "" || reason == "" || len(reason) > 500 {
-		return errors.New("accepting findings needs a name and a reason of at most 500 characters")
+	if by == "" || reason == "" || utf8.RuneCountInString(reason) > MaxReason {
+		return ErrReason
 	}
 	s.mu.Lock()
 	j, err := s.get(ctx, id)
@@ -798,15 +799,27 @@ func (s *Service) Accept(ctx context.Context, id, by, reason string) error {
 	if check, err := gh.check(ctx, a, j); err != nil || check.Status != "completed" {
 		return errors.Join(err, errors.New("GitHub check is not closed"))
 	}
-	accepted := &Acceptance{By: by, Reason: reason, At: time.Now().Unix()}
-	if err := gh.accept(ctx, j, accepted); err != nil {
-		return err
-	}
+	// Claim the acceptance before writing to GitHub, so a lost response or
+	// a second submission never leaves GitHub and the gateway disagreeing.
+	j.Accepted = &Acceptance{By: by, Reason: reason, At: time.Now().Unix()}
 	s.mu.Lock()
-	defer s.mu.Unlock()
-	if j, err = s.get(ctx, id); err != nil {
+	err = s.update(ctx, &j)
+	s.mu.Unlock()
+	if err != nil {
 		return err
 	}
-	j.Accepted = accepted
-	return s.update(ctx, &j)
+	if err := gh.accept(ctx, j, j.Accepted); err != nil {
+		// Never resend: release the claim only when GitHub shows the check
+		// did not change. An unreadable check keeps the claim.
+		if check, readErr := gh.check(ctx, a, j); readErr == nil && check.Conclusion != "neutral" {
+			s.mu.Lock()
+			if latest, getErr := s.get(ctx, id); getErr == nil {
+				latest.Accepted = nil
+				err = errors.Join(err, s.update(ctx, &latest))
+			}
+			s.mu.Unlock()
+		}
+		return err
+	}
+	return nil
 }

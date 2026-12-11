@@ -144,6 +144,12 @@ type Escalation struct {
 	Error    string   `json:",omitempty"`
 }
 
+// MaxReason caps an acceptance reason in characters; the form matches it.
+const MaxReason = 200
+
+// ErrReason rejects an acceptance without a reason of at most MaxReason characters.
+var ErrReason = errors.New("accepting findings needs a reason")
+
 // Acceptance names who accepted a review's blocking findings and why.
 type Acceptance struct {
 	By, Reason string
@@ -399,7 +405,7 @@ func (s *Service) rerun(ctx context.Context, id, delivery string, ack bool, chec
 			return err
 		}
 	}
-	j.ID, j.CheckID, j.Threads, j.Result, j.Attempts, j.Error, j.Phase, j.Conclusion, j.Completed, j.CleanupAt, j.Started, j.Attempted, j.Stopped, j.Previous, j.Escalation = "", 0, nil, nil, 0, "", "", "", 0, 0, 0, 0, false, nil, nil
+	j.ID, j.CheckID, j.Threads, j.Result, j.Attempts, j.Error, j.Phase, j.Conclusion, j.Completed, j.CleanupAt, j.Started, j.Attempted, j.Stopped, j.Previous, j.Escalation, j.Accepted = "", 0, nil, nil, 0, "", "", "", 0, 0, 0, 0, false, nil, nil, nil
 	j.Delivery, j.Event = delivery, "check_run.rerequested"
 	return s.enqueue(ctx, a, j, false)
 }

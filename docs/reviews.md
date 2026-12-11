@@ -247,7 +247,9 @@ exact values; a dash means no reported usage, not zero. Refresh to update.
   turns the check `neutral`, which passes a required check, and its title and
   summary name who accepted the findings and why. The findings stay annotated on
   their lines. A new commit gets a normal review, which must be accepted again if
-  it still blocks. Only the integration's owner can accept, as with reruns.
+  it still blocks, and a rerun starts unaccepted. Only the integration's owner
+  can accept, as with reruns. The acceptance is saved before GitHub is updated;
+  if GitHub's answer is lost, the gateway reads the check back and never resends.
 - A restart, such as a deploy, or a lost stream leaves interrupted work unknown
   rather than cancelling it. Recovery can requeue pre-dispatch work,
   discover an already-created check, or confirm a completed publication by its
