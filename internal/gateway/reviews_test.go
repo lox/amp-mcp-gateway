@@ -366,6 +366,12 @@ func TestReviewSummaryTimesAndPartialCost(t *testing.T) {
 	if got.Accepted == nil || *got.Accepted != (reviewAccept{By: "Lachlan", Reason: "known flake", At: "2026-12-10T02:00:00Z"}) {
 		t.Fatalf("accepted: %+v", got.Accepted)
 	}
+	// An unconfirmed claim must not read as a passed check to agents.
+	j.Accepted.Pending = true
+	if pending := summarizeReview(j); pending.Accepted != nil || pending.Accepting == nil || pending.Accepting.Reason != "known flake" {
+		t.Fatalf("pending acceptance reported as confirmed: %+v %+v", pending.Accepted, pending.Accepting)
+	}
+	j.Accepted.Pending = false
 	if got.Cost != (reviewCost{CreditsUSD: .25, ProviderEstimateUSD: 1.5, Attempts: 2, AttemptsWithUsage: 1, AttemptsWithEstimate: 1}) {
 		t.Fatalf("cost: %+v", got.Cost)
 	}

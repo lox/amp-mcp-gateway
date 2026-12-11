@@ -257,8 +257,12 @@ exact values; a dash means no reported usage, not zero. Refresh to update.
   summary name who accepted the findings and why. The findings stay annotated on
   their lines. A new commit gets a normal review, which must be accepted again if
   it still blocks, and a rerun starts unaccepted. Only the integration's owner
-  can accept, as with reruns. The acceptance is saved before GitHub is updated;
-  if GitHub's answer is lost, the gateway reads the check back and never resends.
+  can accept, as with reruns. The acceptance is saved as pending before GitHub
+  is updated, and the update is sent once, even if the browser disconnects. If
+  GitHub rejects it, the review can be accepted again. If GitHub's answer is
+  lost, the review shows **Accepting** until maintenance reads the check back:
+  a neutral check confirms the acceptance, and one still failing five minutes
+  later releases it.
 - A restart, such as a deploy, or a lost stream leaves interrupted work unknown
   rather than cancelling it. Recovery can requeue pre-dispatch work,
   discover an already-created check, or confirm a completed publication by its
@@ -324,7 +328,8 @@ Public threads are refused.
 - `get_review` takes a review ID and adds the reviewer summary and findings, the
   second reviewer's outcome, each Amp thread with its archive state and usage,
   the check run ID and the job's settings. Both tools report `accepted` (who,
-  why and when) once the owner accepts a blocking review's findings.
+  why and when) once GitHub confirms the owner's acceptance of a blocking
+  review's findings, and `accepting` while that confirmation is pending.
 
 Times are RFC 3339 UTC. Costs report how many attempts recorded usage, so a
 partial or missing total is visible; a thread's `credits_usd` is null until its

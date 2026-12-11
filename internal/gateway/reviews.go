@@ -87,6 +87,9 @@ func reviewStats(j reviews.Job) any {
 			if j.Accepted != nil {
 				v.Outcome, v.Class = "Accepted", "neutral"
 			}
+			if j.Accepted != nil && j.Accepted.Pending {
+				v.Outcome = "Accepting"
+			}
 		case "neutral":
 			v.Outcome, v.Class = "Advisory issues", "neutral"
 		}
