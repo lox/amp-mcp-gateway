@@ -1,6 +1,7 @@
 package upstream
 
 import (
+	"ampcode.com/lox/amp-mcp-gateway/internal/jsintegration"
 	"context"
 	"encoding/json"
 	"errors"
@@ -315,4 +316,12 @@ func newTestManager(t *testing.T, endpoint string, first Connection) *Manager {
 		t.Fatal(err)
 	}
 	return m
+}
+
+// JavaScript calls journal every HTTP attempt, so they cannot run without a store.
+func TestJavaScriptRequiresStore(t *testing.T) {
+	c := Connection{ID: "js", JavaScript: &jsintegration.Definition{}}
+	if _, err := New("https://gateway.example", []Connection{c}, nil); err == nil || !strings.Contains(err.Error(), "store") {
+		t.Fatalf("JavaScript connection without a store: %v", err)
+	}
 }

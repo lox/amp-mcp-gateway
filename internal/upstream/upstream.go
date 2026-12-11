@@ -139,6 +139,9 @@ func New(baseURL string, connections []Connection, store Store) (*Manager, error
 			return nil, errors.New("invalid managed JavaScript installation")
 		}
 		if c.JavaScript != nil {
+			if store == nil {
+				return nil, fmt.Errorf("connection %q JavaScript requires a store for its HTTP journal", c.ID)
+			}
 			credential := (c.TokenEnv == "") != (c.BearerToken == "")
 			if c.SecretRef != "" {
 				// A missing or blocked reference has an empty resolved credential;
