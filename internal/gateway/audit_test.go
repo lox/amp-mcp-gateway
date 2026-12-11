@@ -170,7 +170,7 @@ func TestAuditStandingApprovalAttribution(t *testing.T) {
 			if _, err := s.Submit(t.Context(), o); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.Approve(t.Context(), o.ID, "original<approver>", scope); err != nil {
+			if _, err := s.ApproveWithOptions(t.Context(), o.ID, "original<approver>", trustOptions[scope+"-tool"], nil, ""); err != nil {
 				t.Fatal(err)
 			}
 			o.ID = "consumer"
@@ -186,7 +186,7 @@ func TestAuditStandingApprovalAttribution(t *testing.T) {
 			if _, err := s.Submit(t.Context(), o); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.Approve(t.Context(), o.ID, "replacement-approver", scope); err != nil {
+			if _, err := s.ApproveWithOptions(t.Context(), o.ID, "replacement-approver", trustOptions[scope+"-tool"], nil, ""); err != nil {
 				t.Fatal(err)
 			}
 			rows, _, err := s.Audit(t.Context(), store.AuditFilter{Query: "consumer"})

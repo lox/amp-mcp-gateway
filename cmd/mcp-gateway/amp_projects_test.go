@@ -26,7 +26,7 @@ func TestAccountProjectNamesRefresh(t *testing.T) {
 			defer s.Close()
 			a := &accountRuntime{store: s}
 			raw, _ := json.Marshal(&oauth2.Token{AccessToken: "old", RefreshToken: "refresh-old", Expiry: time.Now().Add(-time.Hour)})
-			if err := s.SaveToken(t.Context(), "amp-api-oauth/v1", raw); err != nil {
+			if err := s.SaveToken(t.Context(), store.KeyAmpAPIToken, raw); err != nil {
 				t.Fatal(err)
 			}
 			var issuer string
@@ -43,7 +43,7 @@ func TestAccountProjectNamesRefresh(t *testing.T) {
 						t.Error("incorrect refresh request")
 					}
 					var persisted oauth2.Token
-					raw, err := s.LoadToken(r.Context(), "amp-api-oauth/v1")
+					raw, err := s.LoadToken(r.Context(), store.KeyAmpAPIToken)
 					if err != nil || json.Unmarshal(raw, &persisted) != nil || persisted.RefreshToken != "" {
 						t.Error("refresh dispatched before old token retired")
 					}

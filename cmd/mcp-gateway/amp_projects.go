@@ -7,6 +7,8 @@ import (
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/browserauth"
 	"golang.org/x/oauth2"
+
+	"ampcode.com/lox/amp-mcp-gateway/internal/store"
 )
 
 // nameEntry caches one project or thread label. A zero label with a future
@@ -83,7 +85,7 @@ func (a *accountRuntime) ampNames(ctx context.Context, auth *browserauth.Auth, p
 // apiToken loads the stored Amp API token, refreshing it once when expired.
 // The caller must hold tokenMu.
 func (a *accountRuntime) apiToken(ctx context.Context, auth *browserauth.Auth) *oauth2.Token {
-	raw, err := a.store.LoadToken(ctx, "amp-api-oauth/v1")
+	raw, err := a.store.LoadToken(ctx, store.KeyAmpAPIToken)
 	var token oauth2.Token
 	if err != nil || len(raw) == 0 || json.Unmarshal(raw, &token) != nil {
 		return nil
@@ -99,7 +101,7 @@ func (a *accountRuntime) apiToken(ctx context.Context, auth *browserauth.Auth) *
 	retired := token
 	retired.RefreshToken = ""
 	raw, err = json.Marshal(&retired)
-	if err != nil || a.store.SaveToken(ctx, "amp-api-oauth/v1", raw) != nil {
+	if err != nil || a.store.SaveToken(ctx, store.KeyAmpAPIToken, raw) != nil {
 		return nil
 	}
 	updated, err := auth.RefreshToken(ctx, &token)
@@ -107,7 +109,7 @@ func (a *accountRuntime) apiToken(ctx context.Context, auth *browserauth.Auth) *
 		return nil
 	}
 	raw, err = json.Marshal(updated)
-	if err != nil || a.store.SaveToken(ctx, "amp-api-oauth/v1", raw) != nil {
+	if err != nil || a.store.SaveToken(ctx, store.KeyAmpAPIToken, raw) != nil {
 		return nil
 	}
 	return updated

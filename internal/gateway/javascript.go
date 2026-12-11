@@ -182,7 +182,7 @@ func javascriptGenerations(ctx context.Context, cfg *Config, previous []upstream
 		}
 		c.JavaScript.Generation = ""
 		fingerprint := c.JavaScriptBinding()
-		key := "javascript-installation:" + c.ID
+		key := store.JavaScriptInstallationKey(c.ID)
 		raw, err := s.LoadToken(ctx, key)
 		if err != nil {
 			return err
@@ -208,7 +208,7 @@ func javascriptGenerations(ctx context.Context, cfg *Config, previous []upstream
 	}
 	for _, c := range previous {
 		if c.JavaScript != nil && !installed[c.ID] {
-			if err := s.SaveToken(ctx, "javascript-installation:"+c.ID, []byte(`{}`)); err != nil {
+			if err := s.SaveToken(ctx, store.JavaScriptInstallationKey(c.ID), []byte(`{}`)); err != nil {
 				return err
 			}
 		}

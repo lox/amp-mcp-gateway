@@ -200,17 +200,6 @@ func (s *Store) PendingCoveredBy(ctx context.Context, id string, options Approva
 	return len(covered), coverageDigest(covered), err
 }
 
-// Approve authorizes a pending operation once and optionally grants its exact
-// tool and binding to the verified Amp thread or project in the same transaction.
-// It approves no other pending requests.
-func (s *Store) Approve(ctx context.Context, id, actor, scope string) error {
-	if scope == "once" {
-		return s.Decide(ctx, id, actor, true)
-	}
-	_, err := s.decide(ctx, id, actor, true, &ApprovalOptions{Breadth: "tool", Scope: scope, Expiry: "1h"}, nil, "")
-	return err
-}
-
 // ApproveWithOptions atomically approves an operation, stores reusable consent
 // and approves the other pending requests that consent covers and current
 // confirms. It returns how many other requests it approved; a nil current

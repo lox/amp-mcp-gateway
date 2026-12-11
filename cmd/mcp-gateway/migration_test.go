@@ -46,8 +46,8 @@ func makeMigrationFixture(t *testing.T) migrationFixture {
 			"child": []byte(`{"Connections":[{"ID":"docs","URL":"https://docs.example/mcp","BearerToken":"child-bearer"}],"ToolDefaults":{"docs":"deny"}}`),
 		},
 		credentials: map[string]map[string][]byte{
-			"owner": {"amp-api-oauth/v1": []byte(`{"refresh_token":"owner-amp"}`), "provider/oauth": []byte("owner-provider")},
-			"child": {"amp-api-oauth/v1": []byte(`{"refresh_token":"child-amp"}`), "provider/oauth": []byte("child-provider")},
+			"owner": {store.KeyAmpAPIToken: []byte(`{"refresh_token":"owner-amp"}`), "provider/oauth": []byte("owner-provider")},
+			"child": {store.KeyAmpAPIToken: []byte(`{"refresh_token":"child-amp"}`), "provider/oauth": []byte("child-provider")},
 		},
 	}
 	childHash := sha256.Sum256(f.identities["child"])
@@ -212,11 +212,11 @@ func TestMigrateAccountsEndToEnd(t *testing.T) {
 				t.Fatalf("%s token %s = %q, %v", id, token, got, err)
 			}
 		}
-		identity, _ := s.LoadToken(t.Context(), identityKey)
+		identity, _ := s.LoadToken(t.Context(), store.KeyAccountIdentity)
 		if string(identity) != id {
 			t.Fatalf("%s binding = %q", id, identity)
 		}
-		operations, err := s.List(t.Context())
+		operations, err := s.ListStatus(t.Context(), "")
 		if err != nil {
 			t.Fatal(err)
 		}

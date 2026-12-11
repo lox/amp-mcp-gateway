@@ -64,7 +64,8 @@ func TestDiscoverOAuthRegistrationAndResource(t *testing.T) {
 	if _, err := discoverOAuth(t.Context(), origin+"/mcp", "https://gateway.example/connections/notes/callback", "existing", "secret", server.Client(), false); err != nil || registrations != 1 {
 		t.Fatal("pre-registered client tried DCR", err)
 	}
-	m, err := New("https://gateway.example", []Connection{{ID: "notes", URL: origin + "/mcp", OAuth: o}}, &memoryStore{data: map[string][]byte{}})
+	store := &memoryStore{data: map[string][]byte{}}
+	m, err := New("https://gateway.example", []Connection{{ID: "notes", URL: origin + "/mcp", OAuth: o}}, store)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -85,6 +86,10 @@ func TestDiscoverOAuthRegistrationAndResource(t *testing.T) {
 	app.ServeHTTP(w, r)
 	if w.Code != 303 || w.Header().Get("Location") != "/connections/notes/tools" {
 		t.Fatalf("callback: %d %s", w.Code, w.Body.String())
+	}
+	// A new grant must go through Reauthorize, which denies queued requests.
+	if store.reauthorized != 1 {
+		t.Fatalf("callback saved the grant %d times through Reauthorize", store.reauthorized)
 	}
 	w = httptest.NewRecorder()
 	app.ServeHTTP(w, r)

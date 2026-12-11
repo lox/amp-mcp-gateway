@@ -25,7 +25,7 @@ func refreshFixture(t *testing.T, handler http.HandlerFunc, expiry time.Time) (*
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.data[tokenKey(c)] = raw
+	s.data[memoryKey(c)] = raw
 	m, err := New("http://localhost", []Connection{c}, s)
 	if err != nil {
 		t.Fatal(err)
@@ -215,12 +215,12 @@ type failingTokenStore struct {
 	failAt, writes int
 }
 
-func (s *failingTokenStore) SaveToken(ctx context.Context, key string, raw []byte) error {
+func (s *failingTokenStore) SaveCredential(ctx context.Context, connection, binding string, raw []byte) error {
 	s.writes++
 	if s.writes == s.failAt {
 		return errors.New("disk unavailable")
 	}
-	return s.memoryStore.SaveToken(ctx, key, raw)
+	return s.memoryStore.SaveCredential(ctx, connection, binding, raw)
 }
 
 func TestRefreshPersistenceFailures(t *testing.T) {

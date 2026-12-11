@@ -80,16 +80,24 @@ type OAuthConfig struct {
 	AuthStyle       oauth2.AuthStyle `json:",omitempty"`
 }
 
-// TokenStore persists JSON-encoded credentials. A missing token is nil, nil.
-type TokenStore interface {
-	LoadToken(context.Context, string) ([]byte, error)
-	SaveToken(context.Context, string, []byte) error
+// Store persists OAuth grants and the JavaScript HTTP journal. Grants are
+// JSON-encoded and keyed by connection ID and credentialBinding; a missing
+// grant is nil, nil.
+type Store interface {
+	LoadCredential(ctx context.Context, connection, binding string) ([]byte, error)
+	// SaveCredential persists a refreshed grant before it is used.
+	SaveCredential(ctx context.Context, connection, binding string, raw []byte) error
+	// Reauthorize saves a grant a person just made, and invalidates queued
+	// requests and standing approvals made under the old one.
+	Reauthorize(ctx context.Context, connection, binding string, raw []byte) error
+	BeginHTTPAttempt(ctx context.Context, operation string, request json.RawMessage) (int, error)
+	CompleteHTTPAttempt(ctx context.Context, operation string, sequence int, response json.RawMessage) error
 }
 
 // Manager owns the configured upstream connections and transient OAuth state.
 type Manager struct {
 	baseURL string
-	store   TokenStore
+	store   Store
 	conns   map[string]*managedConnection
 	connMu  sync.RWMutex
 	states  map[string]pendingState
@@ -112,7 +120,7 @@ type pendingState struct {
 }
 
 // New validates configuration and creates a manager for explicit connections.
-func New(baseURL string, connections []Connection, store TokenStore) (*Manager, error) {
+func New(baseURL string, connections []Connection, store Store) (*Manager, error) {
 	base, err := validatedURL(baseURL)
 	if err != nil {
 		return nil, fmt.Errorf("base URL: %w", err)
@@ -400,7 +408,7 @@ func (t bearerTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 }
 
 func (m *Manager) loadToken(ctx context.Context, c *managedConnection) (*credentials, error) {
-	raw, err := m.store.LoadToken(ctx, tokenKey(c.config))
+	raw, err := m.store.LoadCredential(ctx, c.config.ID, credentialBinding(c.config))
 	if err != nil {
 		return nil, fmt.Errorf("load OAuth token: %w", err)
 	}
@@ -424,7 +432,8 @@ func (s *persistingTokenSource) Token() (*oauth2.Token, error) {
 	return s.manager.refresh(s.ctx, s.connection, false)
 }
 
-func tokenKey(c Connection) string {
+// credentialBinding identifies the OAuth configuration a grant was made under.
+func credentialBinding(c Connection) string {
 	// Only OAuth connections have stored grants. Keep this encoding independent of
 	// Connection and OAuthConfig so unrelated fields cannot invalidate credentials.
 	// Changing this binding requires reconnecting; old keys are not searched.
@@ -444,7 +453,7 @@ func tokenKey(c Connection) string {
 	}
 	raw, _ := json.Marshal(binding)
 	hash := sha256.Sum256(raw)
-	return c.ID + ":" + hex.EncodeToString(hash[:])
+	return hex.EncodeToString(hash[:])
 }
 
 func rejectRedirect(_ *http.Request, _ []*http.Request) error { return http.ErrUseLastResponse }

@@ -242,7 +242,7 @@ func TestPrivateConnectionRequiresPrivateSoloAmpThread(t *testing.T) {
 	if err != nil || o.Status != "pending" || !o.Private || !o.AmpThreadContext || o.AmpThreadVisibility != "private" {
 		t.Fatalf("private call: %+v, %v", o, err)
 	}
-	if err := s.Approve(t.Context(), o.ID, "owner", "thread"); err != nil {
+	if _, err := s.ApproveWithOptions(t.Context(), o.ID, "owner", trustOptions["thread"+"-tool"], nil, ""); err != nil {
 		t.Fatal(err)
 	}
 	runWorker(t, g)

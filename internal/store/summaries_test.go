@@ -25,7 +25,7 @@ func TestSummaryIntegrityAndAtomicSubmission(t *testing.T) {
 	if _, err := s.db.Exec("UPDATE operation_summaries SET payload=?", []byte("damaged")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.List(t.Context()); err == nil {
+	if _, err := s.ListStatus(t.Context(), ""); err == nil {
 		t.Fatal("listing accepted damaged summary")
 	}
 	if _, err := s.Get(t.Context(), o.ID); err != nil {
@@ -34,7 +34,7 @@ func TestSummaryIntegrityAndAtomicSubmission(t *testing.T) {
 	if _, err := s.db.Exec("DELETE FROM operation_summaries"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := s.List(t.Context()); err == nil {
+	if _, err := s.ListStatus(t.Context(), ""); err == nil {
 		t.Fatal("listing silently omitted a missing summary")
 	}
 	if _, err := s.db.Exec(`CREATE TRIGGER reject_summary BEFORE INSERT ON operation_summaries BEGIN SELECT RAISE(ABORT, 'test failure'); END`); err != nil {
@@ -62,7 +62,7 @@ func TestListDoesNotReadOperationPayload(t *testing.T) {
 	if _, err := s.db.Exec("UPDATE operations SET payload=? WHERE id=?", []byte("unreadable full payload"), o.ID); err != nil {
 		t.Fatal(err)
 	}
-	listed, err := s.List(t.Context())
+	listed, err := s.ListStatus(t.Context(), "")
 	if err != nil {
 		t.Fatalf("metadata listing read the full operation: %v", err)
 	}
@@ -83,7 +83,7 @@ func TestListOrderingAndLimit(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	listed, err := s.List(t.Context())
+	listed, err := s.ListStatus(t.Context(), "")
 	if err != nil {
 		t.Fatal(err)
 	}

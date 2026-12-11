@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-
-	"golang.org/x/sys/unix"
 )
 
 // Snapshot contains the connection catalogue and provider tokens exported from
@@ -40,13 +38,9 @@ func (r *LegacySnapshotReader) Read(ctx context.Context, path, key string) (Snap
 	if err != nil {
 		return snapshot, err
 	}
-	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	lock, err := lockDatabase(path)
 	if err != nil {
 		return snapshot, err
-	}
-	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		lock.Close()
-		return snapshot, errors.New("database already in use by another gateway")
 	}
 	r.locks = append(r.locks, lock)
 	dsn := (&url.URL{Scheme: "file", Path: path}).String() + "?mode=ro"

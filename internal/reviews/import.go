@@ -29,11 +29,11 @@ func ImportLegacy(ctx context.Context, database, key, app string, reader io.Read
 		return 0, err
 	}
 	defer st.Close()
-	owner, err := st.LoadToken(ctx, "account-identity")
+	owner, err := st.LoadToken(ctx, store.KeyAccountIdentity)
 	if err != nil || len(owner) == 0 {
 		return 0, errors.New("destination has no readable account identity")
 	}
-	raw, err := st.LoadToken(ctx, configKey)
+	raw, err := st.LoadToken(ctx, store.KeyReviewsConfig)
 	if err != nil {
 		return 0, err
 	}

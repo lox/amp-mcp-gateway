@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"golang.org/x/sync/semaphore"
+
+	"ampcode.com/lox/amp-mcp-gateway/internal/store"
 )
 
 func sharedIntegration(t *testing.T) (Integration, App) {
@@ -212,7 +214,7 @@ func TestLegacyConfigurationBecomesPausedVerifiedSetup(t *testing.T) {
 		"PrivateKey": a.PrivateKey, "WebhookSecret": a.WebhookSecret, "AmpKey": a.AmpKey, "Enabled": true, "FailOn": a.FailOn, "Visibility": a.Visibility, "TimeoutMinutes": a.TimeoutMinutes,
 		"Repositories": []string{"lox/repo"}, "Projects": map[string]string{"lox/repo": "work/repo", "lox/unapproved": "work/unapproved"}}}
 	raw, _ := json.Marshal(legacy)
-	if err := st.SaveToken(t.Context(), configKey, raw); err != nil {
+	if err := st.SaveToken(t.Context(), store.KeyReviewsConfig, raw); err != nil {
 		t.Fatal(err)
 	}
 	s, err := New(t.Context(), "admin", st, &fakeAmp{}, gh, semaphore.NewWeighted(4))
