@@ -646,21 +646,39 @@ func (s *Service) Maintain(ctx context.Context) error {
 		return err
 	}
 	// Settle pending acceptances first, within one read budget, so slow
-	// cleanup cannot spend it. Cleanup moves each review to the back of the
-	// queue, so a slow read does not keep starving the same claims.
+	// cleanup cannot spend it. A pass that runs out starts the next one at
+	// the first claim it skipped, so a slow claim cannot starve later ones.
+	var pending []int
+	for i, j := range jobs {
+		if j.Accepted != nil && j.Accepted.Pending && j.Status != store.ReviewQueued && j.Status != store.ReviewRunning {
+			pending = append(pending, i)
+		}
+	}
+	s.mu.Lock()
+	if at := slices.IndexFunc(pending, func(i int) bool { return jobs[i].ID == s.acceptNext }); at > 0 {
+		pending = append(pending[at:], pending[:at]...)
+	}
+	s.mu.Unlock()
 	read, cancel := context.WithTimeout(ctx, acceptRead)
 	defer cancel()
-	for i, j := range jobs {
-		if j.Accepted == nil || !j.Accepted.Pending || j.Status == store.ReviewQueued || j.Status == store.ReviewRunning {
+	skipped := ""
+	for _, i := range pending {
+		if read.Err() != nil {
+			if skipped == "" {
+				skipped = jobs[i].ID
+			}
 			continue
 		}
-		if err := s.checkAcceptance(ctx, read, j); err != nil {
+		if err := s.checkAcceptance(ctx, read, jobs[i]); err != nil {
 			return err
 		}
-		if jobs[i], err = s.get(ctx, j.ID); err != nil {
+		if jobs[i], err = s.get(ctx, jobs[i].ID); err != nil {
 			return err
 		}
 	}
+	s.mu.Lock()
+	s.acceptNext = skipped
+	s.mu.Unlock()
 	count := 0
 	for _, j := range jobs {
 		if ctx.Err() != nil || count >= 20 {
@@ -866,15 +884,13 @@ func (s *Service) Accept(ctx context.Context, id, by, reason string) error {
 	}
 }
 
-// acceptWrite bounds the one acceptance write and acceptRead all of one
-// maintenance pass's reads of pending acceptances' checks. acceptSettle is how long after the claim a check still
-// failing proves the write was lost; a variable only so tests can shorten it.
-const (
-	acceptWrite = 30 * time.Second
-	acceptRead  = 10 * time.Second
-)
+// acceptWrite bounds the one acceptance write, and acceptRead all of one
+// maintenance pass's reads of pending acceptances' checks. acceptSettle is
+// how long after the claim a check still failing proves the write was lost.
+// The last two are variables only so tests can shorten them.
+const acceptWrite = 30 * time.Second
 
-var acceptSettle = 5 * time.Minute
+var acceptRead, acceptSettle = 10 * time.Second, 5 * time.Minute
 
 // settleAcceptance confirms or releases a pending acceptance. Cleanup can
 // save the review concurrently, so a lost revision race reloads and retries

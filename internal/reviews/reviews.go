@@ -301,6 +301,9 @@ type Service struct {
 	active map[string]activeReview
 	// restarted is when New marked interrupted reviews unknown (Unix nanoseconds).
 	restarted int64
+	// acceptNext is the first pending acceptance the last maintenance pass
+	// had no read budget left for; the next pass reads it first.
+	acceptNext string
 }
 
 // activeReview's cancel is an explicit stop: owner cancellation, revoked

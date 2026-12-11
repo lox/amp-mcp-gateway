@@ -121,6 +121,8 @@ type fakeGitHub struct {
 	onToken func() bool
 	// onConclude runs, unlocked, before each check update with a conclusion.
 	onConclude func()
+	// onCheckRead runs, unlocked, before each read of one check.
+	onCheckRead func(id int64)
 	// suitePadding lists this many other Apps' checks before ours in a suite.
 	suitePadding int
 }
@@ -230,6 +232,11 @@ func newGitHub(t *testing.T) (*fakeGitHub, *GitHub) {
 			var id int64
 			_, _ = fmt.Sscan(parts[3], &id)
 			if r.Method == "GET" {
+				if hook := f.onCheckRead; hook != nil {
+					f.mu.Unlock()
+					hook(id)
+					f.mu.Lock()
+				}
 				write(f.checks[id])
 				return
 			}
@@ -2584,5 +2591,77 @@ func TestLocalPromptSharesProductionInstructions(t *testing.T) {
 	shared := production[strings.Index(production, "\nFrozen PR context"):]
 	if !strings.HasSuffix(local, shared) || strings.Contains(local, "First fetch") {
 		t.Fatal("ReviewBench prompt diverged from production's review instructions")
+	}
+}
+
+// One slow check read must not keep later pending acceptances from settling.
+func TestSlowAcceptanceReadDoesNotStarveLaterClaims(t *testing.T) {
+	f, gh := newGitHub(t)
+	s, _, _, _ := fixtureService(t, "user", &fakeAmp{}, gh, semaphore.NewWeighted(4))
+	a := fixtureApp(t, "lox")
+	if err := s.Save(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, s, a, fixturePull("lox/repo", 44), "one", "pull_request", "opened", nil)
+	if err := s.Step(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	// Two blocking reviews whose acceptances landed but lost their answers.
+	var ids []string
+	for i := range 2 {
+		if i > 0 {
+			if err := s.Rerun(t.Context(), ids[0], "browser:rerun", false); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Step(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		j := history(t, s)[0]
+		f.mu.Lock()
+		f.losePublish = true
+		f.mu.Unlock()
+		_ = s.Accept(t.Context(), j.ID, "Lachlan", "Known gap")
+		f.mu.Lock()
+		f.losePublish = false
+		f.mu.Unlock()
+		ids = append(ids, j.ID)
+	}
+	f.mu.Lock()
+	var slow int64
+	f.onCheckRead = func(id int64) {
+		f.mu.Lock()
+		if slow == 0 {
+			slow = id
+		}
+		stall := slow == id
+		f.mu.Unlock()
+		if stall {
+			time.Sleep(300 * time.Millisecond)
+		}
+	}
+	f.mu.Unlock()
+	read := acceptRead
+	acceptRead = 100 * time.Millisecond
+	t.Cleanup(func() { acceptRead = read })
+	pending := func() (n int) {
+		for _, j := range history(t, s) {
+			if j.Accepted != nil && j.Accepted.Pending {
+				n++
+			}
+		}
+		return n
+	}
+	if err := s.Maintain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if pending() != 2 {
+		t.Fatalf("fixture: the slow read did not spend the budget: %d pending", pending())
+	}
+	if err := s.Maintain(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if pending() != 1 {
+		t.Fatalf("the claim skipped last pass was not read first: %d pending", pending())
 	}
 }
