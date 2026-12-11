@@ -183,6 +183,9 @@ func execute(ctx context.Context, repo, prompt string) (string, error) {
 			done = time.AfterFunc(shutdownGrace, func() {
 				_ = cmd.Process.Signal(syscall.SIGTERM)
 				_ = stdout.Close()
+				// WaitDelay does not start on a signal sent here, so kill a
+				// CLI that ignores SIGTERM rather than wait for the deadline.
+				time.AfterFunc(shutdownGrace, func() { _ = cmd.Process.Kill() })
 			})
 		}
 	}

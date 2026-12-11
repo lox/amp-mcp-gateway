@@ -7,9 +7,10 @@ set -euo pipefail
 for t in "$@"; do
   run=${RB_RUNS:-/tmp/rbruns}/$t
   ids=$(grep -ohE 'thread T-[0-9a-f-]+' "$run"/w*.log | awk '{print $2}' | sort -u)
+  # A thread counts only when its usage lookup exits successfully with a Cost line.
   # shellcheck disable=SC2086 # one argument per thread ID
   docker run --rm -e AMP_API_KEY --entrypoint sh amp-review-bench -c \
-    'for i in "$@"; do c=$(amp threads usage "$i" 2>&1 | grep -m1 "^Cost:") && echo "$i $c"; done' sh $ids > "$run/usage.txt.new" || true
+    'for i in "$@"; do out=$(amp threads usage "$i" 2>&1) && c=$(printf "%s\n" "$out" | grep -m1 "^Cost:") && echo "$i $c"; done' sh $ids > "$run/usage.txt.new" || true
   if [ "$(wc -l < "$run/usage.txt.new")" -ne "$(echo $ids | wc -w)" ]; then
     echo "$t: costs for $(wc -l < "$run/usage.txt.new") of $(echo $ids | wc -w) threads; usage.txt unchanged" >&2
     rm -f "$run/usage.txt.new"; exit 1
