@@ -24,7 +24,6 @@ func (g *Gateway) streamLedgerEvents(w http.ResponseWriter, r *http.Request, wri
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
 	if r.Method == http.MethodHead {
 		return

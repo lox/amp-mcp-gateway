@@ -264,7 +264,8 @@ func TestCatalogueSaveConsumesPolicyProposals(t *testing.T) {
 		t.Fatal(err)
 	}
 	g.mu.Lock()
-	err = g.saveCatalogue(t.Context(), g.catalogue(), m)
+	g.upstream = m
+	err = g.saveCatalogue(t.Context(), g.catalogue())
 	g.mu.Unlock()
 	if err != nil || len(g.proposals) != 0 {
 		t.Fatal("identical save resurrects old proposals", err)

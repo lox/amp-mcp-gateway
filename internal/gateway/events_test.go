@@ -48,7 +48,7 @@ func TestLedgerEvents(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer response.Body.Close()
-	if response.ProtoMajor != 2 || response.StatusCode != 200 || response.Header.Get("Content-Type") != "text/event-stream" || response.Header.Get("Cache-Control") != "no-store" || response.Header.Get("X-Accel-Buffering") != "no" {
+	if response.ProtoMajor != 2 || response.StatusCode != 200 || response.Header.Get("Content-Type") != "text/event-stream" || response.Header.Get("X-Accel-Buffering") != "no" {
 		t.Fatalf("incorrect SSE response: %d %v", response.StatusCode, response.Header)
 	}
 	frames := make(chan string, 8)

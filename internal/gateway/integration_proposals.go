@@ -9,7 +9,6 @@ import (
 	"time"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
-	"ampcode.com/lox/amp-mcp-gateway/internal/upstream"
 )
 
 type integrationInput struct {
@@ -87,7 +86,6 @@ func (g *Gateway) reviewIntegration(w http.ResponseWriter, r *http.Request) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
 	p, ok := g.integrationProposals[r.PathValue("ticket")]
-	w.Header().Set("Cache-Control", "no-store")
 	if !ok || time.Now().After(p.Expires) || p.Revision != digest(g.catalogue()) {
 		http.Error(w, "Proposal expired or configuration changed. Ask the agent for a new proposal.", http.StatusConflict)
 		return
@@ -96,7 +94,7 @@ func (g *Gateway) reviewIntegration(w http.ResponseWriter, r *http.Request) {
 	g.render(w, r, map[string]any{"Section": "integrations", "IntegrationProposal": true, "IntegrationDraft": p, "Manifest": string(raw), "SecretName": g.cfg.secret(p.SecretRef).Account, "SecretPrivate": g.cfg.privateConnection(p.SecretRef), "Ticket": r.PathValue("ticket")})
 }
 
-func (g *Gateway) decideIntegration(w http.ResponseWriter, r *http.Request, m *upstream.Manager) {
+func (g *Gateway) decideIntegration(w http.ResponseWriter, r *http.Request) {
 	decision, ticket := r.PathValue("decision"), r.PathValue("ticket")
 	if decision != "install" && decision != "discard" {
 		http.NotFound(w, r)
@@ -126,7 +124,7 @@ func (g *Gateway) decideIntegration(w http.ResponseWriter, r *http.Request, m *u
 	next, err := g.javascriptCandidate(p.Bundle, "", p.SecretRef, replaceID, g.javascriptArtifact(replaceID))
 	if err == nil {
 		event.Kind = "integration-installed"
-		err = g.saveCatalogue(r.Context(), next, m, event)
+		err = g.saveCatalogue(r.Context(), next, event)
 	}
 	if err != nil {
 		http.Error(w, "Could not install. Configuration must remain unchanged and running operations must finish; retry from the review page.", 409)

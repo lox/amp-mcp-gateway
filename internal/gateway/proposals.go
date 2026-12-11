@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
-	"ampcode.com/lox/amp-mcp-gateway/internal/upstream"
 )
 
 // proposalLifetime gives owners time to review agent proposals. Proposals stay
@@ -182,7 +181,7 @@ func (g *Gateway) reviewPolicies(w http.ResponseWriter, r *http.Request) {
 	g.render(w, r, map[string]any{"PolicyProposal": true, "Proposal": p, "Connections": connections, "Ticket": r.PathValue("ticket")})
 }
 
-func (g *Gateway) decidePolicies(w http.ResponseWriter, r *http.Request, m *upstream.Manager) {
+func (g *Gateway) decidePolicies(w http.ResponseWriter, r *http.Request) {
 	decision, ticket := r.PathValue("decision"), r.PathValue("ticket")
 	if decision != "apply" && decision != "discard" {
 		http.NotFound(w, r)
@@ -242,7 +241,7 @@ func (g *Gateway) decidePolicies(w http.ResponseWriter, r *http.Request, m *upst
 			}
 		}
 		event.Kind = "policy-applied"
-		err = g.saveCatalogue(r.Context(), next, m, event)
+		err = g.saveCatalogue(r.Context(), next, event)
 	}
 	if err != nil {
 		http.Error(w, "Could not save decision. Running operations must finish first; retry from the review page.", 409)

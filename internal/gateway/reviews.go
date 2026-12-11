@@ -305,8 +305,7 @@ func (g *Gateway) registerReviews(mux *http.ServeMux) {
 			http.Error(w, "Reviews unavailable", 503)
 			return
 		}
-		r.Body = http.MaxBytesReader(w, r.Body, 4096)
-		if r.ParseForm() != nil {
+		if parseForm(w, r, 4096) != nil {
 			http.Error(w, "Invalid form", 400)
 			return
 		}
@@ -383,7 +382,6 @@ func (g *Gateway) reviewInstallationRepositories(w http.ResponseWriter, r *http.
 		names, err = g.Reviews.InstallationRepositories(r.Context(), id)
 	}
 	w.Header().Set("Content-Type", "application/json")
-	w.Header().Set("Cache-Control", "no-store")
 	if err != nil {
 		w.WriteHeader(http.StatusBadGateway)
 		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error()})
@@ -399,8 +397,7 @@ func (g *Gateway) reviewPending(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Reviews unavailable", 503)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 4096)
-	if r.ParseForm() != nil {
+	if parseForm(w, r, 4096) != nil {
 		http.Error(w, "Invalid form", 400)
 		return
 	}
@@ -581,8 +578,7 @@ func (g *Gateway) saveReviews(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Reviews unavailable", 503)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, 128<<10)
-	if r.ParseForm() != nil {
+	if parseForm(w, r, 128<<10) != nil {
 		http.Error(w, "Invalid form", 400)
 		return
 	}

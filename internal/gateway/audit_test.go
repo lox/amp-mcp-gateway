@@ -48,8 +48,8 @@ func TestAuditHistoryRenderingAndFilters(t *testing.T) {
 		if strings.Contains(body, "<style") || !strings.Contains(body, `href="/assets/ui.css"`) {
 			t.Fatal("audit must use the shared compiled stylesheet")
 		}
-		if w.Header().Get("Cache-Control") != "no-store" || strings.Contains(body, "private-result") || strings.Contains(body, "notes.<unsafe>") {
-			t.Fatal("sensitive payload, unsafe HTML or cacheable response")
+		if strings.Contains(body, "private-result") || strings.Contains(body, "notes.<unsafe>") {
+			t.Fatal("sensitive payload or unsafe HTML")
 		}
 		if tc.query != "?q=private-argument" && strings.Contains(body, "private-argument") {
 			t.Fatal("argument leaked into history")
