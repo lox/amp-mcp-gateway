@@ -94,6 +94,12 @@ func (s *Store) QueuedReviews(ctx context.Context, limit int) ([]ReviewRecord, e
 	return s.queryReviews(ctx, limit, `SELECT `+reviewColumns+` FROM reviews WHERE status='queued' ORDER BY created,id LIMIT ?`, limit)
 }
 
+// ReviewsSince returns one status's reviews created at or after since,
+// newest first, reading only that status.
+func (s *Store) ReviewsSince(ctx context.Context, status string, since int64, limit int) ([]ReviewRecord, error) {
+	return s.queryReviews(ctx, limit, `SELECT `+reviewColumns+` FROM reviews WHERE status=? AND created>=? ORDER BY created DESC,id DESC LIMIT ?`, status, since, limit)
+}
+
 // MaintenanceReviews returns reviews with cleanup pending or an unknown
 // outcome, least recently maintained first.
 func (s *Store) MaintenanceReviews(ctx context.Context, limit int) ([]ReviewRecord, error) {
