@@ -308,6 +308,7 @@ func newAccount(ctx context.Context, config accountConfig, authCfg browserauth.C
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok") })
 	account := &accountRuntime{handler: securityHeaders(mux), store: s, gateway: g, upstream: m}
+	mux.Handle("GET /health", health(ctx, func() []*accountRuntime { return []*accountRuntime{account} }, "/proc/meminfo"))
 	if cfg.AccountPage {
 		g.AmpNames = func(ctx context.Context, projects, threads []string) browserauth.AmpNames {
 			return account.ampNames(ctx, auth, projects, threads)
@@ -323,6 +324,7 @@ func sharedAccountHandler(auth *browserauth.Auth, registry *accountRegistry) htt
 	mux.Handle("POST /leases/{id}", http.HandlerFunc(registry.workload))
 	mux.HandleFunc("POST /webhooks/reviews/{owner}/{app}", registry.reviewWebhook)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
+	mux.Handle("GET /health", health(registry.ctx, registry.accounts, "/proc/meminfo"))
 	mux.Handle("/", auth.Require(http.HandlerFunc(registry.browser)))
 	return securityHeaders(mux)
 }

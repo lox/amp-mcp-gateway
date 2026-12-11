@@ -244,6 +244,16 @@ func (r *accountRegistry) userConfig(id string) (accountConfig, error) {
 }
 
 // The primary is closed by main, after serving and workers stop.
+func (r *accountRegistry) accounts() []*accountRuntime {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	accounts := make([]*accountRuntime, 0, len(r.users))
+	for _, account := range r.users {
+		accounts = append(accounts, account)
+	}
+	return accounts
+}
+
 func (r *accountRegistry) close() {
 	r.provisionMu.Lock()
 	defer r.provisionMu.Unlock()
