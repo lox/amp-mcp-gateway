@@ -7,8 +7,6 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-
-	"golang.org/x/sys/unix"
 )
 
 // Snapshot contains the connection catalogue and provider tokens exported from
@@ -29,14 +27,6 @@ type LegacySnapshotReader struct {
 // NewLegacySnapshotReader creates a reader for an offline legacy data set.
 func NewLegacySnapshotReader() *LegacySnapshotReader { return &LegacySnapshotReader{} }
 
-// ReadLegacySnapshot reads credentials from a locked legacy database without
-// creating or mutating it. Callers must migrate the returned data explicitly.
-func ReadLegacySnapshot(ctx context.Context, path, key string) (Snapshot, error) {
-	r := NewLegacySnapshotReader()
-	defer r.Close()
-	return r.Read(ctx, path, key)
-}
-
 // Read locks path until the reader is closed and reads one consistent SQLite
 // transaction. Only legacy schema version 0 databases are accepted.
 func (r *LegacySnapshotReader) Read(ctx context.Context, path, key string) (Snapshot, error) {
@@ -48,13 +38,9 @@ func (r *LegacySnapshotReader) Read(ctx context.Context, path, key string) (Snap
 	if err != nil {
 		return snapshot, err
 	}
-	lock, err := os.OpenFile(path+".lock", os.O_CREATE|os.O_RDWR, 0600)
+	lock, err := lockDatabase(path)
 	if err != nil {
 		return snapshot, err
-	}
-	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-		lock.Close()
-		return snapshot, errors.New("database already in use by another gateway")
 	}
 	r.locks = append(r.locks, lock)
 	dsn := (&url.URL{Scheme: "file", Path: path}).String() + "?mode=ro"

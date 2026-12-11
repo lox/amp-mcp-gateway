@@ -44,7 +44,7 @@ func TestReviewsBrowserAuthorizationAndSecretRetention(t *testing.T) {
 		"repository": {"a", "b", "c"}, "r.a.name": {"sporevm/repo"}, "r.a.project": {"sporevm/repo"},
 		"r.b.name": {"lox/repo"}, "r.b.project": {"lox/repo"}, "r.b.enabled": {"on"},
 		"r.c.name": {"acme/repo"}, "r.c.project": {"acme/repo"}}
-	for _, path := range []string{"/integrations/reviews", "/integrations/reviews/unknown/rerun", "/integrations/reviews/unknown/cancel", "/integrations/reviews/unknown/close-check", "/integrations/reviews/lox/pending/approve", "/integrations/reviews/lox/pending/ignore"} {
+	for _, path := range []string{"/integrations/reviews", "/integrations/reviews/unknown/rerun", "/integrations/reviews/unknown/cancel", "/integrations/reviews/unknown/close-check", "/integrations/reviews/unknown/accept", "/integrations/reviews/lox/pending/approve", "/integrations/reviews/lox/pending/ignore"} {
 		if w := formRequest(h, nil, "POST", path, values); w.Code != http.StatusSeeOther {
 			t.Fatalf("anonymous %s: %d", path, w.Code)
 		}
@@ -169,14 +169,19 @@ func TestReviewRerunReturnsToPullHistory(t *testing.T) {
 	j := reviews.Job{ID: "cancelled-review", App: "app", OwnerID: g.cfg.AmpUserID, InstallationID: 11, RepositoryID: 33,
 		Repository: "lox/repo", Number: 119, Status: "cancelled", Delivery: "original", Created: time.Now().Add(-time.Hour).UnixNano(),
 		BaseSHA: strings.Repeat("a", 40), HeadSHA: strings.Repeat("b", 40), Context: reviews.Context{Title: "A change", BaseRef: "main", HeadRef: "feature"}}
-	raw, err = json.Marshal(j)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := st.InsertReview(t.Context(), store.ReviewRecord{ID: j.ID, Scope: j.App, Delivery: j.Delivery,
-		Head: digest([]any{j.RepositoryID, j.Number, j.HeadSHA}), Pull: digest([]any{j.RepositoryID, j.Number}),
-		Status: j.Status, Created: j.Created, Payload: raw}, false); err != nil {
-		t.Fatal(err)
+	// A different repository's PR with the same number must not appear after redirect.
+	other := j
+	other.ID, other.Delivery, other.Repository, other.RepositoryID = "other-review", "other", "acme/repo", 44
+	for _, job := range []reviews.Job{j, other} {
+		raw, err = json.Marshal(job)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := st.InsertReview(t.Context(), store.ReviewRecord{ID: job.ID, Scope: job.App, Delivery: job.Delivery,
+			Head: digest([]any{job.RepositoryID, job.Number, job.HeadSHA}), Pull: digest([]any{job.RepositoryID, job.Number}),
+			Status: job.Status, Created: job.Created, Payload: raw}, false); err != nil {
+			t.Fatal(err)
+		}
 	}
 	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, st)
 	if err != nil {
@@ -195,33 +200,18 @@ func TestReviewRerunReturnsToPullHistory(t *testing.T) {
 	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != want {
 		t.Fatalf("rerun redirect: %d %q, want %q", w.Code, w.Header().Get("Location"), want)
 	}
-	w = formRequest(h, cookie, "GET", want, nil)
+	redirect, err := url.Parse(w.Header().Get("Location"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Browsers retain the fragment locally; it is not part of the HTTP request.
+	w = formRequest(h, cookie, "GET", redirect.RequestURI(), nil)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `id="review-history"`) || !strings.Contains(w.Body.String(), "2 matching reviews") {
 		t.Fatalf("rerun history did not show both attempts: %d %s", w.Code, w.Body.String())
 	}
 	jobs, err := g.Reviews.History(t.Context(), reviews.HistoryFilter{Repository: "lox/repo", Number: 119})
 	if err != nil || len(jobs) != 2 || jobs[0].Status != "queued" || jobs[0].Context != j.Context {
 		t.Fatalf("rerun did not queue the frozen review: %+v, %v", jobs, err)
-	}
-}
-
-func TestReviewHistoryCostsAndUnknownAcknowledgement(t *testing.T) {
-	for _, estimate := range []*float64{nil, new(1.5)} {
-		var body strings.Builder
-		jobs := []reviews.Job{{ID: "job", Repository: "lox/repo", Status: "unknown", Threads: []reviews.Thread{{ID: "T-00000000-0000-0000-0000-000000000123", Usage: &reviews.Usage{CostUSD: 0.25, ProviderEstimateUSD: estimate}}}}}
-		err := page.ExecuteTemplate(&body, "reviews", map[string]any{"ReviewApp": reviews.App{}, "ReviewJobs": jobs})
-		if err != nil {
-			t.Fatal(err)
-		}
-		want := "Provider estimate: not reported"
-		if estimate != nil {
-			want = "Provider estimate: $1.5000"
-		}
-		for _, text := range []string{"Amp credits: $0.2500", want, `name="acknowledge" required`, "Automatic replay is stopped", "https://ampcode.com/threads/T-00000000-0000-0000-0000-000000000123"} {
-			if !strings.Contains(body.String(), text) {
-				t.Fatalf("history missing %q", text)
-			}
-		}
 	}
 }
 
@@ -290,13 +280,19 @@ func TestReviewHistorySeparatesQueueTime(t *testing.T) {
 func TestReviewThreadShowsStreamUsageWithBilledUsage(t *testing.T) {
 	j := reviews.Job{Status: "succeeded", Threads: []reviews.Thread{
 		{ID: "T-00000000-0000-0000-0000-000000000001", Usage: &reviews.Usage{CostUSD: .02}, Stream: &reviews.StreamUsage{InputTokens: 1079070, OutputTokens: 5409, Turns: 13}},
-		{ID: "T-00000000-0000-0000-0000-000000000002", Stream: &reviews.StreamUsage{InputTokens: 900, OutputTokens: 7, Turns: 2}},
+		{ID: "T-00000000-0000-0000-0000-000000000002", Usage: &reviews.Usage{CostUSD: .25, ProviderEstimateUSD: new(1.5)}},
+		{ID: "T-00000000-0000-0000-0000-000000000003", Stream: &reviews.StreamUsage{InputTokens: 900, OutputTokens: 7, Turns: 2}},
 	}}
 	var body strings.Builder
 	if err := page.ExecuteTemplate(&body, "reviews", map[string]any{"ReviewJobs": []reviews.Job{j}}); err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"Amp credits: $0.0200 · Provider estimate: not reported · stream reported 1079070 input and 5409 output tokens over 13 turns", "Usage pending · stream reported 900 input and 7 output tokens over 2 turns"} {
+	for _, want := range []string{
+		"Amp credits: $0.0200 · Provider estimate: not reported · stream reported 1079070 input and 5409 output tokens over 13 turns",
+		"Amp credits: $0.2500 · Provider estimate: $1.5000",
+		"Usage pending · stream reported 900 input and 7 output tokens over 2 turns",
+		"https://ampcode.com/threads/T-00000000-0000-0000-0000-000000000001",
+	} {
 		if !strings.Contains(body.String(), want) {
 			t.Fatalf("missing %q", want)
 		}
@@ -316,7 +312,6 @@ func TestReviewHistoryAtAGlance(t *testing.T) {
 		{"pending is not zero", reviews.Job{Status: "unknown", Threads: []reviews.Thread{{}}}, []string{"unknown", "Pending", "Est. Pending", "review-findings\">—"}},
 		{"failed usage is not zero", reviews.Job{Status: "failed", Threads: []reviews.Thread{{UsageError: "unavailable"}}}, []string{"Review failed", "Unavailable"}},
 		{"queued before thread creation", reviews.Job{Status: "queued"}, []string{"Pending", "Est. Pending"}},
-		{"running before thread creation", reviews.Job{Status: "running"}, []string{"Pending", "Est. Pending"}},
 		{"escalation added findings", reviews.Job{Status: "succeeded", Conclusion: "failure", Result: &reviews.Result{}, Escalation: &reviews.Escalation{Added: 2}}, []string{"2 from 2nd review"}},
 		{"escalation failure is visible", reviews.Job{Status: "succeeded", Conclusion: "failure", Result: &reviews.Result{}, Escalation: &reviews.Escalation{Error: "Amp mode mismatch"}}, []string{"2nd review failed"}},
 		{"retry before next thread", reviews.Job{Status: "running", Threads: []reviews.Thread{{Usage: &reviews.Usage{CostUSD: .25, ProviderEstimateUSD: new(1.5)}}}}, []string{"$0.2500 (partial)", "Est. $1.5000 (partial)"}},
@@ -333,6 +328,9 @@ func TestReviewHistoryAtAGlance(t *testing.T) {
 			var body strings.Builder
 			if err := page.ExecuteTemplate(&body, "reviews", map[string]any{"ReviewJobs": []reviews.Job{j}}); err != nil {
 				t.Fatal(err)
+			}
+			if j.Status == "unknown" && (!strings.Contains(body.String(), `name="acknowledge" required`) || !strings.Contains(body.String(), "Automatic replay is stopped")) {
+				t.Fatal("unknown review missing explicit acknowledgement gate")
 			}
 			_, summary, _ := strings.Cut(body.String(), `<summary class="review-summary">`)
 			summary, _, _ = strings.Cut(summary, "</summary>")

@@ -7,9 +7,9 @@ import (
 	"slices"
 	"strings"
 	"time"
-)
 
-const pendingKey = "reviews/pending/v1"
+	"ampcode.com/lox/amp-mcp-gateway/internal/store"
+)
 
 // Pending is a repository on an approved installation that sent a signed pull
 // request event but has no repository row. Recording it never creates a job;
@@ -90,7 +90,7 @@ func (s *Service) savePending(ctx context.Context, next pendingState) error {
 	if err != nil {
 		return err
 	}
-	if err := s.store.SaveToken(ctx, pendingKey, b); err != nil {
+	if err := s.store.SaveToken(ctx, store.KeyReviewsPending, b); err != nil {
 		return err
 	}
 	s.pending = next

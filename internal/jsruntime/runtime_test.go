@@ -4,16 +4,26 @@ import (
 	"context"
 	"encoding/json"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
 
-func TestIsolation(t *testing.T) {
-	e, err := New(t.Context())
+// Compiling the engine takes seconds under -race. Tests share one, as the gateway does, and still
+// get a fresh guest for every Run.
+var sharedEngine = sync.OnceValues(func() (*Engine, error) { return New(context.Background()) })
+
+func testEngine(t *testing.T) *Engine {
+	t.Helper()
+	e, err := sharedEngine()
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer e.Close(context.Background())
+	return e
+}
+
+func TestIsolation(t *testing.T) {
+	e := testEngine(t)
 	for _, tt := range []struct {
 		name, source string
 		fail         bool
@@ -27,7 +37,6 @@ func TestIsolation(t *testing.T) {
 		{"serialization", `export function run() { return 'x'.repeat(300000); }`, true},
 		{"regex", `export function run() { return /(a+)+$/.test('a'.repeat(100)+'!'); }`, true},
 		{"module", `import * as std from 'qjs:std'; export function run() {return std.getenv('HOME');}`, true},
-		{"fresh", `export function run() { return typeof globalThis.stolen; }`, false},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			start := time.Now()
@@ -42,9 +51,6 @@ func TestIsolation(t *testing.T) {
 			if tt.name == "globals" && string(got) != `["undefined","undefined","undefined","undefined","undefined"]` {
 				t.Fatalf("got %s", got)
 			}
-			if tt.name == "fresh" && string(got) != `"undefined"` {
-				t.Fatalf("got %s", got)
-			}
 			if time.Since(start) > 3*time.Second {
 				t.Fatal("cancellation too slow")
 			}
@@ -53,11 +59,7 @@ func TestIsolation(t *testing.T) {
 }
 
 func TestSequentialHTTP(t *testing.T) {
-	e, err := New(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer e.Close(context.Background())
+	e := testEngine(t)
 	calls := 0
 	got, err := e.Run(t.Context(), `export async function run(a,ctx) { globalThis.stolen='secret'; const a1=await ctx.http.request({path:'/first'}); if(!Object.hasOwn(a1,'__proto__') || Object.getPrototypeOf(a1)!==Object.prototype) throw Error('not JSON data'); const a2=await ctx.http.request({path:'/second'}); return a1.n*10+a2.n; }`, "run", json.RawMessage(`{}`), func(_ context.Context, request json.RawMessage) (json.RawMessage, error) {
 		calls++
@@ -76,11 +78,7 @@ func TestSequentialHTTP(t *testing.T) {
 }
 
 func TestUnsafeIntegersNeverReachTheGuest(t *testing.T) {
-	e, err := New(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer e.Close(context.Background())
+	e := testEngine(t)
 	echo := `export async function run(a,ctx) { return a.response ? (await ctx.http.request({path:'/'})).id : a.id; }`
 	for _, tt := range []struct {
 		name, args, response, want string

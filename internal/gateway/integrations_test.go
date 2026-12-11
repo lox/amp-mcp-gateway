@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -86,7 +87,7 @@ func TestFlyIntegrationSetupAndCredentialLease(t *testing.T) {
 		ToolID    string         `json:"tool_id"`
 		Arguments map[string]any `json:"arguments"`
 	}{ToolID: "fly.request_token", Arguments: map[string]any{"duration_seconds": 600, "purpose": "deploy the reviewed build"}})
-	o, err := g.submit(t.Context(), request)
+	o, err := g.submit(agentCtx(t, g), request)
 	if err != nil || o.Status != "pending" {
 		t.Fatalf("submit: %#v, %v", o, err)
 	}
@@ -252,6 +253,76 @@ func TestSecretAccessUsesStandingApprovalsAndIdentityBoundRedemption(t *testing.
 	}
 }
 
+// Connections and integrations share one ID namespace, so a secret cannot take
+// a connection's ID, and the owner is told why.
+func TestSecretRejectsConnectionID(t *testing.T) {
+	g, s, _ := fixture(t)
+	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, cookie := adminUI(t, g, m)
+	values := url.Values{"id": {"notes"}, "name": {"Clash"}, "value_base64": {base64.StdEncoding.EncodeToString([]byte("value"))}, "policy": {"allow"}}
+	w := formRequest(h, cookie, "POST", "/secrets", values)
+	if w.Code == http.StatusSeeOther || !strings.Contains(w.Body.String(), "already used by a connection or integration") {
+		t.Fatalf("clashing secret: %d %s", w.Code, w.Body.String())
+	}
+	if g.cfg.secret("notes").ID != "" {
+		t.Fatal("clashing secret saved")
+	}
+}
+
+// An owner's open tool-permission draft survives a save that changes nothing,
+// and is discarded by one that changes the catalogue.
+func TestUnchangedSaveKeepsToolDrafts(t *testing.T) {
+	g, s, _ := fixture(t)
+	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, cookie := adminUI(t, g, m)
+	values := url.Values{"id": {"api_key"}, "name": {"API key"}, "value_base64": {base64.StdEncoding.EncodeToString([]byte("value"))}, "policy": {"allow"}}
+	if w := formRequest(h, cookie, "POST", "/secrets", values); w.Code != http.StatusSeeOther {
+		t.Fatalf("save secret: %d", w.Code)
+	}
+	page := formRequest(h, cookie, "GET", "/connections/notes/tools", nil).Body.String()
+	ticket := regexp.MustCompile(`name="ticket" value="([^"]+)"`).FindStringSubmatch(page)[1]
+	values.Del("value_base64") // Keep the stored value.
+	if w := formRequest(h, cookie, "POST", "/secrets", values); w.Code != http.StatusSeeOther {
+		t.Fatalf("resave secret: %d", w.Code)
+	}
+	if _, ok := g.drafts[ticket]; !ok {
+		t.Fatal("unchanged save discarded the open draft")
+	}
+	values.Set("name", "Renamed key")
+	if w := formRequest(h, cookie, "POST", "/secrets", values); w.Code != http.StatusSeeOther {
+		t.Fatalf("rename secret: %d", w.Code)
+	}
+	if _, ok := g.drafts[ticket]; ok {
+		t.Fatal("changed catalogue kept the open draft")
+	}
+	// Saving a draft spends its ticket even when nothing changed. The first
+	// save stores the connection default; the second changes nothing.
+	saveTools := func() url.Values {
+		page := formRequest(h, cookie, "GET", "/connections/notes/tools", nil).Body.String()
+		ticket := regexp.MustCompile(`name="ticket" value="([^"]+)"`).FindStringSubmatch(page)[1]
+		save := url.Values{"ticket": {ticket}, "default_policy": {"require_approval"}, "policy_0": {"require_approval"}}
+		if w := formRequest(h, cookie, "POST", "/connections/notes/tools", save); w.Code != http.StatusSeeOther {
+			t.Fatalf("save tools: %d %s", w.Code, w.Body.String())
+		}
+		return save
+	}
+	saveTools()
+	before := digest(g.catalogue())
+	save := saveTools()
+	if digest(g.catalogue()) != before {
+		t.Fatal("second save changed the catalogue")
+	}
+	if w := formRequest(h, cookie, "POST", "/connections/notes/tools", save); w.Code != http.StatusConflict {
+		t.Fatalf("replayed tool save: %d", w.Code)
+	}
+}
+
 func TestSecretRotationInvalidatesQueuedAuthorityAndLeases(t *testing.T) {
 	g, s, _ := fixture(t)
 	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
@@ -264,7 +335,9 @@ func TestSecretRotationInvalidatesQueuedAuthorityAndLeases(t *testing.T) {
 		t.Fatalf("save secret: %d %s", w.Code, w.Body.String())
 	}
 	integration, _ := g.integration("api_key")
-	result, err := g.callIntegration(operationContext{Context: t.Context(), Operation: store.Operation{ID: "secret-lease"}}, integration, secretRequest, map[string]any{"purpose": "test rotation"})
+	caller := demoIdentity(g.cfg.AmpUserID)
+	op := store.Operation{ID: "secret-lease", AmpSubject: caller.Subject, AmpUserID: caller.UserID, AmpWorkspaceID: caller.WorkspaceID, AmpProjectID: caller.ProjectID, AmpThreadID: caller.ThreadID}
+	result, err := g.callIntegration(operationContext{Context: t.Context(), Operation: op}, integration, secretRequest, map[string]any{"purpose": "test rotation"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -279,8 +352,9 @@ func TestSecretRotationInvalidatesQueuedAuthorityAndLeases(t *testing.T) {
 	r := httptest.NewRequest("POST", redeemURL.Path, nil)
 	r.Header.Set("Authorization", "Bearer gateway-test-token")
 	w := httptest.NewRecorder()
+	_, leaseHandler := g.DemoHandlers("gateway-test-token")
 	leaseMux := http.NewServeMux()
-	leaseMux.HandleFunc("POST /leases/{id}", g.redeemLease)
+	leaseMux.Handle("POST /leases/{id}", leaseHandler)
 	leaseMux.ServeHTTP(w, r)
 	if w.Code != http.StatusGone {
 		t.Fatalf("lease survived rotation: %d %s", w.Code, w.Body.String())
@@ -364,7 +438,7 @@ func TestFlyPolicyCanUseAgentProposalFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	private := true
-	if _, err := g.proposePolicies(t.Context(), policyInput{Changes: []policyChange{{Connection: flyIntegrationID, Private: &private}}}); err == nil {
+	if _, err := g.proposePolicies(agentCtx(t, g), policyInput{Changes: []policyChange{{Connection: flyIntegrationID, Private: &private}}}); err == nil {
 		t.Fatal("native integration accepted a private-connection proposal")
 	}
 	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
@@ -372,7 +446,7 @@ func TestFlyPolicyCanUseAgentProposalFlow(t *testing.T) {
 		t.Fatal(err)
 	}
 	h, cookie := adminUI(t, g, m)
-	proposal, err := g.proposePolicies(t.Context(), policyInput{Changes: []policyChange{{Connection: flyIntegrationID, Tools: map[string]string{"fly.request_token": "deny"}}}})
+	proposal, err := g.proposePolicies(agentCtx(t, g), policyInput{Changes: []policyChange{{Connection: flyIntegrationID, Tools: map[string]string{"fly.request_token": "deny"}}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -415,6 +489,10 @@ func TestStaleFlyRemovalDoesNotDeleteRemoteConnectionTools(t *testing.T) {
 	if _, ok := g.tools["fly.remote"]; !ok {
 		t.Fatal("stale removal deleted remote connection tool")
 	}
+	w := formRequest(h, cookie, "POST", "/integrations/fly", url.Values{"token": {gatewayFlyToken(t)}, "policy": {"require_approval"}})
+	if w.Code != http.StatusBadRequest || !strings.Contains(w.Body.String(), "A connection already uses the ID fly") {
+		t.Fatalf("fly save over a connection: %d %s", w.Code, w.Body.String())
+	}
 }
 
 func TestFailedFlySaveDoesNotMutateLiveIntegration(t *testing.T) {
@@ -429,7 +507,7 @@ func TestFailedFlySaveDoesNotMutateLiveIntegration(t *testing.T) {
 	if w := formRequest(h, cookie, "POST", "/integrations/fly", values); w.Code != http.StatusSeeOther {
 		t.Fatalf("configure Fly: %d %s", w.Code, w.Body.String())
 	}
-	o, err := g.submit(t.Context(), input("running-during-fly-save", "payload"))
+	o, err := g.submit(agentCtx(t, g), input("running-during-fly-save", "payload"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -482,7 +560,7 @@ func TestFlyLeaseCapacityIsDefiniteFailure(t *testing.T) {
 		ToolID    string         `json:"tool_id"`
 		Arguments map[string]any `json:"arguments"`
 	}{ToolID: "fly.request_token", Arguments: map[string]any{"duration_seconds": 600, "purpose": "test capacity"}})
-	if _, err := g.submit(t.Context(), request); err != nil {
+	if _, err := g.submit(agentCtx(t, g), request); err != nil {
 		t.Fatal(err)
 	}
 	runWorker(t, g)

@@ -2,7 +2,6 @@ package gateway
 
 import (
 	"context"
-	"crypto/rand"
 	"errors"
 	"maps"
 	"net/http"
@@ -45,12 +44,9 @@ type policyResult struct {
 func (g *Gateway) proposePolicies(ctx context.Context, in policyInput) (policyResult, error) {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	identity, _ := ctx.Value(ampIdentityKey{}).(ampIdentity)
-	if g.cfg.Demo && identity.UserID == "" {
-		identity = demoIdentity(g.cfg.AmpUserID)
-	}
-	if identity.UserID != g.cfg.AmpUserID || !ampThreadID.MatchString(identity.ThreadID) {
-		return policyResult{}, errors.New("verified Amp identity required")
+	identity, err := g.agent(ctx)
+	if err != nil {
+		return policyResult{}, err
 	}
 	if len(in.Changes) == 0 || len(in.Changes) > 32 {
 		return policyResult{}, errors.New("supply 1–32 provider changes")
@@ -113,26 +109,18 @@ func (g *Gateway) proposePolicies(ctx context.Context, in policyInput) (policyRe
 	if !changed {
 		return policyResult{}, errors.New("proposal contains no changes")
 	}
-	if g.proposals == nil {
-		g.proposals = map[string]policyProposal{}
-	}
-	for ticket, old := range g.proposals {
-		if time.Now().After(old.Expires) {
-			delete(g.proposals, ticket)
-		}
-	}
-	if len(g.proposals) >= 32 {
+	ticket, ok := addTicket(&g.proposals, p, nil)
+	if !ok {
 		return policyResult{}, errors.New("too many pending proposals; they clear after 24 hours, on restart, or when the owner saves any configuration change")
 	}
-	ticket := rand.Text()
 	actor := "amp:" + identity.UserID + " · thread " + identity.ThreadID
 	if err := g.store.AdmitEvent(ctx, store.Event{Kind: "policy-proposed", Actor: actor + " · proposal " + digest(ticket)}); err != nil {
+		delete(g.proposals, ticket)
 		if errors.Is(err, store.ErrCapacity) {
 			return policyResult{}, err
 		}
 		return policyResult{}, errors.New("could not record proposal")
 	}
-	g.proposals[ticket] = p
 	return policyResult{ReviewURL: g.cfg.BaseURL + "/policy-proposals/" + ticket, Expires: p.Expires}, nil
 }
 
@@ -162,17 +150,26 @@ func (g *Gateway) reviewPolicies(w http.ResponseWriter, r *http.Request) {
 		rows := []map[string]string{}
 		for _, t := range d.Tools {
 			var before Tool
+			// Tool IDs are not tied to their connection, so match both.
 			for _, old := range g.cfg.Tools {
-				if old.ID == t.ID {
+				if old.ID == t.ID && old.Connection == d.Connection {
 					before = old
 					break
 				}
+			}
+			// A saved catalogue can hold an inactive JavaScript tool and an
+			// active one with the same ID; the active one is what applies now.
+			beforeEffective := ""
+			if active, ok := g.tools[t.ID]; ok && active.Connection == d.Connection {
+				beforeEffective = active.Policy
+			} else if before.ID != "" {
+				beforeEffective = g.cfg.effectivePolicy(before)
 			}
 			afterEffective := t.Policy
 			if afterEffective == "" {
 				afterEffective = d.Default
 			}
-			rows = append(rows, map[string]string{"ID": t.ID, "Before": policyLabel(before.Policy), "After": policyLabel(t.Policy), "BeforeEffective": policyLabel(g.tools[t.ID].Policy), "AfterEffective": policyLabel(afterEffective)})
+			rows = append(rows, map[string]string{"ID": t.ID, "Before": policyLabel(before.Policy), "After": policyLabel(t.Policy), "BeforeEffective": policyLabel(beforeEffective), "AfterEffective": policyLabel(afterEffective)})
 		}
 		inheritedPrivate := false
 		for _, connection := range g.cfg.Connections {
@@ -238,7 +235,7 @@ func (g *Gateway) decidePolicies(w http.ResponseWriter, r *http.Request, m *upst
 			}
 			for _, tool := range d.Tools {
 				for i := range next.Tools {
-					if next.Tools[i].ID == tool.ID {
+					if next.Tools[i].ID == tool.ID && next.Tools[i].Connection == d.Connection {
 						next.Tools[i].Policy = tool.Policy
 					}
 				}
@@ -246,9 +243,6 @@ func (g *Gateway) decidePolicies(w http.ResponseWriter, r *http.Request, m *upst
 		}
 		event.Kind = "policy-applied"
 		err = g.saveCatalogue(r.Context(), next, m, event)
-		if err == nil {
-			clear(g.drafts)
-		}
 	}
 	if err != nil {
 		http.Error(w, "Could not save decision. Running operations must finish first; retry from the review page.", 409)

@@ -8,6 +8,8 @@ import (
 	"maps"
 	"slices"
 	"strings"
+
+	"ampcode.com/lox/amp-mcp-gateway/internal/store"
 )
 
 // Configuration is the sole persisted source of review policy and credentials.
@@ -323,25 +325,27 @@ func (s *Service) saveIntegration(ctx context.Context, in Integration, credentia
 	}
 	// Evaluate revocation before the commit; disconnecting the browser after a
 	// successful save must not prevent cancellation. Shared key edits affect all Apps.
-	cancelActive := false
-	if s.activeCancel != nil {
-		j, err := s.get(ctx, s.activeID)
+	var revoked []context.CancelFunc
+	for id, r := range s.active {
+		j, err := s.get(ctx, id)
 		if err != nil {
 			return err
 		}
-		a, ok := next.resolve(j.App, j.InstallationID, j.Repository)
-		cancelActive = !ok || !a.Enabled || a.binding() != j.Binding
+		// A finishing review has no cancel: the stop can no longer apply.
+		if a, ok := next.resolve(j.App, j.InstallationID, j.Repository); r.cancel != nil && (!ok || !a.Enabled || a.binding() != j.Binding) {
+			revoked = append(revoked, r.cancel)
+		}
 	}
 	b, err := json.Marshal(next)
 	if err != nil {
 		return err
 	}
-	if err := s.store.SaveToken(ctx, configKey, b); err != nil {
+	if err := s.store.SaveToken(ctx, store.KeyReviewsConfig, b); err != nil {
 		return err
 	}
 	s.config = next
-	if cancelActive {
-		s.activeCancel()
+	for _, cancel := range revoked {
+		cancel()
 	}
 	return nil
 }

@@ -49,6 +49,22 @@ func withAmpIdentity(ctx context.Context, identity ampIdentity) context.Context 
 	return context.WithValue(ctx, ampIdentityKey{}, identity)
 }
 
+// agentOf reports whether identity is one of owner's Amp threads. Both login
+// paths and every agent-facing entry point admit callers through it.
+func (identity ampIdentity) agentOf(owner string) bool {
+	return owner != "" && identity.UserID == owner && ampThreadID.MatchString(identity.ThreadID)
+}
+
+// agent returns the caller's verified identity, or an error when the request
+// did not come from one of the account owner's Amp threads.
+func (g *Gateway) agent(ctx context.Context) (ampIdentity, error) {
+	identity, _ := ctx.Value(ampIdentityKey{}).(ampIdentity)
+	if !identity.agentOf(g.cfg.AmpUserID) {
+		return ampIdentity{}, errors.New("verified Amp identity required")
+	}
+	return identity, nil
+}
+
 func (identity ampIdentity) privateThread() bool {
 	return identity.UserID != "" && ampThreadID.MatchString(identity.ThreadID) &&
 		identity.ThreadVisibility == "private" &&
@@ -67,13 +83,6 @@ func (identity ampIdentity) hasThreadContext() bool {
 
 func (identity ampIdentity) allows(private bool) bool {
 	return !private || identity.privateThread()
-}
-
-// AmpMCP authenticates each HTTP request using Amp's signed workload identity.
-// All threads created by the configured Amp user share this owner's authority.
-func (g *Gateway) AmpMCP(ctx context.Context) (http.Handler, error) {
-	mcpHandler, _, err := g.AmpHandlers(ctx)
-	return mcpHandler, err
 }
 
 // AmpHandlers authenticates MCP and credential-redemption requests with one verifier.
@@ -176,10 +185,6 @@ func CanonicalOrigin(raw string) (string, error) {
 	return "https://" + host, nil
 }
 
-func (g *Gateway) ampMCP(verifier *oidc.IDTokenVerifier) http.Handler {
-	return g.ampAuthenticated(verifier, g.mcpHandler(), false)
-}
-
 func (g *Gateway) ampAuthenticated(verifier *oidc.IDTokenVerifier, next http.Handler, allowExchanged bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
@@ -190,9 +195,8 @@ func (g *Gateway) ampAuthenticated(verifier *oidc.IDTokenVerifier, next http.Han
 			var identity ampIdentity
 			if err == nil && token.Subject != "" && token.Claims(&identity) == nil &&
 				identity.Subject == token.Subject &&
-				identity.UserID != "" && identity.UserID == g.cfg.AmpUserID &&
-				(identity.TokenUse == "mcp" || allowExchanged && identity.TokenUse == "exchanged") &&
-				ampThreadID.MatchString(identity.ThreadID) {
+				identity.agentOf(g.cfg.AmpUserID) &&
+				(identity.TokenUse == "mcp" || allowExchanged && identity.TokenUse == "exchanged") {
 				next.ServeHTTP(w, r.WithContext(withAmpIdentity(r.Context(), identity)))
 				return
 			}

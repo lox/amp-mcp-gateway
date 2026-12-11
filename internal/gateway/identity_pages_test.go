@@ -6,10 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
-	"net"
-	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"testing"
 	"time"
@@ -115,6 +112,10 @@ func TestIdentityNamesOnApprovalAndAuditPages(t *testing.T) {
 			if w.Code != 200 || !strings.Contains(body, "Alice Example") || !strings.Contains(body, "amp:user-alice") {
 				t.Fatalf("%s fragment=%t lost display name or original ID", path, fragment)
 			}
+			// Audit rows name their project and thread on full pages and live refreshes.
+			if path == "/audit?period=all" && !strings.Contains(body, "team/gateway › Fix &lt;login&gt; redirect</span>") {
+				t.Fatalf("audit fragment=%t does not name the project and thread", fragment)
+			}
 			if strings.Contains(body, "<strong>Alice Example</strong><br>amp:user-bob") {
 				t.Fatal("unknown actor was attributed to the logged-in user")
 			}
@@ -125,24 +126,5 @@ func TestIdentityNamesOnApprovalAndAuditPages(t *testing.T) {
 				}
 			}
 		}
-	}
-	if os.Getenv("AMP_NAMES_PREVIEW") == "1" {
-		server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if r.URL.Path == "/fixture/login" {
-				http.SetCookie(w, cookie)
-				http.Redirect(w, r, "/operations/review-names", http.StatusSeeOther)
-				return
-			}
-			h.ServeHTTP(w, r)
-		}))
-		server.Listener.Close()
-		server.Listener, err = net.Listen("tcp", "127.0.0.1:8096")
-		if err != nil {
-			t.Fatal(err)
-		}
-		server.Start()
-		defer server.Close()
-		t.Log("Names fixture ready on loopback :8096/fixture/login")
-		time.Sleep(30 * time.Minute)
 	}
 }

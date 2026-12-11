@@ -37,17 +37,11 @@ type accountConfig struct {
 	verifier *gateway.AmpVerifier
 }
 
-const (
-	registryKey     = "accounts"
-	provisioningKey = "account-provisioning"
-	identityKey     = "account-identity"
-)
-
 func bindAccountIdentity(ctx context.Context, s *store.Store, cfg gateway.Config) error {
 	if cfg.AmpUserID == "" {
 		return errors.New("AmpUserID is required")
 	}
-	stored, err := s.LoadToken(ctx, identityKey)
+	stored, err := s.LoadToken(ctx, store.KeyAccountIdentity)
 	if err != nil {
 		return err
 	}
@@ -55,7 +49,7 @@ func bindAccountIdentity(ctx context.Context, s *store.Store, cfg gateway.Config
 		return errors.New("database account identity cannot be reassigned")
 	}
 	if len(stored) == 0 {
-		return s.SaveToken(ctx, identityKey, []byte(cfg.AmpUserID))
+		return s.SaveToken(ctx, store.KeyAccountIdentity, []byte(cfg.AmpUserID))
 	}
 	return nil
 }
@@ -74,7 +68,7 @@ type accountRegistry struct {
 
 func newRegistry(ctx context.Context, primary *accountRuntime, config accountConfig, open func(accountConfig) (*accountRuntime, error)) (*accountRegistry, error) {
 	r := &accountRegistry{ctx: ctx, primary: primary, config: config, users: map[string]*accountRuntime{config.Config.AmpUserID: primary}, open: open}
-	raw, err := primary.store.LoadToken(ctx, registryKey)
+	raw, err := primary.store.LoadToken(ctx, store.KeyAccountRegistry)
 	if err != nil {
 		return nil, err
 	}
@@ -82,7 +76,7 @@ func newRegistry(ctx context.Context, primary *accountRuntime, config accountCon
 	if len(raw) != 0 && (json.Unmarshal(raw, &ids) != nil || !slices.Contains(ids, config.Config.AmpUserID)) {
 		return nil, errors.New("invalid account registry")
 	}
-	pending, err := primary.store.LoadToken(ctx, provisioningKey)
+	pending, err := primary.store.LoadToken(ctx, store.KeyAccountProvisioning)
 	if err != nil {
 		return nil, err
 	}
@@ -148,21 +142,12 @@ func (r *accountRegistry) save(ctx context.Context, ids []string) error {
 	slices.Sort(ids)
 	raw, err := json.Marshal(ids)
 	if err == nil {
-		err = r.primary.store.SaveToken(ctx, registryKey, raw)
+		err = r.primary.store.SaveToken(ctx, store.KeyAccountRegistry, raw)
 	}
 	if err == nil {
-		err = r.primary.store.SaveToken(ctx, provisioningKey, nil)
+		err = r.primary.store.SaveToken(ctx, store.KeyAccountProvisioning, nil)
 	}
 	return err
-}
-
-func (r *accountRegistry) current(id string) string {
-	r.mu.RLock()
-	defer r.mu.RUnlock()
-	if r.users[id] != nil {
-		return id
-	}
-	return ""
 }
 
 func (r *accountRegistry) login(ctx context.Context, id string, token *oauth2.Token) error {
@@ -176,7 +161,7 @@ func (r *accountRegistry) login(ctx context.Context, id string, token *oauth2.To
 	defer account.tokenMu.Unlock()
 	retained := *token
 	if retained.RefreshToken == "" {
-		raw, err := account.store.LoadToken(ctx, "amp-api-oauth/v1")
+		raw, err := account.store.LoadToken(ctx, store.KeyAmpAPIToken)
 		if err != nil {
 			return err
 		}
@@ -188,7 +173,7 @@ func (r *accountRegistry) login(ctx context.Context, id string, token *oauth2.To
 	}
 	raw, err := json.Marshal(&retained)
 	if err == nil {
-		err = account.store.SaveToken(ctx, "amp-api-oauth/v1", raw)
+		err = account.store.SaveToken(ctx, store.KeyAmpAPIToken, raw)
 	}
 	if err != nil {
 		return err
@@ -212,7 +197,7 @@ func (r *accountRegistry) provision(ctx context.Context, id string) error {
 	if exists {
 		return nil
 	}
-	pending, err := r.primary.store.LoadToken(ctx, provisioningKey)
+	pending, err := r.primary.store.LoadToken(ctx, store.KeyAccountProvisioning)
 	if err != nil {
 		return err
 	}
@@ -226,7 +211,7 @@ func (r *accountRegistry) provision(ctx context.Context, id string) error {
 	if _, err := os.Stat(cfg.Config.Database); !errors.Is(err, os.ErrNotExist) {
 		return errors.New("unregistered account database already exists or is inaccessible")
 	}
-	if err := r.primary.store.SaveToken(ctx, provisioningKey, []byte(id)); err != nil {
+	if err := r.primary.store.SaveToken(ctx, store.KeyAccountProvisioning, []byte(id)); err != nil {
 		return err
 	}
 	account, err := r.open(cfg)

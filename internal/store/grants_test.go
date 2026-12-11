@@ -2,6 +2,7 @@ package store
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -111,7 +112,7 @@ func submitWithGrants(t *testing.T, s *Store, o Operation) Operation {
 func TestApprovalGrantScopesAndRevocation(t *testing.T) {
 	s, _, _ := testStore(t)
 	first := submitWithGrants(t, s, ampOperation("thread-source", "thread-one", "project-one", "binding-one"))
-	if err := s.Approve(t.Context(), first.ID, "owner", "thread"); err != nil {
+	if err := approveTool(t.Context(), s, first.ID, "owner", "thread"); err != nil {
 		t.Fatal(err)
 	}
 	if got := submitWithGrants(t, s, ampOperation("same-thread", "thread-one", "project-one", "binding-one")); got.Status != "ready" || got.ApprovalScope != "thread" || got.ApprovalGrant == "" {
@@ -133,7 +134,7 @@ func TestApprovalGrantScopesAndRevocation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Approve(t.Context(), projectSource.ID, "owner", "project"); err != nil {
+	if err := approveTool(t.Context(), s, projectSource.ID, "owner", "project"); err != nil {
 		t.Fatal(err)
 	}
 	if got := submitWithGrants(t, s, ampOperation("same-project", "thread-three", "project-one", "binding-one")); got.Status != "ready" || got.ApprovalScope != "project" || got.ApprovalGrant == "" {
@@ -193,7 +194,7 @@ func TestApprovalGrantValidationAndAtomicity(t *testing.T) {
 		s, _, _ := testStore(t)
 		o := ampOperation("no-project", "thread-one", "", "binding")
 		submitWithGrants(t, s, o)
-		if err := s.Approve(t.Context(), o.ID, "owner", "project"); err == nil {
+		if err := approveTool(t.Context(), s, o.ID, "owner", "project"); err == nil {
 			t.Fatal("project grant accepted without project identity")
 		}
 		got, err := s.Get(t.Context(), o.ID)
@@ -209,7 +210,7 @@ func TestApprovalGrantValidationAndAtomicity(t *testing.T) {
 		if _, err := s.db.Exec(`CREATE TRIGGER reject_grant BEFORE INSERT ON approval_grants BEGIN SELECT RAISE(ABORT, 'test failure'); END`); err != nil {
 			t.Fatal(err)
 		}
-		if err := s.Approve(t.Context(), o.ID, "owner", "thread"); err == nil {
+		if err := approveTool(t.Context(), s, o.ID, "owner", "thread"); err == nil {
 			t.Fatal("grant failure did not fail approval")
 		}
 		got, err := s.Get(t.Context(), o.ID)
@@ -226,7 +227,7 @@ func TestApprovalGrantValidationAndAtomicity(t *testing.T) {
 		var workers sync.WaitGroup
 		for range 20 {
 			workers.Go(func() {
-				if err := s.Approve(t.Context(), o.ID, "owner", "thread"); err == nil {
+				if err := approveTool(t.Context(), s, o.ID, "owner", "thread"); err == nil {
 					wins.Add(1)
 				} else if errors.Is(err, ErrCapacity) {
 					t.Error(err)
@@ -244,13 +245,15 @@ func TestApprovalGrantValidationAndAtomicity(t *testing.T) {
 func TestConfigurationAndOAuthChangesRevokeApprovalGrants(t *testing.T) {
 	for name, revoke := range map[string]func(*Store) error{
 		"catalogue": func(s *Store) error { return s.SaveCatalogue(t.Context(), []byte(`{}`)) },
-		"OAuth":     func(s *Store) error { return s.Reauthorize(t.Context(), "notes:credential-hash", []byte(`{}`)) },
+		"OAuth": func(s *Store) error {
+			return s.Reauthorize(t.Context(), "notes", strings.Repeat("c", 64), []byte(`{}`))
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s, _, _ := testStore(t)
 			o := ampOperation("revoke-source", "thread-one", "project-one", "binding")
 			submitWithGrants(t, s, o)
-			if err := s.Approve(t.Context(), o.ID, "owner", "project"); err != nil {
+			if err := approveTool(t.Context(), s, o.ID, "owner", "project"); err != nil {
 				t.Fatal(err)
 			}
 			if err := revoke(s); err != nil {
@@ -265,9 +268,15 @@ func TestConfigurationAndOAuthChangesRevokeApprovalGrants(t *testing.T) {
 }
 
 // oauthKeys returns current and earlier-configuration OAuth grant keys.
-func oauthKeys(connection string) []string {
-	return []string{connection + ":" + strings.Repeat("a", 64), connection + ":" + strings.Repeat("b", 64)}
+// approveTool approves id and trusts its tool for scope, like the dashboard's
+// "Approve & trust" tool choices.
+func approveTool(ctx context.Context, s *Store, id, actor, scope string) error {
+	_, err := s.ApproveWithOptions(ctx, id, actor, ApprovalOptions{Breadth: "tool", Scope: scope, Expiry: "never"}, nil, "")
+	return err
 }
+
+// oauthBindings are two grants for one connection, as after a reconfiguration.
+var oauthBindings = []string{strings.Repeat("a", 64), strings.Repeat("b", 64)}
 
 func TestConnectionChangeRevokesOnlyThatConnection(t *testing.T) {
 	s, _, _ := testStore(t)
@@ -277,14 +286,14 @@ func TestConnectionChangeRevokesOnlyThatConnection(t *testing.T) {
 		approved := ampOperation(c+"-approved", "thread-one", "project-one", c+"-binding")
 		approved.Connection = c
 		submitWithGrants(t, s, approved)
-		if err := s.Approve(ctx, approved.ID, "owner", "project"); err != nil {
+		if err := approveTool(ctx, s, approved.ID, "owner", "project"); err != nil {
 			t.Fatal(err)
 		}
 		waiting := ampOperation(c+"-waiting", "thread-two", "project-two", c+"-binding")
 		waiting.Connection = c
 		submitWithGrants(t, s, waiting)
-		for _, key := range oauthKeys(c) {
-			if err := s.SaveToken(ctx, key, []byte("token")); err != nil {
+		for _, binding := range oauthBindings {
+			if err := s.SaveCredential(ctx, c, binding, []byte("token")); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -311,8 +320,8 @@ func TestConnectionChangeRevokesOnlyThatConnection(t *testing.T) {
 				grants++
 			}
 		}
-		for _, key := range oauthKeys(c) {
-			if raw, err := s.LoadToken(ctx, key); err != nil {
+		for _, binding := range oauthBindings {
+			if raw, err := s.LoadCredential(ctx, c, binding); err != nil {
 				t.Fatal(err)
 			} else if raw != nil {
 				tokens++
@@ -362,62 +371,59 @@ func TestConnectionChangeRevokesOnlyThatConnection(t *testing.T) {
 }
 
 func TestApprovalGrantExpiresAtOneHour(t *testing.T) {
-	for _, scope := range []string{"thread", "project"} {
-		t.Run(scope, func(t *testing.T) {
-			synctest.Test(t, func(t *testing.T) {
-				s, path, key := testStore(t)
-				source := submitWithGrants(t, s, ampOperation("source", "thread", "project", "binding"))
-				if err := s.Approve(t.Context(), source.ID, "owner", scope); err != nil {
-					t.Fatal(err)
-				}
-				claimed, err := s.Claim(t.Context())
-				if err != nil {
-					t.Fatal(err)
-				}
-				if err := s.Finish(t.Context(), claimed, "succeeded", nil); err != nil {
-					t.Fatal(err)
-				}
+	synctest.Test(t, func(t *testing.T) {
+		s, path, key := testStore(t)
+		source := submitWithGrants(t, s, ampOperation("source", "thread", "project", "binding"))
+		// One-hour grants are no longer offered, but saved ones must still expire.
+		if _, err := s.ApproveWithOptions(t.Context(), source.ID, "owner", ApprovalOptions{Breadth: "tool", Scope: "thread", Expiry: "1h"}, nil, ""); err != nil {
+			t.Fatal(err)
+		}
+		claimed, err := s.Claim(t.Context())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := s.Finish(t.Context(), claimed, "succeeded", nil); err != nil {
+			t.Fatal(err)
+		}
 
-				time.Sleep(59*time.Minute + 59*time.Second)
-				queued := submitWithGrants(t, s, ampOperation("queued", "thread", "project", "binding"))
-				if queued.Status != "ready" {
-					t.Fatalf("grant expired early: %s", queued.Status)
-				}
-				if err := s.Close(); err != nil {
-					t.Fatal(err)
-				}
-				s, err = Open(path, key)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer s.Close()
-				grants, err := s.ApprovalGrants(t.Context())
-				if err != nil || len(grants) != 1 {
-					t.Fatalf("live grants: %v %v", grants, err)
-				}
-				time.Sleep(time.Second)
-				later := submitWithGrants(t, s, ampOperation("later", "thread", "project", "binding"))
-				if later.Status != "pending" {
-					t.Fatalf("expired grant authorized submission: %s", later.Status)
-				}
-				grants, err = s.ApprovalGrants(t.Context())
-				if err != nil || len(grants) != 0 {
-					t.Fatalf("expired grant listed: %v %v", grants, err)
-				}
-				if _, err := s.Claim(t.Context()); !errors.Is(err, sql.ErrNoRows) {
-					t.Fatalf("expired grant dispatched: %v", err)
-				}
-				got, err := s.Get(t.Context(), queued.ID)
-				if err != nil || got.Status != "denied" {
-					t.Fatalf("queued call not denied: %s %v", got.Status, err)
-				}
-				events, err := s.OperationEvents(t.Context(), queued.ID)
-				if err != nil || events[0].Kind != "denied" || events[0].Actor != "approval-grant-unavailable" {
-					t.Fatalf("missing denial audit: %v %v", events, err)
-				}
-			})
-		})
-	}
+		time.Sleep(59*time.Minute + 59*time.Second)
+		queued := submitWithGrants(t, s, ampOperation("queued", "thread", "project", "binding"))
+		if queued.Status != "ready" {
+			t.Fatalf("grant expired early: %s", queued.Status)
+		}
+		if err := s.Close(); err != nil {
+			t.Fatal(err)
+		}
+		s, err = Open(path, key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer s.Close()
+		grants, err := s.ApprovalGrants(t.Context())
+		if err != nil || len(grants) != 1 {
+			t.Fatalf("live grants: %v %v", grants, err)
+		}
+		time.Sleep(time.Second)
+		later := submitWithGrants(t, s, ampOperation("later", "thread", "project", "binding"))
+		if later.Status != "pending" {
+			t.Fatalf("expired grant authorized submission: %s", later.Status)
+		}
+		grants, err = s.ApprovalGrants(t.Context())
+		if err != nil || len(grants) != 0 {
+			t.Fatalf("expired grant listed: %v %v", grants, err)
+		}
+		if _, err := s.Claim(t.Context()); !errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("expired grant dispatched: %v", err)
+		}
+		got, err := s.Get(t.Context(), queued.ID)
+		if err != nil || got.Status != "denied" {
+			t.Fatalf("queued call not denied: %s %v", got.Status, err)
+		}
+		events, err := s.OperationEvents(t.Context(), queued.ID)
+		if err != nil || events[0].Kind != "denied" || events[0].Actor != "approval-grant-unavailable" {
+			t.Fatalf("missing denial audit: %v %v", events, err)
+		}
+	})
 }
 
 func TestApprovalGrantRevocationAtClaim(t *testing.T) {
@@ -427,7 +433,7 @@ func TestApprovalGrantRevocationAtClaim(t *testing.T) {
 			// Two pending requests let a later human consent replace the same scope.
 			source := submitWithGrants(t, s, ampOperation("source", "thread", "project", "binding"))
 			renewal := submitWithGrants(t, s, ampOperation("renewal", "thread", "project", "binding"))
-			if err := s.Approve(t.Context(), source.ID, "owner", "thread"); err != nil {
+			if err := approveTool(t.Context(), s, source.ID, "owner", "thread"); err != nil {
 				t.Fatal(err)
 			}
 			claimed, err := s.Claim(t.Context())
@@ -448,7 +454,7 @@ func TestApprovalGrantRevocationAtClaim(t *testing.T) {
 				t.Fatal(err)
 			}
 			if replace {
-				if err := s.Approve(t.Context(), renewal.ID, "owner", "thread"); err != nil {
+				if err := approveTool(t.Context(), s, renewal.ID, "owner", "thread"); err != nil {
 					t.Fatal(err)
 				}
 				if claimed, err := s.Claim(t.Context()); err != nil || claimed.ID != renewal.ID {
@@ -482,7 +488,7 @@ func TestApprovalGrantRevocationAtClaim(t *testing.T) {
 func TestApprovalGrantRevocationDoesNotCancelDirectOrRunningCalls(t *testing.T) {
 	s, _, _ := testStore(t)
 	source := submitWithGrants(t, s, ampOperation("source", "thread", "project", "binding"))
-	if err := s.Approve(t.Context(), source.ID, "owner", "thread"); err != nil {
+	if err := approveTool(t.Context(), s, source.ID, "owner", "thread"); err != nil {
 		t.Fatal(err)
 	}
 	grants, err := s.ApprovalGrants(t.Context())
@@ -500,7 +506,7 @@ func TestApprovalGrantRevocationDoesNotCancelDirectOrRunningCalls(t *testing.T) 
 		t.Fatal(err)
 	}
 	renewal := submitWithGrants(t, s, ampOperation("renewal", "thread", "project", "binding"))
-	if err := s.Approve(t.Context(), renewal.ID, "owner", "thread"); err != nil {
+	if err := approveTool(t.Context(), s, renewal.ID, "owner", "thread"); err != nil {
 		t.Fatal(err)
 	}
 	claimed, err = s.Claim(t.Context())

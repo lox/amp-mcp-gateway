@@ -6,7 +6,6 @@
 @source "../gateway/page.go";
 @source "../gateway/audit.html";
 @source "../browserauth/browserauth.go";
-@source "../../cmd/mcp-gateway/account_page.go";
 @theme {
   /* Keep the original pixel spacing independent of the 14px dashboard font. */
   --spacing: 4px;
@@ -504,6 +503,12 @@
   }
   @media (max-width: 700px) {
     :where(html.dashboard) .review-pending-row { grid-template-columns: 1fr; }
+  }
+  :where(html.dashboard) .review-accept {
+    @apply flex flex-1 items-center gap-3 min-w-[280px];
+  }
+  :where(html.dashboard) .review-accept button {
+    @apply whitespace-nowrap;
   }
   :where(html.dashboard) .review-save-bar {
     @apply sticky bottom-0 z-10 items-center mt-4 -mx-4 p-[12px_16px] bg-surface border-t border-divider;
@@ -1139,6 +1144,23 @@
   :where(html.dashboard) .integration-card .actions {
     @apply mt-auto;
   }
+  :where(html.dashboard) .javascript-management .card > h2:first-child {
+    @apply mt-0;
+  }
+  :where(html.dashboard) .javascript-management .integration-card {
+    @apply min-w-0;
+    overflow-wrap: anywhere;
+  }
+  :where(html.dashboard) .javascript-management .integration-card h2 {
+    @apply grid justify-items-start gap-2;
+  }
+  :where(html.dashboard) .javascript-management .integration-card .sub {
+    flex: none;
+    @apply mb-0;
+  }
+  :where(html.dashboard) .javascript-management .integration-card .endpoint {
+    @apply my-3;
+  }
   :where(html.dashboard) .provider-mark {
     @apply inline-flex items-center justify-center w-9 h-9 mb-5 rounded-[4px];
     background: #7b3ff2;
@@ -1631,12 +1653,6 @@
   }
   :where(html.dashboard) .operation .attribution {
     @apply text-[14px] m-[22px_0];
-  }
-  :where(html.dashboard) .continue {
-    @apply my-6;
-  }
-  :where(html.dashboard) .continue pre {
-    @apply p-3 whitespace-pre-wrap;
   }
   :where(html.dashboard) .operation .result pre {
     background: #f7f9f5;

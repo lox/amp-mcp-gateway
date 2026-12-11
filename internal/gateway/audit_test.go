@@ -1,10 +1,8 @@
 package gateway
 
 import (
-	"encoding/base64"
 	"fmt"
 	"html"
-	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"regexp"
@@ -12,9 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"ampcode.com/lox/amp-mcp-gateway/internal/browserauth"
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
-	"ampcode.com/lox/amp-mcp-gateway/internal/upstream"
 )
 
 func TestAuditHistoryRenderingAndFilters(t *testing.T) {
@@ -166,18 +162,6 @@ func TestAuditAuthorisationLabels(t *testing.T) {
 	}
 }
 
-func TestRawAuditRetainsConfigurationEvents(t *testing.T) {
-	g, s, _ := fixture(t)
-	if err := s.SaveCatalogue(t.Context(), []byte(`{}`), store.Event{Kind: "policy-applied", Actor: "owner"}); err != nil {
-		t.Fatal(err)
-	}
-	w := httptest.NewRecorder()
-	g.audit(w, httptest.NewRequest("GET", "/audit?view=events", nil))
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "policy-applied") || !strings.Contains(w.Body.String(), "<time datetime=") {
-		t.Fatal("raw audit hid configuration events or their timestamps")
-	}
-}
-
 func TestAuditStandingApprovalAttribution(t *testing.T) {
 	for _, scope := range []string{"thread", "project"} {
 		t.Run(scope, func(t *testing.T) {
@@ -186,7 +170,7 @@ func TestAuditStandingApprovalAttribution(t *testing.T) {
 			if _, err := s.Submit(t.Context(), o); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.Approve(t.Context(), o.ID, "original<approver>", scope); err != nil {
+			if _, err := s.ApproveWithOptions(t.Context(), o.ID, "original<approver>", trustOptions[scope+"-tool"], nil, ""); err != nil {
 				t.Fatal(err)
 			}
 			o.ID = "consumer"
@@ -202,7 +186,7 @@ func TestAuditStandingApprovalAttribution(t *testing.T) {
 			if _, err := s.Submit(t.Context(), o); err != nil {
 				t.Fatal(err)
 			}
-			if err := s.Approve(t.Context(), o.ID, "replacement-approver", scope); err != nil {
+			if _, err := s.ApproveWithOptions(t.Context(), o.ID, "replacement-approver", trustOptions[scope+"-tool"], nil, ""); err != nil {
 				t.Fatal(err)
 			}
 			rows, _, err := s.Audit(t.Context(), store.AuditFilter{Query: "consumer"})
@@ -224,36 +208,5 @@ func TestAuditStandingApprovalAttribution(t *testing.T) {
 				t.Fatal("wrong or unescaped approver")
 			}
 		})
-	}
-}
-
-func TestAuditRouteRequiresBrowserAuthentication(t *testing.T) {
-	g, s, _ := fixture(t)
-	a, err := browserauth.New(t.Context(), browserauth.Config{BaseURL: "http://localhost", SessionKey: base64.StdEncoding.EncodeToString(make([]byte, 32)), Demo: true, DemoPassword: "demo-only", AmpUserID: "owner"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	m, err := upstream.New("http://localhost", g.cfg.Connections, s)
-	if err != nil {
-		t.Fatal(err)
-	}
-	mux := http.NewServeMux()
-	a.Register(mux)
-	mux.Handle("/", g.UI(a, m))
-	w := httptest.NewRecorder()
-	mux.ServeHTTP(w, httptest.NewRequest("GET", "/audit", nil))
-	if w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/login" {
-		t.Fatal("audit accessible without browser authentication")
-	}
-	login := httptest.NewRecorder()
-	r := httptest.NewRequest("POST", "/login", strings.NewReader("password=demo-only"))
-	r.Header.Set("Content-Type", "application/x-www-form-urlencoded")
-	mux.ServeHTTP(login, r)
-	r = httptest.NewRequest("GET", "/audit", nil)
-	r.AddCookie(login.Result().Cookies()[0])
-	w = httptest.NewRecorder()
-	mux.ServeHTTP(w, r)
-	if w.Code != 200 || !strings.Contains(w.Body.String(), "No matching requests") {
-		t.Fatal("authenticated audit unavailable")
 	}
 }

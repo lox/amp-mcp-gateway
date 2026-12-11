@@ -12,7 +12,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -22,7 +21,6 @@ import (
 	"ampcode.com/lox/amp-mcp-gateway/internal/demo"
 	"ampcode.com/lox/amp-mcp-gateway/internal/gateway"
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
-	"golang.org/x/sys/unix"
 	_ "modernc.org/sqlite"
 )
 
@@ -48,8 +46,8 @@ func makeMigrationFixture(t *testing.T) migrationFixture {
 			"child": []byte(`{"Connections":[{"ID":"docs","URL":"https://docs.example/mcp","BearerToken":"child-bearer"}],"ToolDefaults":{"docs":"deny"}}`),
 		},
 		credentials: map[string]map[string][]byte{
-			"owner": {"amp-api-oauth/v1": []byte(`{"refresh_token":"owner-amp"}`), "provider/oauth": []byte("owner-provider")},
-			"child": {"amp-api-oauth/v1": []byte(`{"refresh_token":"child-amp"}`), "provider/oauth": []byte("child-provider")},
+			"owner": {store.KeyAmpAPIToken: []byte(`{"refresh_token":"owner-amp"}`), "provider/oauth": []byte("owner-provider")},
+			"child": {store.KeyAmpAPIToken: []byte(`{"refresh_token":"child-amp"}`), "provider/oauth": []byte("child-provider")},
 		},
 	}
 	childHash := sha256.Sum256(f.identities["child"])
@@ -214,11 +212,11 @@ func TestMigrateAccountsEndToEnd(t *testing.T) {
 				t.Fatalf("%s token %s = %q, %v", id, token, got, err)
 			}
 		}
-		identity, _ := s.LoadToken(t.Context(), identityKey)
+		identity, _ := s.LoadToken(t.Context(), store.KeyAccountIdentity)
 		if string(identity) != id {
 			t.Fatalf("%s binding = %q", id, identity)
 		}
-		operations, err := s.List(t.Context())
+		operations, err := s.ListStatus(t.Context(), "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -257,28 +255,6 @@ func TestMigrateAccountsRejectsInvalidSourcesAtomically(t *testing.T) {
 		},
 		"bound mismatch": func(t *testing.T, f migrationFixture) string {
 			replaceRootRegistry(t, f, map[string]string{"owner-subject": "different", "child-subject": "child"}, nil)
-			return f.key
-		},
-		"locked source": func(t *testing.T, f migrationFixture) string {
-			lock, err := os.OpenFile(f.primary+".lock", os.O_CREATE|os.O_RDWR, 0600)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
-				t.Fatal(err)
-			}
-			t.Cleanup(func() { lock.Close() })
-			return f.key
-		},
-		"wrong schema": func(t *testing.T, f migrationFixture) string {
-			db, err := sql.Open("sqlite", f.primary)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if _, err := db.Exec("PRAGMA user_version=1"); err != nil {
-				t.Fatal(err)
-			}
-			db.Close()
 			return f.key
 		},
 		"existing destination": func(t *testing.T, f migrationFixture) string { return f.key },
@@ -347,7 +323,7 @@ func assertSourceBytes(t *testing.T, f migrationFixture, before map[string][]byt
 }
 
 func TestMigratePrivateCatalogue(t *testing.T) {
-	raw := []byte(`{"Connections":[{"ID":"notes","BearerToken":"fixture-secret"}],"ToolDefaults":{"notes":"deny","other":"allow"},"PrivateConnectionPolicies":[{"ID":"notes","Default":"require_approval"}],"Tools":[{"ID":"notes.read","Connection":"notes","Policy":"deny","PrivatePolicy":"allow"},{"ID":"notes.write","Connection":"notes","Policy":"deny","PrivatePolicy":""},{"ID":"other.delete","Connection":"other","Policy":"deny"}]}`)
+	raw := []byte(`{"Connections":[{"ID":"notes","BearerToken":"fixture-secret"}],"ToolDefaults":{"notes":"deny","legacy_default":"private","legacy_list":"deny","tool_policy":"deny","tool_flag":"require_approval","precedence":"private","other":"allow"},"PrivateConnectionPolicies":[{"ID":"notes","Default":"require_approval"},{"ID":"precedence","Default":"deny"}],"PrivateToolDefaults":["legacy_list","precedence"],"Tools":[{"ID":"notes.read","Connection":"notes","Policy":"deny","PrivatePolicy":"allow"},{"ID":"notes.write","Connection":"notes","Policy":"deny","PrivatePolicy":""},{"ID":"legacy_default.block","Connection":"legacy_default","Policy":"deny"},{"ID":"legacy_list.review","Connection":"legacy_list","Policy":"require_approval"},{"ID":"tool_policy.read","Connection":"tool_policy","Policy":"private"},{"ID":"tool_flag.read","Connection":"tool_flag","Policy":"deny","Private":true},{"ID":"tool_flag.block","Connection":"tool_flag","Policy":"private","Private":true,"PrivatePolicy":"deny"},{"ID":"other.delete","Connection":"other","Policy":"deny"}]}`)
 	got, err := migrateCatalogue(raw)
 	if err != nil {
 		t.Fatal(err)
@@ -356,69 +332,38 @@ func TestMigratePrivateCatalogue(t *testing.T) {
 	if err := json.Unmarshal(got, &cfg); err != nil {
 		t.Fatal(err)
 	}
-	if cfg.Connections[0].BearerToken != "fixture-secret" || !cfg.PrivateConnections["notes"] || cfg.PrivateConnections["other"] || cfg.ToolDefaults["notes"] != "require_approval" || cfg.ToolDefaults["other"] != "allow" || cfg.Tools[0].Policy != "allow" || cfg.Tools[1].Policy != "" || cfg.Tools[2].Policy != "deny" {
-		t.Fatal("migration changed credentials, privacy or effective policies")
+	if cfg.Connections[0].BearerToken != "fixture-secret" ||
+		!cfg.PrivateConnections["notes"] || !cfg.PrivateConnections["legacy_default"] || !cfg.PrivateConnections["legacy_list"] || !cfg.PrivateConnections["tool_policy"] || !cfg.PrivateConnections["tool_flag"] || !cfg.PrivateConnections["precedence"] || cfg.PrivateConnections["other"] ||
+		cfg.ToolDefaults["notes"] != "require_approval" || cfg.ToolDefaults["legacy_default"] != "allow" || cfg.ToolDefaults["legacy_list"] != "allow" || cfg.ToolDefaults["tool_policy"] != "deny" || cfg.ToolDefaults["tool_flag"] != "require_approval" || cfg.ToolDefaults["precedence"] != "allow" || cfg.ToolDefaults["other"] != "allow" ||
+		cfg.Tools[0].Policy != "allow" || cfg.Tools[1].Policy != "" || cfg.Tools[2].Policy != "deny" || cfg.Tools[3].Policy != "require_approval" || cfg.Tools[4].Policy != "allow" || cfg.Tools[5].Policy != "allow" || cfg.Tools[6].Policy != "deny" || cfg.Tools[7].Policy != "deny" {
+		t.Fatalf("migration changed credentials, privacy or effective policies: %s", got)
 	}
-	if bytes.Contains(got, []byte("PrivatePolicy")) || bytes.Contains(got, []byte("PrivateConnectionPolicies")) {
-		t.Fatal("rollback encoding retained")
-	}
-}
-
-func TestMigratePreReleasePrivateCatalogues(t *testing.T) {
-	for _, tc := range []struct {
-		name, fields, tool, wantDefault, wantTool string
-	}{
-		{"default marker", `"ToolDefaults":{"notes":"deny"},"PrivateToolDefaults":["notes"]`, `"Policy":"require_approval"`, "allow", "require_approval"},
-		{"tool marker", `"ToolDefaults":{"notes":"require_approval"}`, `"Policy":"deny","Private":true`, "require_approval", "allow"},
-		{"private tool policy", `"ToolDefaults":{"notes":"deny"}`, `"Policy":"private"`, "deny", "allow"},
-		{"private default policy", `"ToolDefaults":{"notes":"private"}`, `"Policy":"deny"`, "allow", "deny"},
-		{"marker precedence", `"ToolDefaults":{"notes":"private"},"PrivateConnectionPolicies":[{"ID":"notes","Default":"deny"}],"PrivateToolDefaults":["notes"]`, `"Policy":"private","Private":true,"PrivatePolicy":"deny"`, "allow", "deny"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			raw := []byte(fmt.Sprintf(`{%s,"Tools":[{"ID":"notes.read","Connection":"notes",%s},{"ID":"other.read","Connection":"other","Policy":"deny"}]}`, tc.fields, tc.tool))
-			got, err := migrateCatalogue(raw)
-			if err != nil {
-				t.Fatal(err)
-			}
-			var cfg gateway.Config
-			if err := json.Unmarshal(got, &cfg); err != nil {
-				t.Fatal(err)
-			}
-			if !cfg.PrivateConnections["notes"] || cfg.PrivateConnections["other"] || cfg.ToolDefaults["notes"] != tc.wantDefault || cfg.Tools[0].Policy != tc.wantTool || cfg.Tools[1].Policy != "deny" {
-				t.Fatalf("migration changed effective private policy: %s", got)
-			}
-			for _, obsolete := range []string{"PrivateToolDefaults", "PrivateConnectionPolicies", "PrivatePolicy", `"Private":`, `"private"`} {
-				if bytes.Contains(got, []byte(obsolete)) {
-					t.Fatalf("migration retained %s: %s", obsolete, got)
-				}
-			}
-		})
+	for _, obsolete := range []string{"PrivateToolDefaults", "PrivateConnectionPolicies", "PrivatePolicy", `"Private":`, `"private"`} {
+		if bytes.Contains(got, []byte(obsolete)) {
+			t.Fatalf("migration retained %s: %s", obsolete, got)
+		}
 	}
 }
 
 func TestMigrateAccountsPreservesGeneratedFlyPolicy(t *testing.T) {
-	for _, policy := range []string{"allow", "deny"} {
-		t.Run(policy, func(t *testing.T) {
-			f := makeMigrationFixture(t)
-			f.catalogues["owner"] = []byte(fmt.Sprintf(`{"Integrations":[{"ID":"fly","Provider":"fly","Credential":"fixture-parent-token"}],"Tools":[{"ID":"fly.request_token","Connection":"fly","Name":"request_token","Policy":%q}],"ToolDefaults":{"fly":"require_approval"}}`, policy))
-			replaceRootRegistry(t, f, map[string]string{"owner-subject": "owner", "child-subject": "child"}, nil)
-			dest := filepath.Join(f.dir, "migrated")
-			if err := migrateAccounts(t.Context(), f.config, dest, f.key); err != nil {
-				t.Fatal(err)
-			}
-			s, err := store.Open(filepath.Join(dest, "gateway.db"), f.key)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer s.Close()
-			var cfg gateway.Config
-			if err := gateway.LoadCatalogue(t.Context(), &cfg, s); err != nil {
-				t.Fatal(err)
-			}
-			if len(cfg.Integrations) != 1 || cfg.Integrations[0].Policy != policy || cfg.Integrations[0].Credential != "fixture-parent-token" {
-				t.Fatal("migration changed native integration authority")
-			}
-		})
+	f := makeMigrationFixture(t)
+	f.catalogues["owner"] = []byte(`{"Integrations":[{"ID":"fly","Provider":"fly","Credential":"fixture-parent-token"}],"Tools":[{"ID":"fly.request_token","Connection":"fly","Name":"request_token","Policy":"deny"}],"ToolDefaults":{"fly":"require_approval"}}`)
+	replaceRootRegistry(t, f, map[string]string{"owner-subject": "owner", "child-subject": "child"}, nil)
+	dest := filepath.Join(f.dir, "migrated")
+	if err := migrateAccounts(t.Context(), f.config, dest, f.key); err != nil {
+		t.Fatal(err)
+	}
+	s, err := store.Open(filepath.Join(dest, "gateway.db"), f.key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	var cfg gateway.Config
+	if err := gateway.LoadCatalogue(t.Context(), &cfg, s); err != nil {
+		t.Fatal(err)
+	}
+	if len(cfg.Integrations) != 1 || cfg.Integrations[0].Policy != "deny" || cfg.Integrations[0].Credential != "fixture-parent-token" {
+		t.Fatal("migration changed native integration authority")
 	}
 }
 

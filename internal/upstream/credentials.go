@@ -137,7 +137,7 @@ func (m *Manager) saveCredentials(ctx context.Context, c *managedConnection, tok
 	if err != nil {
 		return err
 	}
-	return m.store.SaveToken(ctx, tokenKey(c.config), raw)
+	return m.store.SaveCredential(ctx, c.config.ID, credentialBinding(c.config), raw)
 }
 
 func (m *Manager) refresh(ctx context.Context, c *managedConnection, proactive bool) (*oauth2.Token, error) {

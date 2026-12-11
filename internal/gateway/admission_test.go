@@ -17,65 +17,69 @@ import (
 )
 
 func TestProposalAdmissionPreservesExistingDecisions(t *testing.T) {
-	for _, decision := range []string{"apply", "discard"} {
-		t.Run(decision, func(t *testing.T) {
-			g, _, _ := fixture(t)
-			path := filepath.Join(t.TempDir(), "capacity.db")
-			s, err := store.Open(path, base64.StdEncoding.EncodeToString(make([]byte, 32)))
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer s.Close()
-			g.store = s
-			in := policyInput{Changes: []policyChange{{Connection: "notes", Default: "deny"}}}
-			proposal, err := g.proposePolicies(t.Context(), in)
-			if err != nil {
-				t.Fatal(err)
-			}
-			db, err := sql.Open("sqlite", path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer db.Close()
-			// Represent durable history from earlier proposal batches or restarts.
-			if _, err := db.Exec(`INSERT INTO events(operation,kind,actor,time) VALUES('', 'policy-proposed', cast(zeroblob(64 * 1024 * 1024) AS TEXT), 0)`); err != nil {
-				t.Fatal(err)
-			}
-			for range 3 {
-				if _, err := g.proposePolicies(t.Context(), in); !errors.Is(err, store.ErrCapacity) {
-					t.Fatal("proposal bypassed durable admission", err)
-				}
-			}
-			if len(g.proposals) != 1 {
-				t.Fatal("rejected proposal published a ticket")
-			}
-			var count int
-			if err := db.QueryRow("SELECT count(*) FROM events").Scan(&count); err != nil || count != 2 {
-				t.Fatal("rejected proposals grew history", err)
-			}
-			m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
-			if err != nil {
-				t.Fatal(err)
-			}
-			h, cookie := adminUI(t, g, m)
-			u, err := url.Parse(proposal.ReviewURL)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if w := formRequest(h, cookie, "POST", u.Path+"/"+decision, nil); w.Code != 303 {
-				t.Fatalf("capacity blocked %s: %d", decision, w.Code)
-			}
-			if len(g.proposals) != 0 {
-				t.Fatal("decision did not consume existing proposal")
-			}
-		})
+	g, _, _ := fixture(t)
+	path := filepath.Join(t.TempDir(), "capacity.db")
+	s, err := store.Open(path, base64.StdEncoding.EncodeToString(make([]byte, 32)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	g.store = s
+	in := policyInput{Changes: []policyChange{{Connection: "notes", Default: "deny"}}}
+	discardProposal, err := g.proposePolicies(agentCtx(t, g), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	applyProposal, err := g.proposePolicies(agentCtx(t, g), in)
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	// Represent durable history from earlier proposal batches or restarts.
+	if _, err := db.Exec(`INSERT INTO events(operation,kind,actor,time) VALUES('', 'policy-proposed', cast(zeroblob(64 * 1024 * 1024) AS TEXT), 0)`); err != nil {
+		t.Fatal(err)
+	}
+	for range 3 {
+		if _, err := g.proposePolicies(agentCtx(t, g), in); !errors.Is(err, store.ErrCapacity) {
+			t.Fatal("proposal bypassed durable admission", err)
+		}
+	}
+	if len(g.proposals) != 2 {
+		t.Fatal("rejected proposal published a ticket")
+	}
+	var count int
+	if err := db.QueryRow("SELECT count(*) FROM events").Scan(&count); err != nil || count != 3 {
+		t.Fatal("rejected proposals grew history", err)
+	}
+	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, cookie := adminUI(t, g, m)
+	discardURL, err := url.Parse(discardProposal.ReviewURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := formRequest(h, cookie, "POST", discardURL.Path+"/discard", nil); w.Code != 303 || len(g.proposals) != 1 {
+		t.Fatalf("capacity blocked discard: %d", w.Code)
+	}
+	applyURL, err := url.Parse(applyProposal.ReviewURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := formRequest(h, cookie, "POST", applyURL.Path+"/apply", nil); w.Code != 303 || len(g.proposals) != 0 {
+		t.Fatalf("capacity blocked apply: %d", w.Code)
 	}
 }
 
 func TestMCPRejectsUnadmittedOperations(t *testing.T) {
 	g, s, backend := fixture(t)
 	for i := range 16 {
-		if _, err := g.submit(t.Context(), input(fmt.Sprintf("pending-%d", i), "fixture")); err != nil {
+		if _, err := g.submit(agentCtx(t, g), input(fmt.Sprintf("pending-%d", i), "fixture")); err != nil {
 			t.Fatal(err)
 		}
 	}

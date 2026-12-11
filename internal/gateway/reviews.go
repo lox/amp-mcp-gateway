@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"html/template"
 	"math"
@@ -14,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"ampcode.com/lox/amp-mcp-gateway/internal/browserauth"
 	"ampcode.com/lox/amp-mcp-gateway/internal/reviews"
 )
 
@@ -83,6 +85,9 @@ func reviewStats(j reviews.Job) any {
 			v.Outcome = "Passed"
 		case "failure":
 			v.Outcome, v.Class = "Blocking issues", "failed"
+			if j.Accepted != nil {
+				v.Outcome, v.Class = "Accepted", "neutral"
+			}
 		case "neutral":
 			v.Outcome, v.Class = "Advisory issues", "neutral"
 		}
@@ -232,9 +237,23 @@ func (g *Gateway) registerReviews(mux *http.ServeMux) {
 		switch r.PathValue("action") {
 		case "cancel":
 			err = g.Reviews.Cancel(r.Context(), r.PathValue("id"), r.PostForm.Get("acknowledge") == "on")
+			if errors.Is(err, reviews.ErrFinishing) {
+				message = "This review is already finishing and can no longer be stopped. Refresh to see its outcome."
+			}
 		case "close-check":
 			err = g.Reviews.CloseCheck(r.Context(), r.PathValue("id"))
 			message = "Could not close the GitHub check. It may already be closed or the repository is no longer approved; refresh to see its state."
+		case "accept":
+			// The name is published on GitHub; sign-in falls back to an email.
+			by := browserauth.User(r.Context()).Name
+			if by == "Signed in" || strings.Contains(by, "@") {
+				by = "the owner"
+			}
+			err = g.Reviews.Accept(r.Context(), r.PathValue("id"), by, r.PostForm.Get("reason"))
+			message = "Could not accept these findings. The pull request may have a newer commit; refresh to see its state."
+			if errors.Is(err, reviews.ErrReason) {
+				message = fmt.Sprintf("Give a reason of at most %d characters.", reviews.MaxReason)
+			}
 		case "rerun":
 			err = g.Reviews.Rerun(r.Context(), r.PathValue("id"), "browser:"+rand.Text(), r.PostForm.Get("acknowledge") == "on")
 		default:

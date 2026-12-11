@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	_ "embed"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,11 +12,70 @@ import (
 	"net/http"
 	"slices"
 	"strings"
+	"time"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/jsintegration"
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
 	"ampcode.com/lox/amp-mcp-gateway/internal/upstream"
 )
+
+//go:embed javascript.html
+var javascriptHTML string
+
+type javascriptProposalView struct {
+	Ticket, ID, Account, Origin, SecretRef, SecretName string
+	Replace                                            bool
+	Expires                                            time.Time
+}
+
+func (g *Gateway) javascriptPage(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if (id == "" && r.URL.Query().Get("new") == "1") || (id != "" && r.URL.Query().Get("replace") == "1") {
+		g.javascriptUploadPage(w, r, "")
+		return
+	}
+	data := map[string]any{"Section": "integrations", "JavaScriptPage": true}
+	if id != "" {
+		installation := g.connectionView(id)
+		if installation == nil || installation["JavaScript"] != true {
+			http.NotFound(w, r)
+			return
+		}
+		data["Installation"] = installation
+	} else {
+		var ids []string
+		var proposals []javascriptProposalView
+		g.mu.RLock()
+		for _, c := range g.cfg.Connections {
+			if c.JavaScript != nil {
+				ids = append(ids, c.ID)
+			}
+		}
+		revision, now := digest(g.catalogue()), time.Now()
+		for ticket, p := range g.integrationProposals {
+			if now.After(p.Expires) || p.Revision != revision {
+				continue
+			}
+			proposals = append(proposals, javascriptProposalView{
+				Ticket: ticket, ID: p.Bundle.ID, Account: p.Bundle.Account, Origin: p.Bundle.Origin,
+				SecretRef: p.SecretRef, SecretName: g.cfg.secret(p.SecretRef).Account,
+				Replace: p.Replace, Expires: p.Expires,
+			})
+		}
+		g.mu.RUnlock()
+		slices.Sort(ids)
+		slices.SortFunc(proposals, func(a, b javascriptProposalView) int { return a.Expires.Compare(b.Expires) })
+		var installations []map[string]any
+		for _, id := range ids {
+			if installation := g.connectionView(id); installation != nil && installation["JavaScript"] == true {
+				installations = append(installations, installation)
+			}
+		}
+		data["Installations"], data["Proposals"] = installations, proposals
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	g.render(w, r, data)
+}
 
 func (cfg Config) secret(id string) Integration {
 	for _, integration := range cfg.Integrations {
@@ -122,7 +182,7 @@ func javascriptGenerations(ctx context.Context, cfg *Config, previous []upstream
 		}
 		c.JavaScript.Generation = ""
 		fingerprint := c.JavaScriptBinding()
-		key := "javascript-installation:" + c.ID
+		key := store.JavaScriptInstallationKey(c.ID)
 		raw, err := s.LoadToken(ctx, key)
 		if err != nil {
 			return err
@@ -148,7 +208,7 @@ func javascriptGenerations(ctx context.Context, cfg *Config, previous []upstream
 	}
 	for _, c := range previous {
 		if c.JavaScript != nil && !installed[c.ID] {
-			if err := s.SaveToken(ctx, "javascript-installation:"+c.ID, []byte(`{}`)); err != nil {
+			if err := s.SaveToken(ctx, store.JavaScriptInstallationKey(c.ID), []byte(`{}`)); err != nil {
 				return err
 			}
 		}
@@ -242,44 +302,44 @@ func (g *Gateway) uploadJavaScript(w http.ResponseWriter, r *http.Request, m *up
 var errJavaScriptChanged = errors.New("integration changed or bundle ID does not match; reopen the replacement form or create a new proposal")
 
 // Caller holds g.mu. Uploads and agent proposals share validation and installation semantics.
-func (g *Gateway) javascriptCandidate(upload javascriptUpload, token, secretRef, id, revision string) (catalogue, error) {
+func (g *Gateway) javascriptCandidate(upload javascriptUpload, token, secretRef, id, revision string) (Catalogue, error) {
 	if !connectionID.MatchString(upload.ID) || len(upload.Account) > 200 {
-		return catalogue{}, errors.New("use a connection ID of 1–60 letters, numbers, dashes or underscores, and an account label up to 200 characters")
+		return Catalogue{}, errors.New("use a connection ID of 1–60 letters, numbers, dashes or underscores, and an account label up to 200 characters")
 	}
 	definition := &jsintegration.Definition{Origin: upload.Origin, Auth: upload.Auth, Source: upload.Source, Tools: upload.Tools, Generation: rand.Text()}
 	if err := definition.Validate(); err != nil {
-		return catalogue{}, errors.New("invalid JavaScript definition; check source size, HTTPS origin, tool schemas and exact HTTP grants")
+		return Catalogue{}, errors.New("invalid JavaScript definition; check source size, HTTPS origin, tool schemas and exact HTTP grants")
 	}
 	if err := upstream.ValidatePublicURL(upload.Origin); err != nil {
-		return catalogue{}, errors.New("use a public HTTPS API origin")
+		return Catalogue{}, errors.New("use a public HTTPS API origin")
 	}
 	if secretRef != "" && (token != "" || !connectionID.MatchString(secretRef)) {
-		return catalogue{}, errors.New("select a stored secret or enter a separate credential, not both")
+		return Catalogue{}, errors.New("select a stored secret or enter a separate credential, not both")
 	}
 	next := g.catalogue()
 	index := slices.IndexFunc(next.Connections, func(c upstream.Connection) bool { return c.ID == upload.ID })
 	if id != "" {
 		if id != upload.ID || index < 0 || !next.Connections[index].ManagedJavaScript || g.javascriptArtifact(id) != revision {
-			return catalogue{}, errJavaScriptChanged
+			return Catalogue{}, errJavaScriptChanged
 		}
 		if token == "" && secretRef == "" {
 			token = next.Connections[index].BearerToken
 			secretRef = next.Connections[index].SecretRef
 		}
-	} else if index >= 0 || slices.ContainsFunc(next.Integrations, func(i Integration) bool { return i.ID == upload.ID }) {
-		return catalogue{}, errors.New("that connection name is already in use")
+	} else if g.cfg.idInUse(upload.ID) {
+		return Catalogue{}, errors.New("that connection name is already in use")
 	}
 	if token != "" && !definition.ValidCredential(token) {
-		return catalogue{}, errors.New("Enter a valid API credential without line breaks, up to 16 KiB.")
+		return Catalogue{}, errors.New("Enter a valid API credential without line breaks, up to 16 KiB.")
 	}
 	connection := upstream.Connection{ID: upload.ID, Account: upload.Account, JavaScript: definition, ManagedJavaScript: true, SecretRef: secretRef, BearerToken: token}
 	if secretRef != "" {
 		if g.cfg.resolveJavaScriptSecret(connection).BearerToken == "" {
-			return catalogue{}, errors.New("select an available secret with a valid API credential of at most 16 KiB and no line breaks")
+			return Catalogue{}, errors.New("select an available secret with a valid API credential of at most 16 KiB and no line breaks")
 		}
 	}
 	if token == "" && secretRef == "" {
-		return catalogue{}, errors.New("select a stored secret or enter a separate credential")
+		return Catalogue{}, errors.New("select a stored secret or enter a separate credential")
 	}
 	if index < 0 {
 		next.Connections = append(next.Connections, connection)

@@ -26,6 +26,7 @@ import (
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/browserauth"
 	"ampcode.com/lox/amp-mcp-gateway/internal/fly"
+	"ampcode.com/lox/amp-mcp-gateway/internal/jsintegration"
 	"ampcode.com/lox/amp-mcp-gateway/internal/policy"
 	"ampcode.com/lox/amp-mcp-gateway/internal/reviews"
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
@@ -48,12 +49,7 @@ type Config struct {
 	AmpUserID                 string
 	AccountPage               bool `json:"-"`
 	Demo                      bool `json:"-"`
-	Connections               []upstream.Connection
-	Integrations              []Integration `json:",omitempty"`
-	Tools                     []Tool
-	ToolDefaults              map[string]string `json:",omitempty"`
-	PrivateConnections        map[string]bool   `json:",omitempty"`
-	DisabledConnections       map[string]bool   `json:",omitempty"`
+	Catalogue
 	// PendingApprovalMinutes is how long a submitted operation may wait for
 	// approval and dispatch; zero means 24 hours.
 	PendingApprovalMinutes int `json:",omitempty"`
@@ -104,9 +100,30 @@ func New(cfg Config, s *store.Store, b Backend) (*Gateway, error) {
 	if cfg.PendingApprovalMinutes < 0 || time.Duration(cfg.PendingApprovalMinutes)*time.Minute > maxApprovalLifetime {
 		return nil, errors.New("PendingApprovalMinutes must be between 0 (24 hours) and 10080 (7 days)")
 	}
+	c, err := compile(cfg)
+	if err != nil {
+		return nil, err
+	}
+	g := &Gateway{cfg: c.cfg, store: s, backend: b, tools: c.tools, schemas: c.schemas, bindings: c.bindings}
+	g.policyClient = policy.Client{Key: os.Getenv("TYPESAFE_API_KEY")}
+	return g, nil
+}
+
+// compiled is a validated catalogue: the configuration with generated
+// integration tools, and the active tools with effective policies, schemas and
+// binding digests.
+type compiled struct {
+	cfg      Config
+	tools    map[string]Tool
+	schemas  map[string]*jsonschema.Schema
+	bindings map[string]string
+}
+
+// compile validates cfg's catalogue. Its errors are safe to show the owner.
+func compile(cfg Config) (compiled, error) {
 	for _, connection := range cfg.Connections {
 		if connection.SecretRef != "" && (connection.JavaScript == nil || !connection.ManagedJavaScript || !connectionID.MatchString(connection.SecretRef) || connection.BearerToken != "" || connection.TokenEnv != "") {
-			return nil, errors.New("secret references require an owner-uploaded JavaScript installation without a separate credential")
+			return compiled{}, errors.New("secret references require an owner-uploaded JavaScript installation without a separate credential")
 		}
 	}
 	cfg.Integrations = slices.Clone(cfg.Integrations)
@@ -115,37 +132,37 @@ func New(cfg Config, s *store.Store, b Backend) (*Gateway, error) {
 	integrations := make(map[string]Integration, len(cfg.Integrations))
 	for i, integration := range cfg.Integrations {
 		if !connectionID.MatchString(integration.ID) {
-			return nil, errors.New("invalid integration ID")
+			return compiled{}, errors.New("invalid integration ID")
 		}
 		if integration.Provider != "fly" && integration.Provider != secretProvider {
-			return nil, errors.New("unsupported integration configuration")
+			return compiled{}, errors.New("unsupported integration configuration")
 		}
 		if integration.Provider == "fly" && integration.ID != flyIntegrationID {
-			return nil, errors.New("invalid Fly.io integration ID")
+			return compiled{}, errors.New("invalid Fly.io integration ID")
 		}
 		if integration.Provider == secretProvider && integration.ID == flyIntegrationID {
-			return nil, errors.New("reserved secret ID")
+			return compiled{}, errors.New("reserved secret ID")
 		}
 		if _, exists := integrations[integration.ID]; exists {
-			return nil, errors.New("duplicate integration ID")
+			return compiled{}, errors.New("duplicate integration ID")
 		}
 		for _, connection := range cfg.Connections {
 			if connection.ID == integration.ID {
-				return nil, errors.New("connection and integration IDs must be unique")
+				return compiled{}, errors.New("connection and integration IDs must be unique")
 			}
 		}
 		if integration.Provider == "fly" {
 			if err := fly.ValidateToken(integration.Credential); err != nil {
-				return nil, errors.New("invalid Fly.io integration credential")
+				return compiled{}, errors.New("invalid Fly.io integration credential")
 			}
 		} else if integration.Credential == "" || len(integration.Credential) > maxSecretBytes || integration.Account == "" || len(integration.Account) > 200 {
-			return nil, errors.New("invalid secret integration")
+			return compiled{}, errors.New("invalid secret integration")
 		}
 		if integration.Policy == "" {
 			integration.Policy = cfg.defaultPolicy(integration.ID)
 		}
 		if !validPolicy(integration.Policy) {
-			return nil, errors.New("invalid integration policy")
+			return compiled{}, errors.New("invalid integration policy")
 		}
 		cfg.Integrations[i] = integration
 		integrations[integration.ID] = integration
@@ -161,25 +178,22 @@ func New(cfg Config, s *store.Store, b Backend) (*Gateway, error) {
 		cfg.ToolDefaults[integration.ID] = integration.Policy
 		cfg.Tools = append(cfg.Tools, generated)
 	}
-	g := &Gateway{cfg: cfg, store: s, backend: b, tools: map[string]Tool{}, schemas: map[string]*jsonschema.Schema{}, bindings: map[string]string{}}
-	g.policyClient = policy.Client{Key: os.Getenv("TYPESAFE_API_KEY")}
+	g := compiled{tools: map[string]Tool{}, schemas: map[string]*jsonschema.Schema{}, bindings: map[string]string{}}
 	for _, policy := range cfg.ToolDefaults {
 		if !validPolicy(policy) {
-			return nil, errors.New("invalid connection default")
+			return compiled{}, errors.New("invalid connection default")
 		}
 	}
 	for _, t := range cfg.Tools {
 		if t.ID == "" || t.Name == "" || t.InputSchema == nil {
-			return nil, errors.New("tool ID, name and input schema required")
+			return compiled{}, errors.New("tool ID, name and input schema required")
 		}
 		if _, ok := g.tools[t.ID]; ok {
-			return nil, errors.New("duplicate tool ID")
+			return compiled{}, errors.New("duplicate tool ID")
 		}
-		if t.Policy == "" {
-			t.Policy = cfg.defaultPolicy(t.Connection)
-		}
+		t.Policy = cfg.effectivePolicy(t)
 		if !validPolicy(t.Policy) {
-			return nil, fmt.Errorf("invalid policy for %s", t.ID)
+			return compiled{}, fmt.Errorf("invalid policy for %s", t.ID)
 		}
 		var connection *upstream.Connection
 		for _, c := range cfg.Connections {
@@ -190,12 +204,12 @@ func New(cfg Config, s *store.Store, b Backend) (*Gateway, error) {
 		}
 		integration, native := integrations[t.Connection]
 		if connection == nil && !native {
-			return nil, fmt.Errorf("unknown connection for %s", t.ID)
+			return compiled{}, fmt.Errorf("unknown connection for %s", t.ID)
 		}
 		if native {
 			generated := integrationTool(integration, t.Policy)
 			if t.ID != generated.ID || t.Name != generated.Name {
-				return nil, errors.New("invalid native integration tool")
+				return compiled{}, errors.New("invalid native integration tool")
 			}
 		}
 		if connection != nil && connection.JavaScript != nil {
@@ -204,15 +218,11 @@ func New(cfg Config, s *store.Store, b Backend) (*Gateway, error) {
 				continue
 			} // Candidate code is unavailable until its metadata and credential are reviewed.
 		}
-		compiler := jsonschema.NewCompiler()
-		// Upstream schemas are untrusted: only references within this document are allowed.
-		compiler.UseLoader(jsonschema.SchemeURLLoader{})
-		if err := compiler.AddResource("schema.json", t.InputSchema); err != nil {
-			return nil, err
-		}
-		schema, err := compiler.Compile("schema.json")
+		schema, err := jsintegration.CompileLocalSchema(t.InputSchema)
 		if err != nil {
-			return nil, err
+			// Compiler detail can echo untrusted upstream $ref values, so name
+			// only the tool.
+			return compiled{}, fmt.Errorf("invalid input schema for %s; schemas must be valid and self-contained", t.ID)
 		}
 		g.schemas[t.ID] = schema
 		g.tools[t.ID] = t
@@ -222,6 +232,7 @@ func New(cfg Config, s *store.Store, b Backend) (*Gateway, error) {
 			g.bindings[t.ID] = digest([]any{t, connection, cfg.privateConnection(t.Connection), cfg.AmpUserID, os.Getenv(connection.TokenEnv)})
 		}
 	}
+	g.cfg = cfg
 	return g, nil
 }
 
@@ -361,9 +372,12 @@ func (g *Gateway) mcpHandler() http.Handler {
 		if err != nil {
 			return nil, nil, err
 		}
+		identity, err := g.agent(ctx)
+		if err != nil {
+			return nil, nil, err
+		}
 		g.mu.RLock()
 		defer g.mu.RUnlock()
-		identity, _ := ctx.Value(ampIdentityKey{}).(ampIdentity)
 		out := []Tool{}
 		for _, t := range g.tools {
 			if t.Policy == "deny" || g.cfg.disabledConnection(t.Connection) || !identity.allows(g.cfg.privateConnection(t.Connection)) || t.Artifact != g.javascriptArtifact(t.Connection) {
@@ -384,7 +398,7 @@ func (g *Gateway) mcpHandler() http.Handler {
 		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 		return nil, map[string]any{"tools": out}, nil
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "call_tools", Description: "Submit exactly one operation. Never resubmit with a new request_id after an ambiguous response. Pending writes need browser approval: give the user approval_url and a message to send back once they decide, then end your turn instead of polling get_operation for long. For short-lived credential results, ask them to resume right after approving and check redeem_by before redeeming."}, func(ctx context.Context, r *mcp.CallToolRequest, in callInput) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "call_tools", Description: "Submit exactly one operation. Never resubmit with a new request_id after an ambiguous response. Pending writes need browser approval: link the user to approval_url, ask them to reply once they decide, and end your turn instead of polling get_operation for long. Any reply means call get_operation with the same ID. For short-lived credential results, ask them to reply right after approving and check redeem_by before redeeming."}, func(ctx context.Context, r *mcp.CallToolRequest, in callInput) (*mcp.CallToolResult, any, error) {
 		// The SDK's generic decoding uses float64. Decode the original request
 		// again so exact approvals and upstream calls retain JSON number precision.
 		decoder := json.NewDecoder(bytes.NewReader(r.Params.Arguments))
@@ -414,12 +428,9 @@ var requestID = regexp.MustCompile(`^[a-zA-Z0-9_-]{8,100}$`)
 func (g *Gateway) submit(ctx context.Context, in callInput) (store.Operation, error) {
 	g.mu.RLock()
 	defer g.mu.RUnlock()
-	identity, _ := ctx.Value(ampIdentityKey{}).(ampIdentity)
-	if g.cfg.Demo && identity.UserID == "" {
-		identity = demoIdentity(g.cfg.AmpUserID)
-	}
-	if identity.UserID != g.cfg.AmpUserID || !ampThreadID.MatchString(identity.ThreadID) {
-		return store.Operation{}, errors.New("verified Amp identity required")
+	identity, err := g.agent(ctx)
+	if err != nil {
+		return store.Operation{}, err
 	}
 	if !requestID.MatchString(in.RequestID) || len(in.Calls) != 1 || len(in.ModelReported) > 200 {
 		return store.Operation{}, errors.New("supply an 8–100 character request_id and exactly one call")
@@ -484,11 +495,14 @@ func (g *Gateway) submit(ctx context.Context, in callInput) (store.Operation, er
 }
 
 func (g *Gateway) getOperation(ctx context.Context, id string) (store.Operation, error) {
+	identity, err := g.agent(ctx)
+	if err != nil {
+		return store.Operation{}, err
+	}
 	o, err := g.store.Get(ctx, id)
 	if err != nil {
-		return o, err
+		return store.Operation{}, err
 	}
-	identity, _ := ctx.Value(ampIdentityKey{}).(ampIdentity)
 	g.mu.RLock()
 	private := o.Private || g.cfg.privateConnection(o.Connection)
 	g.mu.RUnlock()
@@ -622,6 +636,11 @@ func (g *Gateway) UI(auth *browserauth.Auth, m *upstream.Manager) http.Handler {
 	g.registerReviews(mux)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/approvals", http.StatusSeeOther) })
 	mux.HandleFunc("GET /audit", g.audit)
+	if g.cfg.AccountPage {
+		mux.HandleFunc("GET /account", func(w http.ResponseWriter, r *http.Request) {
+			g.render(w, r, map[string]any{"Section": "account", "AmpID": g.cfg.AmpUserID})
+		})
+	}
 	mux.HandleFunc("GET /operations", func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Query().Get("view") == "all" {
 			http.Redirect(w, r, "/audit", http.StatusSeeOther)
@@ -781,13 +800,6 @@ func (g *Gateway) dashboard(w http.ResponseWriter, r *http.Request, m *upstream.
 		g.mu.RLock()
 		_, configured := g.integration(flyIntegrationID)
 		data["FlyConfigured"] = configured
-		var installations []map[string]string
-		for _, c := range g.cfg.Connections {
-			if c.ManagedJavaScript {
-				installations = append(installations, map[string]string{"ID": c.ID, "Account": c.Account})
-			}
-		}
-		data["JavaScriptInstallations"] = installations
 		g.mu.RUnlock()
 	}
 	if err != nil {
@@ -862,11 +874,6 @@ func (g *Gateway) operation(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	data := map[string]any{"Operation": o, "Title": name, "ResultBlocks": blocks, "RawResult": prettyJSON(o.Result), "Arguments": prettyJSON(args), "Events": events, "Next": next}
-	// An agent told to wait for this approval may have ended its turn; give the
-	// owner a fixed message to resume it. The ID is validated at submission.
-	if o.Status != "pending" && o.AmpThreadID != "" && slices.ContainsFunc(events, func(e store.Event) bool { return e.Kind == "pending" }) {
-		data["ContinuePrompt"] = "Gateway operation `" + o.ID + "` is no longer waiting for approval. Call get_operation with that ID, then continue."
-	}
 	attempts, err := g.store.HTTPAttempts(r.Context(), o.ID)
 	if err != nil {
 		http.Error(w, "HTTP journal unavailable", http.StatusServiceUnavailable)
@@ -942,6 +949,10 @@ func (g *Gateway) ampNames(r *http.Request, data map[string]any) browserauth.Amp
 	operations, _ := data["Operations"].([]store.OperationSummary)
 	for _, o := range operations {
 		projects, threads = append(projects, o.AmpProjectID), append(threads, o.AmpThreadID)
+	}
+	requests, _ := data["Requests"].([]store.AuditRequest)
+	for _, req := range requests {
+		projects, threads = append(projects, req.Operation.AmpProjectID), append(threads, req.Operation.AmpThreadID)
 	}
 	if op, _ := data["Operation"].(store.Operation); op.AmpThreadID != "" {
 		projects, threads = append(projects, op.AmpProjectID), append(threads, op.AmpThreadID)

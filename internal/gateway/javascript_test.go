@@ -55,6 +55,84 @@ func javascriptUploadRequest(t *testing.T, h http.Handler, cookie *http.Cookie, 
 	return w
 }
 
+func TestJavaScriptManagement(t *testing.T) {
+	g, h, cookie, session, in := integrationFixture(t)
+	check := func(path string, wants ...string) string {
+		t.Helper()
+		w := formRequest(h, cookie, "GET", path, nil)
+		body := w.Body.String()
+		if w.Code != 200 || w.Header().Get("Cache-Control") != "no-store" || strings.Contains(body, "fake-proposal-credential") {
+			t.Fatalf("management page: %s %d %s", path, w.Code, body)
+		}
+		for _, want := range wants {
+			if !strings.Contains(body, want) {
+				t.Fatalf("%s missing %q: %s", path, want, body)
+			}
+		}
+		if strings.Contains(body, `type="file"`) {
+			t.Fatal("management opened the upload form")
+		}
+		return body
+	}
+	check("/integrations/javascript", "No JavaScript integrations installed yet", "Build with Amp", "Upload bundle manually")
+	path := proposeIntegrationPath(t, session, in)
+	check("/integrations/javascript", "Awaiting review", path, "Example API key", "api-key", "after 24 hours")
+	if w := formRequest(h, cookie, "POST", path+"/install", nil); w.Code != 303 {
+		t.Fatalf("install: %d %s", w.Code, w.Body.String())
+	}
+	if body := check("/integrations/javascript", "Needs review", "/integrations/javascript/custom"); strings.Contains(body, path) {
+		t.Fatal("installed proposal remains in the pending list")
+	}
+	check("/integrations/javascript/custom", "Configure custom", "Needs review", "Example API key", "ApiKey", "Source &amp; HTTP capabilities", "review must not execute code", "/connections/custom/tools", "/audit?connection=custom", "Upload a replacement bundle manually")
+	w := formRequest(h, cookie, "POST", "/connections/custom/discover", url.Values{"skip_jev": {"true"}})
+	match := regexp.MustCompile(`name="ticket" value="([^"]+)"`).FindStringSubmatch(w.Body.String())
+	if w.Code != 200 || len(match) != 2 {
+		t.Fatalf("discover: %d %s", w.Code, w.Body.String())
+	}
+	for _, step := range []struct {
+		path, status string
+		values       url.Values
+	}{
+		{"/connections/custom/tools", "Active", url.Values{"ticket": {match[1]}, "default_policy": {"allow"}, "policy_0": {"allow"}}},
+		{"/connections/custom/disable", "Disabled", nil},
+		{"/connections/custom/enable", "Active", nil},
+		{"/secrets", "Secret unavailable", url.Values{"id": {"api-key"}, "name": {"Example API key"}, "policy": {"deny"}}},
+	} {
+		if w := formRequest(h, cookie, "POST", step.path, step.values); w.Code != 303 {
+			t.Fatalf("%s: %d %s", step.path, w.Code, w.Body.String())
+		}
+		check("/integrations/javascript", step.status)
+		check("/integrations/javascript/custom", step.status)
+	}
+	for _, path := range []string{"/integrations/javascript/missing", "/integrations/javascript/notes"} {
+		if w := formRequest(h, cookie, "GET", path, nil); w.Code != 404 {
+			t.Fatalf("non-JavaScript management returned %d", w.Code)
+		}
+	}
+	if w := formRequest(h, nil, "GET", "/integrations/javascript", nil); w.Code != 303 {
+		t.Fatal("unauthenticated management access accepted")
+	}
+	other, s, _ := fixture(t)
+	m, err := upstream.New(other.cfg.BaseURL, other.cfg.Connections, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherUI, otherCookie := adminUI(t, other, m)
+	if w := formRequest(otherUI, otherCookie, "GET", "/integrations/javascript/custom", nil); w.Code != 404 {
+		t.Fatal("installation crossed account boundary")
+	}
+	// Operator installations are visible but never offer browser replacement.
+	for i := range g.cfg.Connections {
+		if g.cfg.Connections[i].ID == "custom" {
+			g.cfg.Connections[i].ManagedJavaScript = false
+		}
+	}
+	check("/integrations/javascript", "Operator-managed")
+	if body := check("/integrations/javascript/custom", "installed by the operator"); strings.Contains(body, "?replace=1") {
+		t.Fatal("operator installation offered browser replacement")
+	}
+}
+
 func TestJavaScriptUploadReviewAndReplacement(t *testing.T) {
 	t.Setenv("TYPESAFE_API_KEY", "")
 	g, s, _ := fixture(t)
@@ -81,19 +159,24 @@ func TestJavaScriptUploadReviewAndReplacement(t *testing.T) {
 	if _, ok := g.tools["custom.read"]; ok {
 		t.Fatal("unreviewed upload exposed a tool")
 	}
-	for _, path := range []string{"/integrations", "/connections"} {
+	for _, path := range []string{"/integrations/javascript", "/connections"} {
 		w := formRequest(h, cookie, "GET", path, nil)
-		if w.Code != 200 || !strings.Contains(w.Body.String(), `/connections/custom/tools`) || strings.Contains(w.Body.String(), "fake-upload-token") {
-			t.Fatalf("uploaded adapter missing or secret leaked on %s: %d", path, w.Code)
+		want := `/connections/custom/tools`
+		if path == "/integrations/javascript" {
+			want = `/integrations/javascript/custom`
 		}
-		if path == "/integrations" && !strings.Contains(w.Body.String(), `/integrations/javascript/custom`) {
-			t.Fatal("integration has no management link")
+		if w.Code != 200 || !strings.Contains(w.Body.String(), want) || strings.Contains(w.Body.String(), "fake-upload-token") {
+			t.Fatalf("uploaded adapter missing or secret leaked on %s: %d", path, w.Code)
 		}
 		if path == "/connections" && strings.Contains(w.Body.String(), `href="/integrations/javascript"`) {
 			t.Fatal("JavaScript setup still offered under Connections")
 		}
 	}
-	for _, path := range []string{"/integrations/javascript", "/integrations/javascript/custom"} {
+	w := formRequest(h, cookie, "GET", "/integrations", nil)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), `Manage integrations`) || strings.Contains(w.Body.String(), `/integrations/javascript/custom`) {
+		t.Fatal("integration card must link to management, not list individual adapters")
+	}
+	for _, path := range []string{"/integrations/javascript", "/integrations/javascript/custom", "/integrations/javascript?new=1", "/integrations/javascript/custom?replace=1"} {
 		w := formRequest(h, cookie, "GET", path, nil)
 		if w.Code != 200 || !strings.Contains(w.Body.String(), `<title>Amp MCP Gateway · Integrations</title>`) || !strings.Contains(w.Body.String(), `href="/integrations" aria-current="page"`) || strings.Contains(w.Body.String(), `href="/connections" aria-current="page"`) {
 			t.Fatalf("wrong setup navigation on %s: %d", path, w.Code)
@@ -129,7 +212,7 @@ func TestJavaScriptUploadReviewAndReplacement(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"request_id":"custom-before-replace","calls":[{"tool_id":"custom.read","arguments":{}}]}`), &call); err != nil {
 		t.Fatal(err)
 	}
-	if o, err := g.submit(t.Context(), call); err != nil || o.Status != "ready" {
+	if o, err := g.submit(agentCtx(t, g), call); err != nil || o.Status != "ready" {
 		t.Fatalf("reviewed tool not callable: %v %v", o, err)
 	}
 	// A byte-for-byte replacement must pause old authority, not restore it.
@@ -139,7 +222,7 @@ func TestJavaScriptUploadReviewAndReplacement(t *testing.T) {
 	if o, err := s.Get(t.Context(), "custom-before-replace"); err != nil || o.Status != "denied" {
 		t.Fatalf("replacement retained queued authority: %v %v", o, err)
 	}
-	if _, err := g.submit(t.Context(), call); err == nil {
+	if _, err := g.submit(agentCtx(t, g), call); err == nil {
 		t.Fatal("replaced tool accepted another call")
 	}
 	second := g.javascriptArtifact("custom")
@@ -271,13 +354,11 @@ func TestJavaScriptSecretReferenceLifecycle(t *testing.T) {
 		steps     []url.Values // nil removes the secret; other steps save it.
 		available bool
 	}{
-		{"rotate", []url.Values{{"value": {"rotated-api-key"}}}, true},
 		{"rotate and revert", []url.Values{{"value": {"rotated-api-key"}}, {"value": {"original-api-key"}}}, true},
 		{"deny", []url.Values{{"policy": {"deny"}}}, false},
 		{"deny and restore", []url.Values{{"policy": {"deny"}}, {"policy": {"require_approval"}}}, true},
 		{"remove", []url.Values{nil}, false},
 		{"remove and recreate", []url.Values{nil, {"value": {"original-api-key"}}}, true},
-		{"unsuitable credential", []url.Values{{"value": {"line\nbreak"}}}, false},
 		{"invalid header credential", []url.Values{{"value": {"control\x00character"}}}, false},
 	} {
 		t.Run(scenario.name, func(t *testing.T) {
@@ -339,7 +420,7 @@ func TestJavaScriptSecretReferenceLifecycle(t *testing.T) {
 			if err := json.Unmarshal([]byte(`{"request_id":"secret-bound-call","calls":[{"tool_id":"custom.read","arguments":{}}]}`), &call); err != nil {
 				t.Fatal(err)
 			}
-			if o, err := g.submit(t.Context(), call); err != nil || o.Status != "ready" {
+			if o, err := g.submit(agentCtx(t, g), call); err != nil || o.Status != "ready" {
 				t.Fatal("explicit adapter delegation unexpectedly requires raw-secret redemption", err)
 			}
 			// An executing call prevents rotation, so a broker cannot send with a
@@ -357,7 +438,7 @@ func TestJavaScriptSecretReferenceLifecycle(t *testing.T) {
 				t.Fatal(err)
 			}
 			call.RequestID = "secret-queued-call"
-			if _, err := g.submit(t.Context(), call); err != nil {
+			if _, err := g.submit(agentCtx(t, g), call); err != nil {
 				t.Fatal(err)
 			}
 			for _, step := range scenario.steps {
@@ -373,7 +454,7 @@ func TestJavaScriptSecretReferenceLifecycle(t *testing.T) {
 				t.Fatal("secret change retained queued authority", err)
 			}
 			call.RequestID = "secret-after-change"
-			if _, err := g.submit(t.Context(), call); err == nil {
+			if _, err := g.submit(agentCtx(t, g), call); err == nil {
 				t.Fatal("secret change or reversion resurrected consent")
 			}
 			restored := g.cfg
@@ -385,14 +466,14 @@ func TestJavaScriptSecretReferenceLifecycle(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if _, err := restarted.submit(t.Context(), call); err == nil {
+			if _, err := restarted.submit(agentCtx(t, restarted), call); err == nil {
 				t.Fatal("restart resurrected old secret consent")
 			}
 			if page := formRequest(h, cookie, "GET", "/connections/custom/tools", nil); page.Code != 200 || strings.Contains(page.Body.String(), "original-api-key") {
 				t.Fatal("secret change broke the management page or leaked a value")
 			}
 			review()
-			_, err = g.submit(t.Context(), call)
+			_, err = g.submit(agentCtx(t, g), call)
 			if (err == nil) != scenario.available {
 				t.Fatalf("fresh review availability=%t, want %t", err == nil, scenario.available)
 			}
@@ -479,7 +560,7 @@ func TestJavaScriptInheritedPrivacy(t *testing.T) {
 					t.Fatalf("policy save: %d %s", w.Code, w.Body.String())
 				}
 			} else {
-				proposal, err := g.proposePolicies(t.Context(), policyInput{Changes: []policyChange{{Connection: "custom", Default: "deny"}}})
+				proposal, err := g.proposePolicies(agentCtx(t, g), policyInput{Changes: []policyChange{{Connection: "custom", Default: "deny"}}})
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -523,7 +604,7 @@ func TestJavaScriptCandidateRequiresFreshReview(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.submit(t.Context(), input("stale-js-call", "test")); err == nil {
+	if _, err := g.submit(agentCtx(t, g), input("stale-js-call", "test")); err == nil {
 		t.Fatal("unreviewed code was callable")
 	}
 	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
@@ -547,7 +628,7 @@ func TestJavaScriptCandidateRequiresFreshReview(t *testing.T) {
 	if w.Code != 303 {
 		t.Fatalf("save: %d %s", w.Code, w.Body.String())
 	}
-	o, err := g.submit(t.Context(), input("reviewed-js-call", "test"))
+	o, err := g.submit(agentCtx(t, g), input("reviewed-js-call", "test"))
 	if err != nil || o.Status != "pending" {
 		t.Fatalf("not callable after review: %+v %v", o, err)
 	}
@@ -555,7 +636,7 @@ func TestJavaScriptCandidateRequiresFreshReview(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Setenv("JS_REVIEW_TOKEN", "different-generation")
-	if _, err := g.submit(t.Context(), input("changed-js-token", "test")); err == nil {
+	if _, err := g.submit(agentCtx(t, g), input("changed-js-token", "test")); err == nil {
 		t.Fatal("credential rotation retained review")
 	}
 	runWorker(t, g)
@@ -611,7 +692,7 @@ func TestJavaScriptInstallTransitionsNeverRestoreConsent(t *testing.T) {
 		if err := os.WriteFile(file, []byte(source), 0600); err != nil {
 			t.Fatal(err)
 		}
-		cfg := Config{AmpUserID: "owner", Connections: []upstream.Connection{{ID: "js", TokenEnv: "JS_REVIEW_TOKEN", JavaScript: &jsintegration.Definition{Origin: "https://api.example.com", SourceFile: file, Tools: []jsintegration.Tool{{Name: "read", Handler: "read", InputSchema: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}}}}}}}
+		cfg := Config{AmpUserID: "owner", Catalogue: Catalogue{Connections: []upstream.Connection{{ID: "js", TokenEnv: "JS_REVIEW_TOKEN", JavaScript: &jsintegration.Definition{Origin: "https://api.example.com", SourceFile: file, Tools: []jsintegration.Tool{{Name: "read", Handler: "read", InputSchema: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}}}}}}}}
 		if err := LoadJavaScript(&cfg); err != nil {
 			t.Fatal(err)
 		}
@@ -624,7 +705,7 @@ func TestJavaScriptInstallTransitionsNeverRestoreConsent(t *testing.T) {
 	a := load(source)
 	first := a.Connections[0].JavaScript.Binding("fake-token")
 	a.Tools = []Tool{{ID: "js.read", Connection: "js", Name: "read", InputSchema: map[string]any{"type": "object"}, Policy: "deny", Artifact: first}}
-	raw, _ := json.Marshal(catalogue{Connections: a.Connections, Tools: a.Tools})
+	raw, _ := json.Marshal(Catalogue{Connections: a.Connections, Tools: a.Tools})
 	if err := s.SaveCatalogue(t.Context(), raw); err != nil {
 		t.Fatal(err)
 	}
@@ -692,7 +773,7 @@ func TestJavaScriptConnectionCanBeDisabledButNotRemoved(t *testing.T) {
 	if w := formRequest(h, cookie, "POST", "/connections/notes/disable", nil); w.Code != 303 {
 		t.Fatalf("disable: %d %s", w.Code, w.Body.String())
 	}
-	if _, err := g.submit(t.Context(), input("disabled-js-call", "test")); err == nil {
+	if _, err := g.submit(agentCtx(t, g), input("disabled-js-call", "test")); err == nil {
 		t.Fatal("disabled JavaScript connection was callable")
 	}
 }

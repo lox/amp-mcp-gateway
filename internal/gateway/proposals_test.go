@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"ampcode.com/lox/amp-mcp-gateway/internal/jsintegration"
 	"ampcode.com/lox/amp-mcp-gateway/internal/upstream"
 )
 
@@ -92,7 +93,7 @@ func TestPolicyProposalBoundaries(t *testing.T) {
 				t.Fatal(err)
 			}
 			h, cookie := adminUI(t, g, m)
-			result, err := g.proposePolicies(t.Context(), policyInput{Changes: []policyChange{{Connection: "notes", Tools: map[string]string{"notes.write": "allow"}}}})
+			result, err := g.proposePolicies(agentCtx(t, g), policyInput{Changes: []policyChange{{Connection: "notes", Tools: map[string]string{"notes.write": "allow"}}}})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -155,12 +156,11 @@ func TestPolicyProposalValidationAndAttribution(t *testing.T) {
 		{{Connection: "notes", Default: "allow"}, {Connection: "notes", Default: "deny"}},
 		{{Connection: "notes"}},
 	} {
-		if _, err := g.proposePolicies(t.Context(), policyInput{Changes: changes}); err == nil {
+		if _, err := g.proposePolicies(agentCtx(t, g), policyInput{Changes: changes}); err == nil {
 			t.Fatalf("accepted invalid batch: %v", changes)
 		}
 	}
 	g.cfg.AmpUserID = "verified-user"
-	g.cfg.Demo = false
 	input := policyInput{Changes: []policyChange{{Connection: "notes", Tools: map[string]string{"notes.write": "inherit"}}}}
 	if _, err := g.proposePolicies(t.Context(), input); err == nil {
 		t.Fatal("missing identity accepted")
@@ -189,7 +189,7 @@ func TestPolicyProposalRunningAndQueuedOperations(t *testing.T) {
 		t.Fatal(err)
 	}
 	h, cookie := adminUI(t, g, m)
-	o, err := g.submit(t.Context(), input("running-policy-test", "running"))
+	o, err := g.submit(agentCtx(t, g), input("running-policy-test", "running"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -200,11 +200,11 @@ func TestPolicyProposalRunningAndQueuedOperations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	queued, err := g.submit(t.Context(), input("queued-policy-test", "pending"))
+	queued, err := g.submit(agentCtx(t, g), input("queued-policy-test", "pending"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	result, err := g.proposePolicies(t.Context(), policyInput{Changes: []policyChange{{Connection: "notes", Default: "allow"}}})
+	result, err := g.proposePolicies(agentCtx(t, g), policyInput{Changes: []policyChange{{Connection: "notes", Default: "allow"}}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -238,18 +238,18 @@ func TestPolicyProposalCapacity(t *testing.T) {
 	g, _, _ := fixture(t)
 	in := policyInput{Changes: []policyChange{{Connection: "notes", Default: "allow"}}}
 	for range 32 {
-		if _, err := g.proposePolicies(t.Context(), in); err != nil {
+		if _, err := g.proposePolicies(agentCtx(t, g), in); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if _, err := g.proposePolicies(t.Context(), in); err == nil {
+	if _, err := g.proposePolicies(agentCtx(t, g), in); err == nil {
 		t.Fatal("unbounded proposals")
 	}
 	for ticket, p := range g.proposals {
 		p.Expires = time.Now().Add(-time.Second)
 		g.proposals[ticket] = p
 	}
-	if _, err := g.proposePolicies(t.Context(), in); err != nil || len(g.proposals) != 1 {
+	if _, err := g.proposePolicies(agentCtx(t, g), in); err != nil || len(g.proposals) != 1 {
 		t.Fatal("expired capacity not reclaimed", err)
 	}
 }
@@ -260,7 +260,7 @@ func TestCatalogueSaveConsumesPolicyProposals(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := g.proposePolicies(t.Context(), policyInput{Changes: []policyChange{{Connection: "notes", Default: "allow"}}}); err != nil {
+	if _, err := g.proposePolicies(agentCtx(t, g), policyInput{Changes: []policyChange{{Connection: "notes", Default: "allow"}}}); err != nil {
 		t.Fatal(err)
 	}
 	g.mu.Lock()
@@ -268,5 +268,81 @@ func TestCatalogueSaveConsumesPolicyProposals(t *testing.T) {
 	g.mu.Unlock()
 	if err != nil || len(g.proposals) != 0 {
 		t.Fatal("identical save resurrects old proposals", err)
+	}
+}
+
+func TestPolicyProposalShowsInactiveToolsEffectivePolicy(t *testing.T) {
+	g, s, b := fixture(t)
+	g.cfg.AmpUserID = "verified-user"
+	definition := &jsintegration.Definition{Origin: "https://api.example.com", Source: `export function write(a) {return a}`, Tools: []jsintegration.Tool{{Name: "write", Handler: "write", Description: "Write", InputSchema: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}}}}
+	g.cfg.Connections = []upstream.Connection{{ID: "notes", BearerToken: "fake-token", JavaScript: definition}}
+	g.cfg.ToolDefaults = map[string]string{"notes": "deny"}
+	// The tool's reviewed artifact no longer matches, so it is inactive and absent from g.tools.
+	g.cfg.Tools = []Tool{{ID: "notes.write", Connection: "notes", Name: "write", Description: "Write", InputSchema: definition.Tools[0].InputSchema, Artifact: "stale"}}
+	var err error
+	if g, err = New(g.cfg, s, b); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := g.tools["notes.write"]; ok {
+		t.Fatal("fixture tool is active")
+	}
+	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, cookie := adminUI(t, g, m)
+	ctx := withAmpIdentity(t.Context(), ampIdentity{UserID: "verified-user", ThreadID: "T-01a0b6d8-e50f-7723-941c-60bca63723ba"})
+	result, err := g.proposePolicies(ctx, policyInput{Changes: []policyChange{{Connection: "notes", Default: "allow", Tools: map[string]string{"notes.write": "require_approval"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(result.ReviewURL)
+	w := formRequest(h, cookie, "GET", u.Path, nil)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "<strong>Block → Require approval</strong>") {
+		t.Fatalf("inactive tool's effective change not shown: %d %s", w.Code, w.Body.String())
+	}
+}
+
+func TestPolicyProposalMatchesToolsByConnection(t *testing.T) {
+	g, s, b := fixture(t)
+	g.cfg.AmpUserID = "verified-user"
+	definition := &jsintegration.Definition{Origin: "https://api.example.com", Source: `export function write(a) {return a}`, Tools: []jsintegration.Tool{{Name: "write", Handler: "write", Description: "Write", InputSchema: map[string]any{"type": "object"}, OutputSchema: map[string]any{"type": "object"}}}}
+	g.cfg.Connections = append(g.cfg.Connections, upstream.Connection{ID: "js", BearerToken: "fake-token", JavaScript: definition})
+	// An inactive JavaScript tool saved first shares an ID with the active
+	// notes tool, which is blocked.
+	inactive := Tool{ID: "notes.write", Connection: "js", Name: "write", Description: "Write", InputSchema: definition.Tools[0].InputSchema, Policy: "require_approval", Artifact: "stale"}
+	g.cfg.Tools[0].Policy = "deny"
+	g.cfg.Tools = append([]Tool{inactive}, g.cfg.Tools...)
+	var err error
+	if g, err = New(g.cfg, s, b); err != nil {
+		t.Fatal(err)
+	}
+	if g.tools["notes.write"].Connection != "notes" {
+		t.Fatal("fixture: the notes tool is not the active one")
+	}
+	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, cookie := adminUI(t, g, m)
+	ctx := withAmpIdentity(t.Context(), ampIdentity{UserID: "verified-user", ThreadID: "T-01a0b6d8-e50f-7723-941c-60bca63723ba"})
+	result, err := g.proposePolicies(ctx, policyInput{Changes: []policyChange{{Connection: "notes", Tools: map[string]string{"notes.write": "allow"}}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	u, _ := url.Parse(result.ReviewURL)
+	if w := formRequest(h, cookie, "GET", u.Path, nil); w.Code != 200 || !strings.Contains(w.Body.String(), "<strong>Block → Allow</strong>") {
+		t.Fatalf("permission increase not shown: %d %s", w.Code, w.Body.String())
+	}
+	if w := formRequest(h, cookie, "POST", u.Path+"/apply", nil); w.Code != 303 {
+		t.Fatalf("apply: %d %s", w.Code, w.Body.String())
+	}
+	for _, tool := range g.cfg.Tools {
+		if tool.ID == "notes.write" && tool.Connection == "js" && tool.Policy != "require_approval" {
+			t.Fatalf("other connection's tool changed to %s", tool.Policy)
+		}
+		if tool.ID == "notes.write" && tool.Connection == "notes" && tool.Policy != "allow" {
+			t.Fatalf("proposed tool not applied: %s", tool.Policy)
+		}
 	}
 }

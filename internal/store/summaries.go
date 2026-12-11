@@ -38,11 +38,6 @@ func (s *Store) saveSummary(ctx context.Context, tx *sql.Tx, o OperationSummary)
 	return err
 }
 
-// List returns the most recent metadata without reading arguments or results.
-func (s *Store) List(ctx context.Context) ([]OperationSummary, error) {
-	return s.ListStatus(ctx, "")
-}
-
 // ConnectionCall is the latest dispatched outcome for one connection.
 type ConnectionCall struct {
 	Status string

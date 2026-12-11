@@ -292,7 +292,7 @@ func TestHTTPAttemptRollbackProtectionSurvivesRewrites(t *testing.T) {
 		t.Fatal(err)
 	}
 	checkLegacy(false)
-	if err := s.SaveCatalogueProtecting(t.Context(), []byte(`{}`), map[string]bool{"notes": true}); err != nil {
+	if err := s.SaveCatalogueProtectingWithSecrets(t.Context(), []byte(`{}`), map[string]bool{"notes": true}, nil); err != nil {
 		t.Fatal(err)
 	}
 	checkLegacy(false)

@@ -77,11 +77,11 @@ func TestLedgerEvents(t *testing.T) {
 		}
 	}
 	next() // Every connection refreshes current state, including after missed events.
-	if _, err := g.submit(t.Context(), input("event-request", "private-value")); err != nil {
+	if _, err := g.submit(agentCtx(t, g), input("event-request", "private-value")); err != nil {
 		t.Fatal(err)
 	}
 	next()
-	if _, err := g.submit(t.Context(), input("event-request", "private-value")); err != nil {
+	if _, err := g.submit(agentCtx(t, g), input("event-request", "private-value")); err != nil {
 		t.Fatal(err)
 	}
 	select {

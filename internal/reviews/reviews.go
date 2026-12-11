@@ -21,8 +21,6 @@ import (
 	"golang.org/x/sync/semaphore"
 )
 
-const configKey = "reviews/config/v1"
-
 var (
 	namePattern   = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$`)
 	shaPattern    = regexp.MustCompile(`^[0-9a-f]{40}$`)
@@ -100,14 +98,22 @@ type Job struct {
 	Attempts                              int
 	Created, Completed, CleanupAt         int64
 	// Started is the first claim (Unix nanoseconds), separating queue time
-	// from run time. Restart requeues keep it; reruns reset it.
-	Started int64
+	// from run time. Restart requeues keep it; reruns reset it. Attempted is
+	// the latest claim, from which recovery counts the job timeout.
+	Started, Attempted int64
+	// Stopped records that an owner stop or the job timeout ended an
+	// attempt whose Amp outcome is unknown: recovery stops its threads and
+	// closes the check rather than publishing a late answer.
+	Stopped bool `json:",omitempty"`
 	// Previous is the PR's latest successful review when this job was queued,
 	// so the prompt can focus on what changed since. Reruns review in full.
 	Previous *Previous `json:",omitempty"`
 	Result   *Result
 	// Escalation is set when a second reviewer ran after the first.
-	Escalation                        *Escalation `json:",omitempty"`
+	Escalation *Escalation `json:",omitempty"`
+	// Accepted is set when the owner accepted a blocking review's findings,
+	// which passed its check for this head only.
+	Accepted                          *Acceptance `json:",omitempty"`
 	Conclusion                        string
 	Omitted                           int
 	FailOn, Visibility, PromptVersion string
@@ -136,6 +142,18 @@ type Escalation struct {
 	Error    string   `json:",omitempty"`
 }
 
+// MaxReason caps an acceptance reason in characters; the form matches it.
+const MaxReason = 200
+
+// ErrReason rejects an acceptance without a reason of at most MaxReason characters.
+var ErrReason = errors.New("accepting findings needs a reason")
+
+// Acceptance names who accepted a review's blocking findings and why.
+type Acceptance struct {
+	By, Reason string
+	At         int64
+}
+
 // Previous holds an earlier review's head and published findings.
 type Previous struct {
 	HeadSHA  string
@@ -161,19 +179,31 @@ func decode(r store.ReviewRecord) (Job, error) {
 	return j, err
 }
 
+// accountReviews is how many reviews one account runs at once, regardless of
+// its App count. With three host slots it leaves one for another account or an
+// early second reviewer.
+const accountReviews = 2
+
 // Service is isolated to one immutable Amp user and encrypted account store.
-// Each service can hold only one execution slot, regardless of its App count.
 type Service struct {
-	mu           sync.Mutex
-	owner        string
-	store        *store.Store
-	config       Configuration
-	pending      pendingState
-	amp          Executor
-	github       *GitHub
-	slots        *semaphore.Weighted
-	activeID     string
-	activeCancel context.CancelFunc
+	mu      sync.Mutex
+	owner   string
+	store   *store.Store
+	config  Configuration
+	pending pendingState
+	amp     Executor
+	github  *GitHub
+	slots   *semaphore.Weighted
+	// active holds running reviews by job ID; at most one per pull request.
+	active map[string]activeReview
+}
+
+// activeReview's cancel is an explicit stop: owner cancellation, revoked
+// configuration or a superseded PR. Shutdown and timeout lack its cause. It is
+// nil once the review is finishing, when a stop can no longer apply.
+type activeReview struct {
+	pull   string
+	cancel context.CancelFunc
 }
 
 // New loads an account's configuration and fences interrupted workers. The
@@ -182,11 +212,11 @@ func New(ctx context.Context, owner string, st *store.Store, amp Executor, githu
 	if owner == "" || amp == nil || github == nil || slots == nil {
 		return nil, errors.New("reviews requires an owner and execution backends")
 	}
-	s := &Service{owner: owner, store: st, amp: amp, github: github, slots: slots}
+	s := &Service{owner: owner, store: st, amp: amp, github: github, slots: slots, active: map[string]activeReview{}}
 	if err := st.InitReviews(ctx); err != nil {
 		return nil, err
 	}
-	b, err := st.LoadToken(ctx, configKey)
+	b, err := st.LoadToken(ctx, store.KeyReviewsConfig)
 	if err != nil {
 		return nil, err
 	}
@@ -194,7 +224,7 @@ func New(ctx context.Context, owner string, st *store.Store, amp Executor, githu
 	if err != nil {
 		return nil, errors.New("invalid reviews configuration")
 	}
-	if b, err = st.LoadToken(ctx, pendingKey); err != nil {
+	if b, err = st.LoadToken(ctx, store.KeyReviewsPending); err != nil {
 		return nil, err
 	}
 	if s.pending, err = readPending(b); err != nil {
@@ -373,7 +403,7 @@ func (s *Service) rerun(ctx context.Context, id, delivery string, ack bool, chec
 			return err
 		}
 	}
-	j.ID, j.CheckID, j.Threads, j.Result, j.Attempts, j.Error, j.Phase, j.Conclusion, j.Completed, j.CleanupAt, j.Started, j.Previous, j.Escalation = "", 0, nil, nil, 0, "", "", "", 0, 0, 0, nil, nil
+	j.ID, j.CheckID, j.Threads, j.Result, j.Attempts, j.Error, j.Phase, j.Conclusion, j.Completed, j.CleanupAt, j.Started, j.Attempted, j.Stopped, j.Previous, j.Escalation, j.Accepted = "", 0, nil, nil, 0, "", "", "", 0, 0, 0, 0, false, nil, nil, nil
 	j.Delivery, j.Event = delivery, "check_run.rerequested"
 	return s.enqueue(ctx, a, j, false)
 }

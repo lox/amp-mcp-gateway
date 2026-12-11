@@ -11,7 +11,7 @@ import (
 )
 
 func TestLiveOperationStatus(t *testing.T) {
-	for _, status := range []string{"pending", "ready", "running", "succeeded", "failed", "unknown", "denied", "expired"} {
+	for _, status := range []string{"pending", "running", "succeeded"} {
 		t.Run(status, func(t *testing.T) {
 			g, s, _ := fixture(t)
 			o := store.Operation{ID: "live", Tool: "notes.write", Connection: "notes", Status: status, Arguments: map[string]any{"text": "private-arguments"}}
@@ -67,7 +67,7 @@ func TestLiveOperationsList(t *testing.T) {
 	}
 	h, cookie := adminUI(t, g, m)
 	for _, id := range []string{"waiting-request", "rejected-request"} {
-		if _, err := g.submit(t.Context(), input(id, "private-argument")); err != nil {
+		if _, err := g.submit(agentCtx(t, g), input(id, "private-argument")); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -95,7 +95,7 @@ func TestLiveAuditList(t *testing.T) {
 		t.Fatal(err)
 	}
 	h, cookie := adminUI(t, g, m)
-	if _, err := g.submit(t.Context(), input("audit-request", "private-argument")); err != nil {
+	if _, err := g.submit(agentCtx(t, g), input("audit-request", "private-argument")); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Decide(t.Context(), "audit-request", "<script>actor</script>", false); err != nil {

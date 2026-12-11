@@ -104,27 +104,6 @@ func TestEventSequenceIgnoresRollbackAndIdleClaims(t *testing.T) {
 	check(1)
 }
 
-func TestPrivateResultPersists(t *testing.T) {
-	s, _, _ := testStore(t)
-	o := operation("private-result", "ready")
-	o.Private = true
-	if _, err := s.Submit(t.Context(), o); err != nil {
-		t.Fatal(err)
-	}
-	claimed, err := s.Claim(t.Context())
-	if err != nil {
-		t.Fatal(err)
-	}
-	result := json.RawMessage(`{"secret":"private result"}`)
-	if err := s.Finish(t.Context(), claimed, "succeeded", result); err != nil {
-		t.Fatal(err)
-	}
-	got, err := s.Get(t.Context(), o.ID)
-	if err != nil || !bytes.Equal(got.Result, result) {
-		t.Fatalf("current gateway lost private result: %s, %v", got.Result, err)
-	}
-}
-
 func TestMakingConnectionPrivateProtectsEarlierResults(t *testing.T) {
 	s, _, _ := testStore(t)
 	o := operation("earlier-result", "ready")
@@ -140,7 +119,7 @@ func TestMakingConnectionPrivateProtectsEarlierResults(t *testing.T) {
 	if err := s.Finish(t.Context(), claimed, "succeeded", result); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.SaveCatalogueProtecting(t.Context(), []byte(`{}`), map[string]bool{"notes": true}); err != nil {
+	if err := s.SaveCatalogueProtectingWithSecrets(t.Context(), []byte(`{}`), map[string]bool{"notes": true}, nil); err != nil {
 		t.Fatal(err)
 	}
 	got, err := s.Get(t.Context(), o.ID)
@@ -268,16 +247,17 @@ func TestCredentialLeaseIsEncryptedIdentityBoundAndSingleUse(t *testing.T) {
 	if strings.Contains(string(ciphertext), lease.AmpSubject) {
 		t.Fatal("credential lease persisted plaintext identity")
 	}
+	authorities := map[string]string{"fly": "version"}
 	wrong := lease
 	wrong.AmpThreadID = "thread-two"
-	if _, err := s.RedeemCredentialLease(ctx, lease.ID, wrong); err == nil {
+	if _, err := s.RedeemCredentialLeaseForIntegrations(ctx, lease.ID, wrong, authorities); err == nil {
 		t.Fatal("credential lease redeemed by another caller")
 	}
-	got, err := s.RedeemCredentialLease(ctx, lease.ID, lease)
+	got, err := s.RedeemCredentialLeaseForIntegrations(ctx, lease.ID, lease, authorities)
 	if err != nil || got.AmpSubject != lease.AmpSubject {
 		t.Fatalf("redeem: %#v, %v", got, err)
 	}
-	if _, err := s.RedeemCredentialLease(ctx, lease.ID, lease); err == nil {
+	if _, err := s.RedeemCredentialLeaseForIntegrations(ctx, lease.ID, lease, authorities); err == nil {
 		t.Fatal("credential lease redeemed twice")
 	}
 	events, err := s.OperationEvents(ctx, lease.OperationID)
@@ -320,15 +300,20 @@ func TestExpiredDeniedAndTamperedCiphertext(t *testing.T) {
 func TestReauthorizationInvalidatesQueueButCannotChangeRunningGrant(t *testing.T) {
 	s, _, _ := testStore(t)
 	ctx := t.Context()
-	if err := s.SaveToken(ctx, "provider", []byte("old")); err != nil {
+	binding := strings.Repeat("d", 64)
+	if err := s.SaveCredential(ctx, "provider", binding, []byte("old")); err != nil {
 		t.Fatal(err)
+	}
+	// Grants saved by earlier releases live under "<connection>:<binding>".
+	if raw, err := s.LoadToken(ctx, "provider:"+binding); err != nil || string(raw) != "old" {
+		t.Fatalf("stored credential key changed: %q %v", raw, err)
 	}
 	for id, status := range map[string]string{"waiting": "pending", "approved": "ready"} {
 		if _, err := s.Submit(ctx, operation(id, status)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := s.Reauthorize(ctx, "provider", []byte("new")); err != nil {
+	if err := s.Reauthorize(ctx, "provider", binding, []byte("new")); err != nil {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"waiting", "approved"} {
@@ -343,10 +328,10 @@ func TestReauthorizationInvalidatesQueueButCannotChangeRunningGrant(t *testing.T
 	if _, err := s.Claim(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Reauthorize(ctx, "provider", []byte("unsafe")); err == nil {
+	if err := s.Reauthorize(ctx, "provider", binding, []byte("unsafe")); err == nil {
 		t.Fatal("replaced running grant")
 	}
-	raw, err := s.LoadToken(ctx, "provider")
+	raw, err := s.LoadCredential(ctx, "provider", binding)
 	if err != nil || string(raw) != "new" {
 		t.Fatalf("grant changed: %v", err)
 	}

@@ -84,11 +84,11 @@ func (g *Gateway) integration(id string) (Integration, bool) {
 }
 
 func (g *Gateway) registerIntegrations(mux *http.ServeMux, m *upstream.Manager) {
-	mux.HandleFunc("GET /integrations/javascript", func(w http.ResponseWriter, r *http.Request) { g.javascriptUploadPage(w, r, "") })
+	mux.HandleFunc("GET /integrations/javascript", g.javascriptPage)
 	mux.HandleFunc("GET /integration-proposals/{ticket}", g.reviewIntegration)
 	mux.HandleFunc("POST /integration-proposals/{ticket}/{decision}", func(w http.ResponseWriter, r *http.Request) { g.decideIntegration(w, r, m) })
 	mux.HandleFunc("POST /integrations/javascript", func(w http.ResponseWriter, r *http.Request) { g.uploadJavaScript(w, r, m) })
-	mux.HandleFunc("GET /integrations/javascript/{id}", func(w http.ResponseWriter, r *http.Request) { g.javascriptUploadPage(w, r, "") })
+	mux.HandleFunc("GET /integrations/javascript/{id}", g.javascriptPage)
 	mux.HandleFunc("POST /integrations/javascript/{id}", func(w http.ResponseWriter, r *http.Request) { g.uploadJavaScript(w, r, m) })
 	mux.HandleFunc("GET /integrations/fly", g.flyIntegrationPage)
 	mux.HandleFunc("POST /integrations/fly", func(w http.ResponseWriter, r *http.Request) { g.saveFlyIntegration(w, r, m) })
@@ -168,17 +168,10 @@ func (g *Gateway) saveSecret(w http.ResponseWriter, r *http.Request, m *upstream
 	}
 	g.mu.Lock()
 	existing, configured := g.integration(id)
-	if configured && existing.Provider != secretProvider {
+	if g.cfg.idInUse(id) && (!configured || existing.Provider != secretProvider) {
 		g.mu.Unlock()
-		fail("That ID is already used by another integration.")
+		fail("That ID is already used by a connection or integration.")
 		return
-	}
-	for _, connection := range g.cfg.Connections {
-		if connection.ID == id {
-			g.mu.Unlock()
-			fail("That ID is already used by a connection.")
-			return
-		}
 	}
 	if credential == "" && configured {
 		credential = existing.Credential
@@ -262,6 +255,11 @@ func (g *Gateway) saveFlyIntegration(w http.ResponseWriter, r *http.Request, m *
 	g.mu.Lock()
 	existing, configuredNow := g.integration(flyIntegrationID)
 	configured = configuredNow
+	if !configured && g.cfg.idInUse(flyIntegrationID) {
+		g.mu.Unlock()
+		fail("A connection already uses the ID fly; rename or remove it first.")
+		return
+	}
 	if credential == "" && configured {
 		credential = existing.Credential
 	}
@@ -365,7 +363,12 @@ type operationContext struct {
 }
 
 func (g *Gateway) redeemLease(w http.ResponseWriter, r *http.Request) {
-	identity, _ := r.Context().Value(ampIdentityKey{}).(ampIdentity)
+	identity, err := g.agent(r.Context())
+	if err != nil {
+		w.Header().Set("WWW-Authenticate", "Bearer")
+		http.Error(w, "unauthorized", http.StatusUnauthorized)
+		return
+	}
 	caller := store.CredentialLease{
 		AmpSubject: identity.Subject, AmpUserID: identity.UserID, AmpWorkspaceID: identity.WorkspaceID,
 		AmpProjectID: identity.ProjectID, AmpThreadID: identity.ThreadID,

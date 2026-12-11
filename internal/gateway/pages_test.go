@@ -17,10 +17,9 @@ func TestFocusedPages(t *testing.T) {
 	h, cookie := adminUI(t, g, m)
 	for _, tc := range []struct{ path, want, absent string }{
 		{"/approvals", "Nothing needs your approval", "Add MCP"},
-		{"/integrations", "Fly.io", "Nothing needs your approval"},
+		{"/integrations", "Reviews", "Chrome"},
 		{"/integrations/fly", "Connect Fly.io", "Nothing needs your approval"},
 		{"/connections", "Add MCP", "Nothing needs your approval"},
-		{"/integrations", "Reviews", "Chrome"},
 		{"/connections/notes/settings", "Connection settings", "Default permission for tools"},
 		{"/connections/notes/tools", "Default permission for tools", "Connection settings"},
 		{"/audit", "No matching requests", "Add MCP"},
@@ -55,11 +54,11 @@ func TestFocusedPages(t *testing.T) {
 		t.Fatal("missing connection did not return 404")
 	}
 
-	first, err := g.submit(t.Context(), input("first-request", "first-private-argument"))
+	first, err := g.submit(agentCtx(t, g), input("first-request", "first-private-argument"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := g.submit(t.Context(), input("second-request", "second-private-argument"))
+	second, err := g.submit(agentCtx(t, g), input("second-request", "second-private-argument"))
 	if err != nil {
 		t.Fatal(err)
 	}

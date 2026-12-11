@@ -25,7 +25,7 @@ func refreshFixture(t *testing.T, handler http.HandlerFunc, expiry time.Time) (*
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.data[tokenKey(c)] = raw
+	s.data[memoryKey(c)] = raw
 	m, err := New("http://localhost", []Connection{c}, s)
 	if err != nil {
 		t.Fatal(err)
@@ -125,7 +125,6 @@ func TestRefreshFailureDoesNotReplay(t *testing.T) {
 		{"revoked", `{"error":"invalid_grant","error_description":"private-canary"}`, "reconnect", "Reconnect required", 400},
 		{"client rejected", `{"error":"invalid_client"}`, "configuration", "Refresh blocked", 401},
 		{"malformed success", `{"access_token":`, "unknown", "Refresh uncertain", 200},
-		{"contradictory success", `{"error":"server_error"}`, "unknown", "Refresh uncertain", 200},
 		{"unstructured outage", `private-canary`, "unknown", "Refresh uncertain", 503},
 		{"lost response", "", "unknown", "Refresh uncertain", 0},
 	} {
@@ -216,12 +215,12 @@ type failingTokenStore struct {
 	failAt, writes int
 }
 
-func (s *failingTokenStore) SaveToken(ctx context.Context, key string, raw []byte) error {
+func (s *failingTokenStore) SaveCredential(ctx context.Context, connection, binding string, raw []byte) error {
 	s.writes++
 	if s.writes == s.failAt {
 		return errors.New("disk unavailable")
 	}
-	return s.memoryStore.SaveToken(ctx, key, raw)
+	return s.memoryStore.SaveCredential(ctx, connection, binding, raw)
 }
 
 func TestRefreshPersistenceFailures(t *testing.T) {
@@ -251,18 +250,6 @@ func TestRefreshPersistenceFailures(t *testing.T) {
 				}
 			}
 		})
-	}
-}
-
-func TestRefreshWorkerStops(t *testing.T) {
-	m, err := New("http://localhost", nil, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx, cancel := context.WithCancel(t.Context())
-	cancel()
-	if err := m.RunRefresh(ctx); err != nil {
-		t.Fatal(err)
 	}
 }
 

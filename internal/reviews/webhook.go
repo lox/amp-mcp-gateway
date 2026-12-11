@@ -1,11 +1,13 @@
 package reviews
 
 import (
+	"context"
 	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"slices"
@@ -78,6 +80,10 @@ func (s *Service) Webhook(w http.ResponseWriter, r *http.Request) {
 			ExternalID string `json:"external_id"`
 			App        struct{ ID int64 }
 		} `json:"check_run"`
+		Suite struct {
+			ID  int64
+			App struct{ ID int64 }
+		} `json:"check_suite"`
 	}
 	if json.Unmarshal(body, &event) != nil {
 		http.Error(w, "invalid webhook JSON", 400)
@@ -117,19 +123,20 @@ func (s *Service) Webhook(w http.ResponseWriter, r *http.Request) {
 		// a subsequently reopened PR or a newer head based on arrival order.
 	case "check_run":
 		if event.Action == "rerequested" && event.Check.App.ID == a.AppID {
-			old, getErr := s.get(r.Context(), event.Check.ExternalID)
-			if getErr != nil {
-				// The TypeScript service used numeric IDs. Prefix imported IDs
-				// with this authenticated App, never search another tenant/App.
-				if id, e := strconv.ParseInt(event.Check.ExternalID, 10, 64); e == nil && id > 0 {
-					old, getErr = s.get(r.Context(), "legacy-"+a.ID+"-"+strconv.FormatInt(id, 10))
-				}
-			}
+			old, getErr := s.checkJob(r.Context(), a, event.Check.ExternalID)
 			if getErr != nil || old.RepositoryID != event.Repository.ID || old.Repository != strings.ToLower(event.Repository.FullName) {
 				http.Error(w, "check is not owned by this integration", 403)
 				return
 			}
 			err = s.rerun(r.Context(), old.ID, delivery, false, event.Check.ID, a.ID)
+		}
+	case "check_suite":
+		// "Re-run all checks" reruns this App's suite rather than one check:
+		// rerun the latest review of each pull request with a check in the
+		// suite. The suite's own checks name them, even for forks, whose
+		// suites list no pull requests.
+		if event.Action == "rerequested" && event.Suite.App.ID == a.AppID {
+			err = s.rerunSuite(r.Context(), a, event.Repository.FullName, event.Repository.ID, event.Suite.ID, delivery)
 		}
 	}
 	if err != nil && !errors.Is(err, store.ErrReviewConflict) {
@@ -137,4 +144,78 @@ func (s *Service) Webhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusAccepted)
+}
+
+// checkJob finds the review a check names. The TypeScript service used
+// numeric IDs: prefix imported IDs with this authenticated App, never
+// searching another tenant or App.
+func (s *Service) checkJob(ctx context.Context, a App, external string) (Job, error) {
+	j, err := s.get(ctx, external)
+	if err != nil {
+		if id, e := strconv.ParseInt(external, 10, 64); e == nil && id > 0 {
+			j, err = s.get(ctx, "legacy-"+a.ID+"-"+strconv.FormatInt(id, 10))
+		}
+	}
+	return j, err
+}
+
+// rerunSuite is called with s.mu held. It releases the lock while it reads
+// the suite from GitHub, so slow requests never block the account's worker
+// or owner actions, then revalidates the integration before enqueueing.
+func (s *Service) rerunSuite(ctx context.Context, a App, repository string, repositoryID, suite int64, delivery string) error {
+	s.mu.Unlock()
+	checks, err := s.suiteChecks(ctx, a, repository, suite)
+	s.mu.Lock()
+	if err != nil {
+		return err
+	}
+	if current, ok := s.config.resolve(a.ID, a.InstallationID, repository); !ok || current.binding() != a.binding() {
+		return errors.New("review configuration changed")
+	}
+	latest := map[int]Job{}
+	for _, check := range checks {
+		j, err := s.checkJob(ctx, a, check.ExternalID)
+		if err != nil || check.App.ID != a.AppID || j.App != a.ID || j.CheckID != check.ID || j.RepositoryID != repositoryID {
+			continue
+		}
+		if old, ok := latest[j.Number]; !ok || j.Created > old.Created {
+			latest[j.Number] = j
+		}
+	}
+	for number, j := range latest {
+		// One delivery can rerun several pull requests; each keeps its own
+		// idempotency key so a redelivery reruns none twice.
+		// A redelivery finds already-queued reruns; only other errors count.
+		if e := s.rerun(ctx, j.ID, fmt.Sprintf("%s/%d", delivery, number), false, j.CheckID, a.ID); !errors.Is(e, store.ErrReviewConflict) {
+			err = errors.Join(err, e)
+		}
+	}
+	return err
+}
+
+// suiteChecks lists every check run in a suite, or fails rather than return
+// a partial list.
+func (s *Service) suiteChecks(ctx context.Context, a App, repository string, suite int64) ([]checkRun, error) {
+	gh, err := s.github.session(ctx, a, repository)
+	if err != nil {
+		return nil, err
+	}
+	var checks []checkRun
+	// An eleventh page is read only to confirm the tenth was the last.
+	for page := 1; page <= 11; page++ {
+		var response struct {
+			Checks []checkRun `json:"check_runs"`
+		}
+		if err := gh.request(ctx, "GET", fmt.Sprintf("/check-suites/%d/check-runs?filter=all&per_page=100&page=%d", suite, page), nil, &response); err != nil {
+			return nil, err
+		}
+		if page == 11 && len(response.Checks) > 0 {
+			break
+		}
+		checks = append(checks, response.Checks...)
+		if len(response.Checks) < 100 {
+			return checks, nil
+		}
+	}
+	return nil, errors.New("check suite has more than 1,000 check runs")
 }

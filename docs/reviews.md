@@ -87,6 +87,8 @@ credentials are retained even when no installation currently selects them.
    installation is rejected on save. Explicitly enable the desired rows; new rows
    start disabled. The mapped project must contain that repository, grant the execution
    account access and allow fetching the exact PR commits, including fork heads.
+   Each review confirms the project exists for the execution key before launching;
+   if it does not, the review fails with that message instead of pausing the account.
 4. Install [pinned-models.js](reviews/pinned-models.js) in the execution account's
    **User or Workspace Plugins repository** (once, not additionally in each
    project). Replace the legacy all-purpose plugin with this production-only
@@ -161,8 +163,10 @@ operator control.
 
 Size the host for the native CLI and its plugin subprocesses as well as the Go
 gateway, even though review inference runs in remote orbs. The deployment baseline
-is in [`fly.toml`](../fly.toml); a 256 MiB host is insufficient for the measured
-single-review footprint. Check memory headroom before adding concurrent accounts.
+is in [`fly.toml`](../fly.toml). One review's CLI processes measured about 213 MiB
+(about 255 MiB at their peaks) and the gateway with its sidecars about 80 MiB, so
+the 1 GB host runs three at once, about 850 MiB at peak: three host slots. Raise
+the slot count only with the host's memory.
 
 ## Lifecycle and operational limits
 
@@ -188,7 +192,10 @@ exact values; a dash means no reported usage, not zero. Refresh to update.
   non-draft PRs. `closed` and `converted_to_draft` are accepted; the live GitHub
   state check cancels closed/draft work, so delayed events cannot cancel a reopened
   PR. Other actions do not launch reviews. Delivery IDs deduplicate; an active or unknown head cannot
-  be enqueued again. Explicit reruns use stored base/head SHAs and PR text, while
+  be enqueued again. GitHub's **Re-run** on the Amp Review check and **Re-run all
+  checks** (a `check_suite` rerequest) both rerun the head's latest review; the
+  suite's own checks name its PRs, so fork PRs rerun too.
+  Explicit reruns use stored base/head SHAs and PR text, while
   reauthorising against current mappings/settings. Superseded heads do not execute.
 - A new head on a PR that already has a successful review is an incremental
   re-review: the job freezes that review's head and published findings, and the
@@ -196,11 +203,14 @@ exact values; a dash means no reported usage, not zero. Refresh to update.
   earlier finding and the complete set of findings for the PR. A force-push or
   rebase that drops the earlier head falls back to a full review. Explicit reruns
   always review the whole PR.
-- Persist and atomically claim before dispatch. One active review per gateway
-  account, four host slots with FIFO waiters, at most 100 queued/running jobs and
-  ten Apps per account. Each App supports twenty installations, each with at most
-  one hundred repository rows; an account stores at most twenty execution keys.
-  Apps and installations in one account share its slot. No replicas: the
+- Persist and atomically claim before dispatch. Two active reviews per gateway
+  account, oldest queued first, and never two for one pull request: a newer head
+  waits until its running review notices it is superseded and stops. Three host
+  slots with FIFO waiters leave one for another account or an early second
+  reviewer. At most 100 queued/running jobs and ten Apps per account. Each App
+  supports twenty installations, each with at most one hundred repository rows;
+  an account stores at most twenty execution keys. Apps and installations in one
+  account share its two active reviews. No replicas: the
   gateway's existing process/volume lock remains required.
 - Live PR state is checked before launch, every ten seconds during execution and
   before publication. Exact base/head comparisons select changed right-side lines.
@@ -221,7 +231,9 @@ exact values; a dash means no reported usage, not zero. Refresh to update.
   Amp result can continue the known thread, at most twice within the job timeout.
   Malformed/truncated streams or uncertain launches remain `unknown`. Cancellation
   signals the CLI; if remote cancellation cannot be confirmed, the outcome also
-  remains unknown. Any unknown outcome pauses new executions for that account,
+  remains unknown, marked stopped: recovery archives its threads and closes the
+  check as cancelled without publishing any late answer. A job timeout is handled
+  the same way, except that a saved first review can still publish alone. Any unknown outcome pauses new executions for that account,
   without occupying a host execution slot; other accounts keep running. Inspect
   GitHub and stop the external execution before acknowledging a rerun, or choose
   **Resolve without re-running** (also available when paused). Resolve records the
@@ -230,16 +242,37 @@ exact values; a dash means no reported usage, not zero. Refresh to update.
   use **Close GitHub check** on the failed or cancelled review: it reads the check
   and, only if GitHub still shows it in progress, closes it as cancelled without
   findings.
-- Restart marks interrupted work unknown. Recovery can requeue pre-dispatch work,
+- To merge despite blocking findings, use **Accept findings** on that review with
+  a short reason. It works only while the PR is still at the reviewed head: it
+  turns the check `neutral`, which passes a required check, and its title and
+  summary name who accepted the findings and why. The findings stay annotated on
+  their lines. A new commit gets a normal review, which must be accepted again if
+  it still blocks, and a rerun starts unaccepted. Only the integration's owner
+  can accept, as with reruns. The acceptance is saved before GitHub is updated;
+  if GitHub's answer is lost, the gateway reads the check back and never resends.
+- A restart, such as a deploy, or a lost stream leaves interrupted work unknown
+  rather than cancelling it. Recovery can requeue pre-dispatch work,
   discover an already-created check, or confirm a completed publication by its
   App, external ID, SHA and conclusion. It never guesses that an uncertain launch
   failed. SIGTERM detaches the pinned CLI from an orb thread, which keeps running
-  remotely, so a PR merged mid-review usually leaves an unknown review. Once its
-  PR is closed, draft or superseded, recovery archives each recorded thread that
+  remotely. While the PR is still current, recovery waits for the recorded threads
+  to stop (archiving them once the latest attempt's job timeout has passed), then publishes the
+  first reviewer's final answer from `amp threads export` like a live review; a
+  thread that ended without valid review JSON fails the job and closes its check.
+  Once a PR is closed, draft or superseded instead, recovery archives each recorded thread that
   is still working, which stops its executor. When `amp threads export` then shows
   each thread idle, recovery closes its still-open check as cancelled (no findings)
-  and the account resumes, normally within two maintenance passes. Other persistently unknown jobs, including
-  those on still-open PRs, need the owner; their threads are not silently archived.
+  and the account resumes, normally within two maintenance passes. A launch
+  that ended before Amp named its first reviewer's thread is looked up by its unique thread
+  title (`Review owner/repo#N · <job>`, with ` · second` for the second reviewer)
+  in the execution account's thread list,
+  a minute after the launch ended (or after recovery first sees a crashed one),
+  reading up to ten pages. Found threads are recorded by reviewer and handled as above;
+  a second reviewer's answer is never published as the first. When the
+  list reaches back past the launch and has no first reviewer's thread, no review ran: the
+  job fails, its check closes as a failure and the account resumes. Other
+  persistently unknown jobs, such as an uncertain check creation or publication,
+  need the owner.
   Check creation recovery is bounded to 1,000 checks for the commit.
 - A failed finalization database write stops the worker and propagates through
   the gateway's supervised process. After storage is healthy, restart recovery
@@ -251,7 +284,7 @@ exact values; a dash means no reported usage, not zero. Refresh to update.
   require a GitHub redelivery or a new PR event. Dependency errors leave the next
   pass to retry reads rather than manufacturing a successful review.
 - A published review archives its threads and reads their usage straight after
-  publication, before the account's next review starts, so its orb stops billing;
+  publication, before releasing its execution slot, so its orb stops billing;
   other outcomes wait for cleanup because their remote thread may still be working.
   Cleanup then processes up to twenty terminal records per minute. Successful archival
   and usage capture are persisted separately; failed archival retries on later

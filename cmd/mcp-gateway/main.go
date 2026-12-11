@@ -31,7 +31,9 @@ import (
 	"golang.org/x/sync/semaphore"
 )
 
-var reviewSlots = semaphore.NewWeighted(4)
+// Each review runs a native CLI of about 255 MiB at peak beside a gateway of
+// about 80 MiB, so three fit the 1 GB host in fly.toml with headroom.
+var reviewSlots = semaphore.NewWeighted(3)
 
 func main() {
 	if err := run(); err != nil {
@@ -317,7 +319,6 @@ func newAccount(ctx context.Context, config accountConfig, authCfg browserauth.C
 func sharedAccountHandler(auth *browserauth.Auth, registry *accountRegistry) http.Handler {
 	mux := http.NewServeMux()
 	auth.Register(mux)
-	mux.Handle("GET /account", auth.Require(http.HandlerFunc(registry.account)))
 	mux.Handle("/mcp", http.HandlerFunc(registry.workload))
 	mux.Handle("POST /leases/{id}", http.HandlerFunc(registry.workload))
 	mux.HandleFunc("POST /webhooks/reviews/{owner}/{app}", registry.reviewWebhook)

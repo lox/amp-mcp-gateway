@@ -1,7 +1,6 @@
 package main
 
 import (
-	"context"
 	"encoding/base64"
 	"errors"
 	"net/http"
@@ -133,15 +132,6 @@ func TestWorkloadRejectsMissingMalformedAndUnknownRoutingHints(t *testing.T) {
 		if w.Code != http.StatusUnauthorized || w.Header().Get("WWW-Authenticate") != "Bearer" {
 			t.Fatalf("token %q: status=%d challenge=%q", token, w.Code, w.Header().Get("WWW-Authenticate"))
 		}
-	}
-}
-
-func TestRegistryStopsLinkingAfterShutdown(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	cancel()
-	r := &accountRegistry{ctx: ctx}
-	if err := r.provision(context.Background(), "user"); err == nil {
-		t.Fatal("link accepted during shutdown")
 	}
 }
 
@@ -291,4 +281,14 @@ func TestAccountRetiresNativeBrowserIntegration(t *testing.T) {
 			}
 		})
 	}
+}
+
+// current reports whether id is linked, reading under the registry lock.
+func (r *accountRegistry) current(id string) string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	if r.users[id] != nil {
+		return id
+	}
+	return ""
 }

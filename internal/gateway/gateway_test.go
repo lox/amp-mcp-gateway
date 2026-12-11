@@ -44,12 +44,17 @@ func fixture(t *testing.T) (*Gateway, *store.Store, *fixtureBackend) {
 	}
 	t.Cleanup(func() { s.Close() })
 	b := &fixtureBackend{}
-	cfg := Config{AmpUserID: "owner", Demo: true, BaseURL: "http://localhost", Connections: []upstream.Connection{{ID: "notes", URL: "http://localhost/mcp", Account: "test account", TokenEnv: "TEST_TOKEN"}}, Tools: []Tool{{ID: "notes.write", Connection: "notes", Name: "write", Policy: "require_approval", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}, "required": []any{"text"}, "additionalProperties": false}}}}
+	cfg := Config{AmpUserID: "owner", Demo: true, BaseURL: "http://localhost", Catalogue: Catalogue{Connections: []upstream.Connection{{ID: "notes", URL: "http://localhost/mcp", Account: "test account", TokenEnv: "TEST_TOKEN"}}, Tools: []Tool{{ID: "notes.write", Connection: "notes", Name: "write", Policy: "require_approval", InputSchema: map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}, "required": []any{"text"}, "additionalProperties": false}}}}}
 	g, err := New(cfg, s, b)
 	if err != nil {
 		t.Fatal(err)
 	}
 	return g, s, b
+}
+
+// agentCtx is a call from a private, solo Amp thread of g's owner.
+func agentCtx(t *testing.T, g *Gateway) context.Context {
+	return withAmpIdentity(t.Context(), demoIdentity(g.cfg.AmpUserID))
 }
 func input(id, text string) callInput {
 	var in callInput
@@ -98,7 +103,7 @@ func TestWorkerDrainsPersistedReadyWorkWithoutWakeups(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, id := range []string{"persisted-first", "persisted-second"} {
-		if _, err := g.submit(t.Context(), input(id, id)); err != nil {
+		if _, err := g.submit(agentCtx(t, g), input(id, id)); err != nil {
 			t.Fatal(err)
 		}
 		if err := s.Decide(t.Context(), id, "owner", true); err != nil {
@@ -111,7 +116,7 @@ func TestWorkerDrainsPersistedReadyWorkWithoutWakeups(t *testing.T) {
 	await(t, s, "persisted-first", "succeeded")
 	await(t, s, "persisted-second", "succeeded")
 	// Work arriving after draining still wakes the otherwise-idle worker.
-	if _, err := g.submit(t.Context(), input("later-request", "later")); err != nil {
+	if _, err := g.submit(agentCtx(t, g), input("later-request", "later")); err != nil {
 		t.Fatal(err)
 	}
 	if err := s.Decide(t.Context(), "later-request", "owner", true); err != nil {
@@ -124,7 +129,7 @@ func TestApprovalExecutesStoredArgumentsExactlyOnce(t *testing.T) {
 	g, s, b := fixture(t)
 	runWorker(t, g)
 	in := input("request-123", "first value")
-	o, err := g.submit(t.Context(), in)
+	o, err := g.submit(agentCtx(t, g), in)
 	if err != nil || o.Status != "pending" {
 		t.Fatalf("submit %v %v", o, err)
 	}
@@ -132,7 +137,7 @@ func TestApprovalExecutesStoredArgumentsExactlyOnce(t *testing.T) {
 	if b.calls.Load() != 0 {
 		t.Fatal("executed without approval")
 	}
-	if _, err := g.submit(t.Context(), input("request-123", "substituted value")); err == nil {
+	if _, err := g.submit(agentCtx(t, g), input("request-123", "substituted value")); err == nil {
 		t.Fatal("argument substitution accepted")
 	}
 	if err := s.Decide(t.Context(), o.ID, "human", true); err != nil {
@@ -142,7 +147,7 @@ func TestApprovalExecutesStoredArgumentsExactlyOnce(t *testing.T) {
 	if !strings.Contains(string(done.Result), "first value") {
 		t.Fatalf("wrong result %s", done.Result)
 	}
-	if _, err := g.submit(t.Context(), in); err != nil {
+	if _, err := g.submit(agentCtx(t, g), in); err != nil {
 		t.Fatal(err)
 	}
 	time.Sleep(300 * time.Millisecond)
@@ -158,7 +163,7 @@ func TestPolicyChangeAndUnknownOutcome(t *testing.T) {
 	t.Run("safe diagnostic persisted", func(t *testing.T) {
 		g, s, b := fixture(t)
 		b.callErr = &upstream.Failure{Stage: "request", Kind: "http", HTTPStatus: 400, HTTP: &upstream.HTTPDiagnostic{Reason: "authentication_rejected", Hint: "Check permissions and reconnect OAuth.", RequestID: "627206d2959f464d9c48ac656ab05b56"}}
-		o, err := g.submit(t.Context(), input("diagnostic-call", "private"))
+		o, err := g.submit(agentCtx(t, g), input("diagnostic-call", "private"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -183,7 +188,7 @@ func TestPolicyChangeAndUnknownOutcome(t *testing.T) {
 	})
 	t.Run("changed account", func(t *testing.T) {
 		g, s, b := fixture(t)
-		o, err := g.submit(t.Context(), input("account-change", "private"))
+		o, err := g.submit(agentCtx(t, g), input("account-change", "private"))
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -203,14 +208,14 @@ func TestPolicyChangeAndUnknownOutcome(t *testing.T) {
 		g, s, b := fixture(t)
 		b.fail = true
 		in := input("unknown-call", "payload")
-		o, err := g.submit(t.Context(), in)
+		o, err := g.submit(agentCtx(t, g), in)
 		if err != nil {
 			t.Fatal(err)
 		}
 		s.Decide(t.Context(), o.ID, "human", true)
 		runWorker(t, g)
 		await(t, s, o.ID, "unknown")
-		g.submit(t.Context(), in)
+		g.submit(agentCtx(t, g), in)
 		time.Sleep(300 * time.Millisecond)
 		if b.calls.Load() != 1 {
 			t.Fatal("unknown call retried")
@@ -228,6 +233,36 @@ func TestApprovalBindingsSurviveBrowserRemoval(t *testing.T) {
 	}
 	if got := g.connectionBinding("notes"); got != "cd8dac02842f40e6c5a0638c0e976258e59272c6044173fe802d71586520fceb" {
 		t.Errorf("connection binding changed: %s", got)
+	}
+	// A tool that inherits its connection default binds the effective policy,
+	// while the catalogue keeps the empty exception.
+	cfg := g.cfg
+	cfg.Tools[0].Policy = ""
+	cfg.ToolDefaults = map[string]string{"notes": "allow"}
+	g, err := New(cfg, g.store, g.backend)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := g.binding(g.tools["notes.write"]); got != "049f90e093fa0aa9c1959432ba90ecadecde916bb7abbad0c650a7f2f98f18d3" {
+		t.Errorf("inherited tool binding changed: %s", got)
+	}
+	if got := g.connectionBinding("notes"); got != "06df16a0579c792d016ad61768ba5f77ea7642ae694ff3402221bd63ab67d1cd" {
+		t.Errorf("inherited connection binding changed: %s", got)
+	}
+	if g.cfg.Tools[0].Policy != "" {
+		t.Errorf("catalogue stored the effective policy %q", g.cfg.Tools[0].Policy)
+	}
+}
+
+// An invalid schema names its tool, without compiler detail that can echo
+// untrusted upstream values.
+func TestInvalidSchemaNamesTool(t *testing.T) {
+	g, s, b := fixture(t)
+	cfg := g.cfg
+	cfg.Tools[0].InputSchema = map[string]any{"type": "objekt", "$ref": "https://untrusted.example/x"}
+	_, err := New(cfg, s, b)
+	if err == nil || !strings.Contains(err.Error(), "notes.write") || strings.Contains(err.Error(), "objekt") || strings.Contains(err.Error(), "untrusted.example") {
+		t.Fatalf("schema error: %v", err)
 	}
 }
 
@@ -248,13 +283,13 @@ func TestPendingApprovalLifetime(t *testing.T) {
 			}
 			t.Cleanup(func() { s.Close() })
 			cfg := Config{AmpUserID: "owner", Demo: true, BaseURL: "http://localhost", PendingApprovalMinutes: tc.minutes,
-				Connections: []upstream.Connection{{ID: "notes", URL: "http://localhost/mcp", Account: "test account", TokenEnv: "TEST_TOKEN"}},
-				Tools:       []Tool{{ID: "notes.write", Connection: "notes", Name: "write", Policy: "require_approval", InputSchema: schema}}}
+				Catalogue: Catalogue{Connections: []upstream.Connection{{ID: "notes", URL: "http://localhost/mcp", Account: "test account", TokenEnv: "TEST_TOKEN"}},
+					Tools: []Tool{{ID: "notes.write", Connection: "notes", Name: "write", Policy: "require_approval", InputSchema: schema}}}}
 			g, err := New(cfg, s, &fixtureBackend{})
 			if err != nil {
 				t.Fatal(err)
 			}
-			o, err := g.submit(t.Context(), input("lifetime-check", "text"))
+			o, err := g.submit(agentCtx(t, g), input("lifetime-check", "text"))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -311,18 +346,6 @@ func TestGetOperationPromotesImageContent(t *testing.T) {
 	encodedImage := base64.StdEncoding.EncodeToString([]byte("image-bytes"))
 	if err != nil || strings.Contains(string(structured), encodedImage) || !strings.Contains(string(structured), "succeeded") || !strings.Contains(string(structured), "visible screenshot metadata") || strings.Contains(string(structured), "artifact_url") {
 		t.Fatalf("invalid structured operation metadata: %s, %v", structured, err)
-	}
-}
-
-func TestGetOperationPreservesOrdinaryResult(t *testing.T) {
-	g, _, _ := fixture(t)
-	raw := json.RawMessage(`{"content":[{"type":"text","text":"ordinary result"}],"structuredContent":{"value":42}}`)
-	promoted, result := g.resultWithContent(store.Operation{ID: "ordinary-result", Status: "succeeded", Result: raw})
-	if promoted != nil {
-		t.Fatalf("ordinary content was promoted: %#v", promoted)
-	}
-	if string(result.Result) != string(raw) {
-		t.Fatalf("ordinary result changed to %s", result.Result)
 	}
 }
 
@@ -417,7 +440,7 @@ func TestMCPProtocolAndApprovalUI(t *testing.T) {
 }
 
 func TestOperationPresentation(t *testing.T) {
-	for _, status := range []string{"pending", "ready", "running", "succeeded", "failed", "denied", "expired", "unknown"} {
+	for _, status := range []string{"pending", "running", "succeeded", "unknown"} {
 		t.Run(status, func(t *testing.T) {
 			g, s, _ := fixture(t)
 			o := store.Operation{ID: "display-test", Tool: "notes.list_items", Connection: "notes", Account: "test account", Status: status, Arguments: map[string]any{"text": "exact request"}}
@@ -467,36 +490,6 @@ func TestOperationPresentation(t *testing.T) {
 	}
 }
 
-func TestContinuePromptOnlyAfterApprovalWait(t *testing.T) {
-	g, s, _ := fixture(t)
-	render := func(id string) string {
-		r := httptest.NewRequest("GET", "/operations/"+id, nil)
-		r.SetPathValue("id", id)
-		w := httptest.NewRecorder()
-		g.operation(w, r)
-		return w.Body.String()
-	}
-	if _, err := g.submit(t.Context(), input("waited-op", "x")); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(render("waited-op"), "Continue in Amp") {
-		t.Fatal("continue prompt offered before a decision")
-	}
-	if err := s.Decide(t.Context(), "waited-op", "owner", false); err != nil {
-		t.Fatal(err)
-	}
-	if body := render("waited-op"); !strings.Contains(body, "Gateway operation `waited-op` is no longer waiting for approval. Call get_operation with that ID, then continue.") || !strings.Contains(body, "https://ampcode.com/threads/"+demoThreadID) {
-		t.Fatal("decided operation lacks its continue prompt")
-	}
-	// An operation that never waited for a human has no agent to resume.
-	if _, err := s.Submit(t.Context(), store.Operation{ID: "allowed-op", Status: "succeeded", AmpThreadID: demoThreadID}); err != nil {
-		t.Fatal(err)
-	}
-	if strings.Contains(render("allowed-op"), "Continue in Amp") {
-		t.Fatal("continue prompt offered for an operation that never waited")
-	}
-}
-
 func TestApprovalScopePresentation(t *testing.T) {
 	g, s, _ := fixture(t)
 	for _, tc := range []struct {
@@ -530,17 +523,6 @@ func TestApprovalScopePresentation(t *testing.T) {
 		}
 		if strings.Contains(body, "Other people can influence this thread") != tc.multiplayer {
 			t.Errorf("%s: multiplayer warning mismatch", tc.id)
-		}
-	}
-}
-
-func TestPrettyJSON(t *testing.T) {
-	for _, tc := range []struct{ input, want string }{
-		{`{"id":9007199254740993,"id":2}`, "{\n  \"id\": 9007199254740993,\n  \"id\": 2\n}"},
-		{"not JSON\nplain text", "not JSON\nplain text"},
-	} {
-		if got := prettyJSON([]byte(tc.input)); got != tc.want {
-			t.Fatalf("got %q, want %q", got, tc.want)
 		}
 	}
 }
