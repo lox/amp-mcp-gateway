@@ -1,11 +1,13 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"ampcode.com/lox/amp-mcp-gateway/internal/browserauth"
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
 	"ampcode.com/lox/amp-mcp-gateway/internal/upstream"
 )
@@ -14,7 +16,7 @@ func TestLiveOperationStatus(t *testing.T) {
 	for _, status := range []string{"pending", "running", "succeeded"} {
 		t.Run(status, func(t *testing.T) {
 			g, s, _ := fixture(t)
-			o := store.Operation{ID: "live", Tool: "notes.write", Connection: "notes", Status: status, Arguments: map[string]any{"text": "private-arguments"}}
+			o := store.Operation{ID: "live", Tool: "notes.write", Connection: "notes", Status: status, Arguments: map[string]any{"text": "private-arguments"}, AmpThreadID: "T-01a0b6d8-e50f-7723-941c-60bca63723ba"}
 			if status == "succeeded" || status == "failed" {
 				o.Result = json.RawMessage(`{"content":[{"type":"text","text":"<script>unsafe-result</script>"}]}`)
 			}
@@ -27,6 +29,11 @@ func TestLiveOperationStatus(t *testing.T) {
 				t.Fatal(err)
 			}
 			h, cookie := adminUI(t, g, m)
+			// The status never shows Amp names, so a refresh never waits for Amp.
+			g.AmpNames = func(context.Context, []string, []string) browserauth.AmpNames {
+				t.Error("status refresh looked up Amp names")
+				return browserauth.AmpNames{}
+			}
 			for _, owner := range []bool{false, true} {
 				r := httptest.NewRequest("GET", "/operations/live", nil)
 				r.Header.Set("HX-Request", "true")

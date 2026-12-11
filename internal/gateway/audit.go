@@ -271,5 +271,5 @@ func (g *Gateway) actorNames(r *http.Request) map[string]string {
 
 func (g *Gateway) renderAudit(w http.ResponseWriter, r *http.Request, fragment string, data map[string]any) {
 	data["Current"] = r.URL.RequestURI()
-	g.renderLive(w, r, fragment, data)
+	g.renderLive(w, r, fragment, data, true)
 }

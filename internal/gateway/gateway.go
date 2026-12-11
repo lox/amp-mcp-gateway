@@ -834,7 +834,7 @@ func (g *Gateway) dashboard(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if r.URL.Path == "/approvals" {
-		g.renderLive(w, r, "operations-list", data)
+		g.renderLive(w, r, "operations-list", data, true)
 		return
 	}
 	g.render(w, r, data)
@@ -925,7 +925,7 @@ func (g *Gateway) operation(w http.ResponseWriter, r *http.Request) {
 		data["TrustCovers"], data["TrustDigests"] = covers, digests
 		data["CoverageChanged"] = r.URL.Query().Get("coverage") == "changed"
 	}
-	g.renderLive(w, r, "operation-status", data)
+	g.renderLive(w, r, "operation-status", data, false)
 }
 
 // remaining rounds up to whole minutes within the last hour and whole hours
@@ -942,15 +942,18 @@ func remaining(d time.Duration) string {
 }
 
 // renderLive answers a live update, which htmx marks with HX-Request, with
-// only fragment, and any other request with the whole page.
-func (g *Gateway) renderLive(w http.ResponseWriter, r *http.Request, fragment string, data map[string]any) {
+// only fragment, and any other request with the whole page. Only a fragment
+// that shows Amp project and thread names waits for Amp to look them up.
+func (g *Gateway) renderLive(w http.ResponseWriter, r *http.Request, fragment string, data map[string]any, ampNames bool) {
 	w.Header().Set("Vary", "HX-Request")
 	if r.Header.Get("HX-Request") != "true" {
 		g.render(w, r, data)
 		return
 	}
 	data["ActorNames"] = g.actorNames(r)
-	data["AmpNames"] = g.ampNames(r, data)
+	if ampNames {
+		data["AmpNames"] = g.ampNames(r, data)
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := page.ExecuteTemplate(w, fragment, data); err != nil {
 		slog.Error("render fragment", "fragment", fragment, "error", err)
