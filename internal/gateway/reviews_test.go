@@ -226,6 +226,7 @@ func TestReviewUsageOverview(t *testing.T) {
 		{"missing", reviews.DailyUsage{Reviews: 2, Threads: 3}, []string{"No recorded costs yet", "Usage recorded for 0 / 3 attempts", "<strong>—</strong>"}},
 		{"zero", reviews.DailyUsage{Reviews: 1, Threads: 1, Known: 1}, []string{"$0.0000", "Estimates for 0 / 1 attempts", "<strong>—</strong>"}},
 		{"waits and pauses", reviews.DailyUsage{Reviews: 3, Passed: 2, Open: 1, Waited: 3, Ran: 2, Queued: 6 * time.Minute, Running: 30 * time.Minute, MaxQueued: 4 * time.Minute, Pauses: 2, Paused: 90 * time.Minute}, []string{"<strong>2m</strong>", "Longest 4m", "<strong>15m</strong>", "<strong>2×</strong>", "1h30m in total", "<td>1h30m · 2×</td>"}},
+		{"pause only", reviews.DailyUsage{Paused: time.Hour}, []string{"1h in total", "Queue paused"}},
 		{"partial", reviews.DailyUsage{Reviews: 3, Threads: 4, Known: 2, Estimates: 1, Credits: .375, ProviderEstimate: 1.5}, []string{"$0.3750 (partial)", "$1.5000 (partial)", "Usage recorded for 2 / 4 attempts", "<strong>3</strong>"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {

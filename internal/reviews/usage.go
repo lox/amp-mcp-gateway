@@ -88,8 +88,10 @@ func (s *Service) UsageSummary(ctx context.Context, now time.Time) ([]DailyUsage
 	}
 	// The queue is paused while any review is unknown: merge overlaps, then
 	// split each pause across the UTC days it covers.
+	// A write after now was read can add a pause that starts after it.
+	pauses = slices.DeleteFunc(pauses, func(p Pause) bool { return p.Start > now.UnixNano() })
 	for i := range pauses {
-		pauses[i].End = cmp.Or(pauses[i].End, now.UnixNano())
+		pauses[i].End = min(cmp.Or(pauses[i].End, now.UnixNano()), now.UnixNano())
 	}
 	slices.SortFunc(pauses, func(a, b Pause) int { return cmp.Compare(a.Start, b.Start) })
 	var merged []Pause
@@ -101,11 +103,11 @@ func (s *Service) UsageSummary(ctx context.Context, now time.Time) ([]DailyUsage
 		}
 	}
 	for _, p := range merged {
-		from, to := max(p.Start, start.UnixNano()), min(p.End, now.UnixNano())
-		if from >= to && p.Start < start.UnixNano() {
-			continue
+		from, to := max(p.Start, start.UnixNano()), p.End
+		// A pause continuing from before the window adds time, not a pause.
+		if p.Start >= start.UnixNano() {
+			days[time.Unix(0, p.Start).Sub(start)/(24*time.Hour)].Pauses++
 		}
-		days[time.Unix(0, from).Sub(start)/(24*time.Hour)].Pauses++
 		for i := range days {
 			dayStart, dayEnd := days[i].Date.UnixNano(), days[i].Date.Add(24*time.Hour).UnixNano()
 			days[i].Paused += time.Duration(max(0, min(to, dayEnd)-max(from, dayStart)))

@@ -227,10 +227,10 @@ func (j Job) Timing(now time.Time) Timing {
 	if j.Completed > 0 && j.Status != store.ReviewRunning {
 		end = time.Unix(j.Completed, 0)
 	}
-	// Resolving an unknown outcome rewrites Completed; the review itself
-	// stopped when it became unknown.
-	if len(j.Pauses) > 0 && j.Pauses[0].Start < end.UnixNano() {
-		end = time.Unix(0, j.Pauses[0].Start)
+	// Resolving an unknown outcome rewrites Completed; the latest attempt
+	// stopped when it became unknown. Earlier attempts' pauses do not apply.
+	if i := slices.IndexFunc(j.Pauses, func(p Pause) bool { return p.Start >= claimed.UnixNano() }); i >= 0 && j.Pauses[i].Start < end.UnixNano() {
+		end = time.Unix(0, j.Pauses[i].Start)
 	}
 	return Timing{Queued: max(0, claimed.Sub(created)), Running: max(0, end.Sub(claimed)), Waited: true, Ran: true}
 }

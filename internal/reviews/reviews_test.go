@@ -418,6 +418,34 @@ func TestUsageSummaryPauseAcrossDays(t *testing.T) {
 	if days[28].Pauses != 1 || days[28].Paused != time.Hour || days[29].Pauses != 0 || days[29].Paused != 12*time.Hour {
 		t.Fatalf("pause not split across days: %+v, %+v", days[28], days[29])
 	}
+	// A pause that began before the window adds time without a new pause, and
+	// one recorded after now was read, such as past midnight, is ignored.
+	s, st, _, _ = fixtureService(t, "owner", &fakeAmp{}, &GitHub{}, semaphore.NewWeighted(1))
+	now = time.Date(2026, 11, 15, 23, 59, 59, 0, time.UTC)
+	for _, j := range []Job{
+		{ID: "older", Number: 1, Status: "unknown", Created: now.AddDate(0, 0, -40).UnixNano(), Pauses: []Pause{{Start: now.AddDate(0, 0, -35).UnixNano()}}},
+		{ID: "late", Number: 2, Status: "failed", Created: now.Add(-time.Hour).UnixNano(), Pauses: []Pause{{Start: now.Add(2 * time.Second).UnixNano(), End: now.Add(3 * time.Second).UnixNano()}}},
+	} {
+		j.App, j.Delivery, j.OwnerID = "app", j.ID, "owner"
+		if err := st.InsertReview(t.Context(), j.record(), false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if days, err = s.UsageSummary(t.Context(), now); err != nil {
+		t.Fatal(err)
+	}
+	if days[0].Pauses != 0 || days[0].Paused != 24*time.Hour || days[29].Pauses != 0 {
+		t.Fatalf("pause before the window miscounted: %+v, %+v", days[0], days[29])
+	}
+}
+
+// A retry claimed after an earlier attempt's pause runs until it ends.
+func TestTimingIgnoresEarlierAttemptPause(t *testing.T) {
+	t0 := time.Date(2026, 11, 15, 10, 0, 0, 0, time.UTC)
+	j := Job{Status: "succeeded", Created: t0.UnixNano(), Started: t0.UnixNano(), Attempted: t0.Add(30 * time.Minute).UnixNano(), Completed: t0.Add(50 * time.Minute).Unix(), Pauses: []Pause{{Start: t0.Add(time.Minute).UnixNano(), End: t0.Add(30 * time.Minute).UnixNano()}}}
+	if got := j.Timing(t0.Add(time.Hour)); !got.Ran || got.Running != 20*time.Minute || got.Queued != 30*time.Minute {
+		t.Fatalf("retry timing: %+v", got)
+	}
 }
 
 // A crash marks running reviews unknown in the store without a pause; the

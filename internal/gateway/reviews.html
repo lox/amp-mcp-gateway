@@ -78,7 +78,7 @@
 {{with .ReviewUsage}}{{$usage := reviewUsage .}}
 <section class="card review-usage" aria-labelledby="review-usage-heading">
 <div class="heading"><div><h2 id="review-usage-heading">Last 30 days</h2><p class="sub">{{$usage.From}} – {{$usage.To}} · UTC · today so far</p></div></div>
-{{if $usage.Count}}
+{{if $usage.Active}}
 <div class="review-totals">
 <div><span class="help">Reviews requested</span><strong>{{$usage.Count}}</strong></div>
 <div><span class="help">Amp credits · USD</span><strong>{{$usage.Credits}}</strong><span class="help">Usage recorded for {{$usage.Known}} / {{$usage.Threads}} attempts</span></div>

@@ -190,7 +190,8 @@ still-queued reviews, which count their wait so far; review time counts only
 reviews that started, from their latest claim until they ended or became unknown.
 Each review records when its unknown outcome began and ended, so pauses before
 this record existed are not shown. Overlapping unknown reviews count as one pause,
-split across the UTC days it covers.
+split across the UTC days it covers. A review created before the window counts
+toward pauses only while it is still unknown.
 All attempts are attributed to the review's creation day, including retries and
 later usage collection; this is not a billing-date ledger. Totals show usage
 coverage and mark missing attempts as partial. Expand the daily breakdown for

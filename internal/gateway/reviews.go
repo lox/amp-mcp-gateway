@@ -219,6 +219,7 @@ func reviewUsage(days []reviews.DailyUsage) any {
 		Days                                       []day
 		Count, Threads, Known, Estimates, MaxCount int
 		Pauses, Waited                             int
+		Active                                     bool
 		Credits, Estimate, From, To, MaxCost       string
 		AvgQueued, AvgRunning, MaxQueued, Paused   string
 		MaxTime, MaxPaused                         string
@@ -258,6 +259,8 @@ func reviewUsage(days []reviews.DailyUsage) any {
 		v.AvgRunning = reviewDuration(average(running, ran))
 	}
 	v.Paused = reviewDuration(paused)
+	// A pause from an older review is activity even with no new reviews.
+	v.Active = v.Count > 0 || paused > 0
 	maxTime, maxPaused = ceilMinute(maxTime), ceilMinute(maxPaused)
 	v.MaxTime, v.MaxPaused = reviewDuration(maxTime), reviewDuration(maxPaused)
 	for i, d := range days {
