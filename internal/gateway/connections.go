@@ -238,6 +238,7 @@ type connectionChange struct {
 
 // Caller holds g.mu. A nil change revokes all queued and standing authority.
 func (g *Gateway) commitCatalogue(ctx context.Context, c Catalogue, m *upstream.Manager, change *connectionChange, events ...store.Event) error {
+	revision := digest(g.catalogue())
 	next := g.cfg
 	next.Catalogue = c
 	// Invalidate dependent reviews even across rotate/revert and remove/recreate.
@@ -296,9 +297,12 @@ func (g *Gateway) commitCatalogue(ctx context.Context, c Catalogue, m *upstream.
 	}
 	g.cfg.Catalogue = compiled.cfg.Catalogue
 	g.tools, g.schemas, g.bindings = compiled.tools, compiled.schemas, compiled.bindings
-	// Every review was made against the old catalogue. Clear them even when the
-	// new catalogue is identical, so an old review cannot come back to life.
-	clear(g.drafts)
+	// Agent proposals never outlive a save, even an identical one. Tool-permission
+	// drafts survive an unchanged save, so the owner keeps unsaved choices, but
+	// are cleared on any change so a later revert cannot revive them.
+	if digest(g.catalogue()) != revision {
+		clear(g.drafts)
+	}
 	clear(g.proposals)
 	clear(g.integrationProposals)
 	return nil

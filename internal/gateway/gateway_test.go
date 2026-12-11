@@ -254,6 +254,18 @@ func TestApprovalBindingsSurviveBrowserRemoval(t *testing.T) {
 	}
 }
 
+// An invalid schema names its tool, without compiler detail that can echo
+// untrusted upstream values.
+func TestInvalidSchemaNamesTool(t *testing.T) {
+	g, s, b := fixture(t)
+	cfg := g.cfg
+	cfg.Tools[0].InputSchema = map[string]any{"type": "objekt", "$ref": "https://untrusted.example/x"}
+	_, err := New(cfg, s, b)
+	if err == nil || !strings.Contains(err.Error(), "notes.write") || strings.Contains(err.Error(), "objekt") || strings.Contains(err.Error(), "untrusted.example") {
+		t.Fatalf("schema error: %v", err)
+	}
+}
+
 func TestPendingApprovalLifetime(t *testing.T) {
 	schema := map[string]any{"type": "object", "properties": map[string]any{"text": map[string]any{"type": "string"}}, "required": []any{"text"}, "additionalProperties": false}
 	for _, tc := range []struct {

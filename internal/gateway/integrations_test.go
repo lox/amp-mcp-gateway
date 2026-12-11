@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -268,6 +269,37 @@ func TestSecretRejectsConnectionID(t *testing.T) {
 	}
 	if g.cfg.secret("notes").ID != "" {
 		t.Fatal("clashing secret saved")
+	}
+}
+
+// An owner's open tool-permission draft survives a save that changes nothing,
+// and is discarded by one that changes the catalogue.
+func TestUnchangedSaveKeepsToolDrafts(t *testing.T) {
+	g, s, _ := fixture(t)
+	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, cookie := adminUI(t, g, m)
+	values := url.Values{"id": {"api_key"}, "name": {"API key"}, "value_base64": {base64.StdEncoding.EncodeToString([]byte("value"))}, "policy": {"allow"}}
+	if w := formRequest(h, cookie, "POST", "/secrets", values); w.Code != http.StatusSeeOther {
+		t.Fatalf("save secret: %d", w.Code)
+	}
+	page := formRequest(h, cookie, "GET", "/connections/notes/tools", nil).Body.String()
+	ticket := regexp.MustCompile(`name="ticket" value="([^"]+)"`).FindStringSubmatch(page)[1]
+	values.Del("value_base64") // Keep the stored value.
+	if w := formRequest(h, cookie, "POST", "/secrets", values); w.Code != http.StatusSeeOther {
+		t.Fatalf("resave secret: %d", w.Code)
+	}
+	if _, ok := g.drafts[ticket]; !ok {
+		t.Fatal("unchanged save discarded the open draft")
+	}
+	values.Set("name", "Renamed key")
+	if w := formRequest(h, cookie, "POST", "/secrets", values); w.Code != http.StatusSeeOther {
+		t.Fatalf("rename secret: %d", w.Code)
+	}
+	if _, ok := g.drafts[ticket]; ok {
+		t.Fatal("changed catalogue kept the open draft")
 	}
 }
 

@@ -119,10 +119,6 @@ type compiled struct {
 	bindings map[string]string
 }
 
-// errInvalidSchema hides schema compiler detail, which can echo untrusted
-// upstream $ref values.
-var errInvalidSchema = errors.New("tool definitions are invalid; schemas must be self-contained")
-
 // compile validates cfg's catalogue. Its errors are safe to show the owner.
 func compile(cfg Config) (compiled, error) {
 	for _, connection := range cfg.Connections {
@@ -224,7 +220,9 @@ func compile(cfg Config) (compiled, error) {
 		}
 		schema, err := jsintegration.CompileLocalSchema(t.InputSchema)
 		if err != nil {
-			return compiled{}, errInvalidSchema
+			// Compiler detail can echo untrusted upstream $ref values, so name
+			// only the tool.
+			return compiled{}, fmt.Errorf("invalid input schema for %s; schemas must be valid and self-contained", t.ID)
 		}
 		g.schemas[t.ID] = schema
 		g.tools[t.ID] = t

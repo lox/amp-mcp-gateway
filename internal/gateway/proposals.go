@@ -157,8 +157,12 @@ func (g *Gateway) reviewPolicies(w http.ResponseWriter, r *http.Request) {
 					break
 				}
 			}
+			// A saved catalogue can hold an inactive JavaScript tool and an
+			// active one with the same ID; the active one is what applies now.
 			beforeEffective := ""
-			if before.ID != "" {
+			if active, ok := g.tools[t.ID]; ok && active.Connection == d.Connection {
+				beforeEffective = active.Policy
+			} else if before.ID != "" {
 				beforeEffective = g.cfg.effectivePolicy(before)
 			}
 			afterEffective := t.Policy
