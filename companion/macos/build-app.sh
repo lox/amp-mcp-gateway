@@ -8,8 +8,10 @@ cd "$(dirname "$0")"
 swift build -c release --product AmpRelay
 app=.build/AmpRelay.app
 rm -rf "$app"
-mkdir -p "$app/Contents/MacOS"
-cp "$(swift build -c release --show-bin-path)/AmpRelay" "$app/Contents/MacOS/AmpRelay"
+bin=$(swift build -c release --show-bin-path)
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
+cp "$bin/AmpRelay" "$app/Contents/MacOS/AmpRelay"
+cp -R "$bin/PhoneNumberKit_PhoneNumberKit.bundle" "$app/Contents/Resources/"
 cat > "$app/Contents/Info.plist" <<'PLIST'
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

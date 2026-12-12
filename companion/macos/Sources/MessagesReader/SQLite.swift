@@ -10,7 +10,7 @@ final class ReadOnlyDatabase {
         let flags = SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX
         guard sqlite3_open_v2(path, &db, flags, nil) == SQLITE_OK else {
             let message = db.map { String(cString: sqlite3_errmsg($0)) } ?? "unknown error"
-            sqlite3_close(db)
+            // Swift runs deinit on this throwing path too. It owns the handle.
             throw MessagesError.cannotOpen(message)
         }
         sqlite3_busy_timeout(db, 2000)
@@ -32,6 +32,7 @@ final class ReadOnlyDatabase {
 
     struct Row {
         let statement: OpaquePointer
+        func isNull(_ i: Int32) -> Bool { sqlite3_column_type(statement, i) == SQLITE_NULL }
         func int(_ i: Int32) -> Int64 { sqlite3_column_int64(statement, i) }
         func text(_ i: Int32) -> String? {
             sqlite3_column_text(statement, i).map { String(cString: $0) }
@@ -40,6 +41,15 @@ final class ReadOnlyDatabase {
             guard let bytes = sqlite3_column_blob(statement, i) else { return nil }
             return Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, i)))
         }
+    }
+
+    func columns(_ table: String) throws -> Set<String> {
+        var columns = Set<String>()
+        try query("SELECT name FROM pragma_table_info(?)", [.text(table)]) { row in
+            if let name = row.text(0) { columns.insert(name.lowercased()) }
+            return true
+        }
+        return columns
     }
 
     /// Runs sql, calling `row` for each result until it returns false.

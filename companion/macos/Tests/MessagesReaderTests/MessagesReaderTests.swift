@@ -1,15 +1,28 @@
 import Foundation
 import MCP
 import MessagesFixture
+import SQLite3
 import Testing
 
 @testable import MessagesReader
 
-func fixtureStore(names: NameResolver = NoNames()) throws -> MessagesStore {
+private extension ContactsNames {
+    func name(for raw: String, region: String = "AU") -> String? {
+        Handle(raw, region: region).flatMap { name(for: $0) }
+    }
+}
+
+func fixtureStore(names: NameResolver = NoNames(), changes: String? = nil) throws -> MessagesStore {
     let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
     let path = dir.appendingPathComponent("chat.db").path
     try MessagesFixture.write(to: path)
+    if let changes {
+        var db: OpaquePointer?
+        try #require(sqlite3_open(path, &db) == SQLITE_OK)
+        defer { sqlite3_close(db) }
+        try #require(sqlite3_exec(db, changes, nil, nil, nil) == SQLITE_OK)
+    }
     return MessagesStore(path: path, names: names)
 }
 
@@ -30,11 +43,38 @@ struct AttributedBodyTests {
     func rejectsGarbage() {
         #expect(AttributedBody.text(from: Data("NSString hello".utf8)) == nil)
         #expect(AttributedBody.text(from: MessagesFixture.archive("truncate me please").prefix(60)) == nil)
+        let decoy = MessagesFixture.archive("ignored").prefix(16) + Data("NSString+\u{2}hi".utf8)
+        #expect(AttributedBody.text(from: decoy) == nil)
+    }
+
+    @Test("decodes mutable attributed strings")
+    func mutableBody() {
+        let blob = NSArchiver.archivedData(withRootObject: NSMutableAttributedString(string: "Fixture"))
+        #expect(AttributedBody.text(from: blob) == "Fixture")
     }
 }
 
 @Suite("Contact names")
 struct ContactsNamesTests {
+    @Test("an exact number never loses to another area code")
+    func areaCodes() {
+        let contacts = ContactsNames(names: ["2125550100": "East", "3125550100": "Central"], region: "US")
+        #expect(contacts.name(for: "3125550100", region: "US") == "Central")
+        #expect(contacts.name(for: "+14125550100") == nil)
+    }
+
+    @Test("shared numbers, invalid keys and mixed IDs never pick an arbitrary contact")
+    func ambiguous() {
+        let contacts = ContactsNames(names: ["+12125550100": "One", "+1 212 555 0100": "Two",
+                                            "1": "Tiny", "Bank12345": "Bank", "12345": "Code"])
+        #expect(contacts.name(for: "+12125550100") == nil)
+        #expect(contacts.name(for: "1") == nil)
+        #expect(contacts.name(for: "bank12345") == "Bank")
+        #expect(contacts.name(for: "Other12345") == nil)
+        #expect(contacts.name(for: "+12345") == nil)
+        #expect(contacts.name(for: "012345") == nil)
+    }
+
     // A phone entry with no digits, such as a vanity label, and a short code.
     let names = ContactsNames(names: [
         "On-call": "Riley Pager",
@@ -43,10 +83,10 @@ struct ContactsNamesTests {
         "0412 345 678": "Jordan Mobile",
         "Example Bank": "Example Bank Alerts",
         "sam@example.com": "Sam Email",
-    ])
+    ], region: "AU")
 
     @Test("an alphanumeric sender matches only the same name, ignoring case", arguments: [
-        ("Telstra", nil),
+        ("ExampleCarrier", nil),
         ("EXAMPLE BANK", "Example Bank Alerts"),
         ("ExampleBank", nil),
     ] as [(String, String?)])
@@ -67,11 +107,16 @@ struct ContactsNamesTests {
         ("+61412345678", "Jordan Mobile"),
         ("0412345678", "Jordan Mobile"),
         ("+447700900123", "Morgan London"),
-        ("07700 900123", "Morgan London"),
         ("SAM@example.com", "Sam Email"),
     ] as [(String, String?)])
     func phoneNumber(handle: String, expected: String?) {
         #expect(names.name(for: handle) == expected)
+    }
+
+    @Test("national numbers require the appropriate region")
+    func region() {
+        #expect(names.name(for: "07700 900123", region: "GB") == "Morgan London")
+        #expect(names.name(for: "07700 900123", region: "AU") == nil)
     }
 
     @Test("numbers from different countries with the same ending do not match")
@@ -89,6 +134,42 @@ struct ContactsNamesTests {
 
 @Suite("Messages store")
 struct MessagesStoreTests {
+    @Test("search only resolves senders for matching results")
+    func filterFirst() throws {
+        struct UnexpectedLookup: NameResolver {
+            func name(for handle: Handle) -> String? {
+                Issue.record("contact lookup for a discarded row")
+                return nil
+            }
+        }
+        let store = try fixtureStore(names: UnexpectedLookup())
+        #expect(try store.search("fixture cake", limit: 1).first?.sender == "Me")
+    }
+
+    @Test("event metadata distinguishes reactions, system events and replies without returning retractions")
+    func events() throws {
+        let store = try fixtureStore(changes: """
+            ALTER TABLE message ADD COLUMN associated_message_type INTEGER;
+            ALTER TABLE message ADD COLUMN item_type INTEGER;
+            ALTER TABLE message ADD COLUMN date_retracted INTEGER;
+            ALTER TABLE message ADD COLUMN date_edited INTEGER;
+            ALTER TABLE message ADD COLUMN thread_originator_guid TEXT;
+            ALTER TABLE message ADD COLUMN cache_has_attachments INTEGER;
+            ALTER TABLE message ADD COLUMN service TEXT;
+            UPDATE message SET associated_message_type=2001, service='SMS' WHERE ROWID=1;
+            UPDATE message SET item_type=1, handle_id=1 WHERE ROWID=2;
+            UPDATE message SET date_retracted=1 WHERE ROWID=3;
+            UPDATE message SET date_edited=1, thread_originator_guid='fixture', cache_has_attachments=1 WHERE ROWID=4;
+            """)
+        let chat = try store.messages(chatID: 1, limit: 10)
+        #expect(chat.map(\.kind) == [.reaction, .system])
+        #expect(chat.first?.service == "SMS")
+        #expect(chat.last?.senderHandle == nil)
+        #expect(try store.search("harbour", limit: 1).isEmpty)
+        let reply = try #require(store.search("quarterly", limit: 1).first)
+        #expect(reply.edited && reply.reply && reply.hasAttachments)
+    }
+
     @Test("search finds text stored only in attributedBody, ignoring case and accents")
     func searchAttributedBody() throws {
         let results = try fixtureStore().search("CAFE", limit: 10)
@@ -139,7 +220,7 @@ struct MessagesStoreTests {
     func readChatUsesIndex() throws {
         let db = try ReadOnlyDatabase(path: try fixtureStore().path)
         var plan: [String] = []
-        let sql = "EXPLAIN QUERY PLAN " + MessagesStore.chatMessages
+        let sql = try "EXPLAIN QUERY PLAN " + StoredMessage.query(db, inChat: true)
         try db.query(sql, [.int(1), .int(50)]) { row in
             plan.append(row.text(3) ?? "")
             return true
@@ -180,6 +261,44 @@ struct MessagesStoreTests {
 
 @Suite("Messages tools")
 struct MessagesToolsTests {
+    @Test("all three tools keep the original identity alongside a contact label")
+    func identity() async throws {
+        let tools = MessagesTools(store: try fixtureStore(names: ContactsNames(names: ["+15550100101": "Fixture"])))
+        for (tool, args) in [("messages_search", ["query": Value.string("pineapple")]),
+                             ("messages_read_chat", ["chat_id": .int(1)]), ("messages_list_chats", [:])] {
+            let result = await tools.call(tool, arguments: args)
+            guard case .text(let text, _, _) = result.content.first else { Issue.record("no JSON"); return }
+            let rows = try #require(JSONSerialization.jsonObject(with: Data(text.utf8)) as? [[String: Any]])
+            let row = try #require(rows.first { $0["chat_id"] as? Int == 1 })
+            let person = (row["participant_details"] as? [[String: Any]])?.first ?? row
+            #expect(person["sender_handle"] as? String == MessagesFixture.contacts[0].handle)
+            #expect(person["contact_name"] as? String == "Fixture")
+            #expect(person["sender_kind"] as? String == "phone")
+        }
+    }
+
+    @Test("unsupported schemas fail explicitly rather than reporting no matches")
+    func unsupported() throws {
+        let store = try fixtureStore(changes: "ALTER TABLE message DROP COLUMN handle_id")
+        #expect(throws: MessagesError.self) { try store.search("harbour", limit: 1) }
+    }
+
+    @Test("a plain-text schema without archive or join date still returns the sender ID")
+    func legacy() throws {
+        let store = try fixtureStore(names: ContactsNames(names: ["Pager": "Unrelated"]), changes: """
+            UPDATE handle SET id='ExampleBank' WHERE ROWID=1;
+            ALTER TABLE message DROP COLUMN attributedBody;
+            DROP INDEX chat_message_join_idx_message_date_id_chat_id;
+            ALTER TABLE chat_message_join DROP COLUMN message_date;
+            """)
+        let results = try store.search("harbour", limit: 1)
+        #expect(results.map(\.sender) == ["ExampleBank"])
+        #expect(results.first?.senderKind == .senderID)
+        #expect(results.first?.contactName == nil)
+        #expect(try MessagesStore(path: store.path).search("harbour", limit: 1) == results)
+        #expect(try store.messages(chatID: 1, limit: 1) == results)
+    }
+
     @Test("search returns matching messages as JSON")
     func searchTool() async throws {
         let tools = MessagesTools(store: try fixtureStore())

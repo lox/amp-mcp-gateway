@@ -3,60 +3,47 @@ import Foundation
 
 /// Names from the Contacts database, read once. Without Contacts access it
 /// resolves nothing and the tools show raw handles.
-public final class ContactsNames: NameResolver, @unchecked Sendable {
-    /// A handle's matching key and, for a number written with its country
-    /// code, all of its digits.
-    struct Key {
-        let match: String
-        let international: String?
-    }
-
-    private var names: [String: [(international: String?, name: String)]] = [:]
+public final class ContactsNames: NameResolver {
+    private let names: [Handle: String]
 
     public static var authorized: Bool { CNContactStore.authorizationStatus(for: .contacts) == .authorized }
 
     public init() {
-        guard Self.authorized else { return }
+        guard Self.authorized else { names = [:]; return }
+        var index = Index()
         let keys = [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactOrganizationNameKey, CNContactPhoneNumbersKey, CNContactEmailAddressesKey] as [CNKeyDescriptor]
-        try? CNContactStore().enumerateContacts(with: CNContactFetchRequest(keysToFetch: keys)) { contact, _ in
+        let complete: Void? = try? CNContactStore().enumerateContacts(with: CNContactFetchRequest(keysToFetch: keys)) { contact, _ in
             let full = [contact.givenName, contact.familyName].filter { !$0.isEmpty }.joined(separator: " ")
             let name = full.isEmpty ? contact.organizationName : full
-            guard !name.isEmpty else { return }
-            for phone in contact.phoneNumbers { add(phone.value.stringValue, name) }
-            for email in contact.emailAddresses { add(email.value as String, name) }
+            for phone in contact.phoneNumbers { index.add(Handle(phone.value.stringValue), contact.identifier, name) }
+            for email in contact.emailAddresses { index.add(Handle(email.value as String), contact.identifier, name) }
+        }
+        // A partial enumeration could make a shared number look unique.
+        names = complete == nil ? [:] : index.names
+    }
+
+    public init(names: [String: String], region: String = Locale.current.region?.identifier ?? "ZZ") {
+        var index = Index()
+        for (raw, name) in names { index.add(Handle(raw, region: region), raw, name) }
+        self.names = index.names
+    }
+
+    private struct Index {
+        var owners: [Handle: String] = [:]
+        var names: [Handle: String] = [:]
+
+        mutating func add(_ key: Handle?, _ id: String, _ name: String) {
+            guard let key else { return }
+            if let owner = owners[key] {
+                if owner != id { names[key] = nil }
+                return
+            }
+            owners[key] = id
+            if !name.isEmpty { names[key] = name }
         }
     }
 
-    public init(names: [String: String]) {
-        for (handle, name) in names.sorted(by: { $0.key < $1.key }) { add(handle, name) }
-    }
-
-    private func add(_ handle: String, _ name: String) {
-        guard let key = Self.key(handle) else { return }
-        names[key.match, default: []].append((key.international, name))
-    }
-
-    /// Emails and alphanumeric sender IDs, such as a company name, match
-    /// exactly, ignoring case. Numbers of nine or more digits match on their
-    /// last nine, which ignores country and trunk prefixes, unless both are
-    /// written with different country codes. Shorter numbers, such as short
-    /// codes, match exactly. A handle with nothing to match has no key.
-    static func key(_ handle: String) -> Key? {
-        let trimmed = handle.trimmingCharacters(in: .whitespacesAndNewlines)
-        if trimmed.contains("@") || trimmed.contains(where: \.isLetter) {
-            return Key(match: "id:" + trimmed.lowercased(), international: nil)
-        }
-        let digits = trimmed.filter(\.isNumber)
-        if digits.isEmpty { return nil }
-        if digits.count < 9 { return Key(match: "short:" + digits, international: nil) }
-        let international = trimmed.hasPrefix("+") ? digits : digits.hasPrefix("00") ? String(digits.dropFirst(2)) : nil
-        return Key(match: "phone:" + digits.suffix(9), international: international)
-    }
-
-    public func name(for handle: String) -> String? {
-        guard let key = Self.key(handle), let candidates = names[key.match] else { return nil }
-        return candidates.first { key.international == nil || $0.international == nil || $0.international == key.international }?.name
-    }
+    public func name(for handle: Handle) -> String? { names[handle] }
 }
 
 /// Follows the current Contacts permission: it reads names after access is
@@ -75,7 +62,7 @@ public final class LiveContactsNames: NameResolver, @unchecked Sendable {
 
     deinit { observer.map(NotificationCenter.default.removeObserver) }
 
-    public func name(for handle: String) -> String? {
+    public func name(for handle: Handle) -> String? {
         guard ContactsNames.authorized else {
             reset()
             return nil

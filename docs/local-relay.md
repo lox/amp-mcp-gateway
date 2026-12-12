@@ -73,7 +73,26 @@ decodes the `attributedBody` column that holds most text on modern macOS, and
 optionally reads Contacts for names. It has no send code, so it never asks for
 Automation access. It has no network listener.
 
-Its menu shows the connection state, the device code, **Pair with Gateway…**,
+Search and chat reads return the original `sender_handle` (which can be a phone
+number or email) even when `sender` shows a contact name. `sender_kind` describes
+the handle and `contact_name` is present only for a unique match. Outgoing
+messages show `Me` without the recipient's handle. Chat lists keep the display
+strings in `participants` and include the same identity fields in
+`participant_details`. Treat names as local labels, not verified identities.
+
+PhoneNumberKit uses the Mac's region for national numbers. Explicit international
+numbers keep their country code. Numeric codes of 3–8 digits match all digits,
+including leading zeros. Emails and alphanumeric IDs match in full ignoring case.
+Numbers the parser can't interpret require an exact match after formatting is
+removed. Missing Contacts access or ambiguous matches leave the handle unnamed.
+
+The reader returns rows with decodable text, including reactions and system
+events with text. It skips attachment-only rows and rows marked retracted by
+`date_retracted`. The `kind`, `edited`, `reply`, `has_attachments` and `service`
+fields reflect available database metadata. Older schemas may lack those markers;
+the reader doesn't reconstruct edit histories or retrieve attachments.
+
+The app menu shows the connection state, the device code, **Pair with Gateway…**,
 **Pause** (closes the socket until resumed), an on/off switch per tool, and the
 Full Disk Access and Contacts status. A switched-off tool stays listed so the
 gateway's review stays valid, but the app refuses calls to it without running them.
