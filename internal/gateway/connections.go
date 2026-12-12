@@ -559,19 +559,25 @@ func (g *Gateway) removeConnection(w http.ResponseWriter, r *http.Request) {
 	}
 	id := r.PathValue("id")
 	g.mu.Lock()
-	if !g.remoteConnection(id) {
+	i := slices.IndexFunc(g.cfg.Connections, func(c upstream.Connection) bool { return c.ID == id })
+	if i < 0 {
 		g.mu.Unlock()
 		http.NotFound(w, r)
 		return
 	}
+	c := g.cfg.Connections[i]
 	// Startup configuration reinstalls JavaScript connections, so removal here would not last.
-	if slices.ContainsFunc(g.cfg.Connections, func(c upstream.Connection) bool { return c.ID == id && c.JavaScript != nil && !c.ManagedJavaScript }) {
+	if c.JavaScript != nil && !c.ManagedJavaScript {
 		g.mu.Unlock()
 		http.Error(w, "JavaScript connections are installed by the operator. Disable it here, or uninstall it from the gateway configuration.", http.StatusConflict)
 		return
 	}
+	back := "/connections"
+	if c.Relay != nil {
+		back = "/integrations/devices"
+	}
 	next := g.catalogue()
-	next.Connections = slices.DeleteFunc(next.Connections, func(c upstream.Connection) bool { return c.ID == id })
+	next.Connections = slices.Delete(next.Connections, i, i+1)
 	next.Tools = slices.DeleteFunc(next.Tools, func(t Tool) bool { return t.Connection == id })
 	delete(next.ToolDefaults, id)
 	delete(next.PrivateConnections, id)
@@ -582,7 +588,7 @@ func (g *Gateway) removeConnection(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
-	http.Redirect(w, r, "/connections", http.StatusSeeOther)
+	http.Redirect(w, r, back, http.StatusSeeOther)
 }
 
 // Return only presentation-safe connection fields; credentials never reach templates.

@@ -880,7 +880,8 @@
   :where(html.dashboard) .tool-select {
     @apply hidden;
   }
-  :where(html.dashboard) .permissions input[type="checkbox"] {
+  :where(html.dashboard) .permissions input[type="checkbox"],
+  :where(html.dashboard) .relay-remove input[type="checkbox"] {
     @apply w-4 h-4 m-0;
     accent-color: #216442;
   }

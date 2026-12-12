@@ -119,7 +119,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         NSApp.activate()
         let alert = NSAlert()
         alert.messageText = "Pair with Gateway"
-        alert.informativeText = "On the gateway dashboard, open the local relay connection's Settings, choose Pair a device, and paste its pairing address here."
+        alert.informativeText = "On the gateway dashboard, open Integrations › Local devices, choose the device, then Pair a device, and paste its pairing address here."
         let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 420, height: 24))
         field.placeholderString = "https://gateway.example/relay/pair/…"
         alert.accessoryView = field

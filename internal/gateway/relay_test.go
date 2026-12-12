@@ -200,4 +200,10 @@ func TestRelayDevicesAreAddedUnderIntegrations(t *testing.T) {
 	if settings := formRequest(h, cookie, "GET", "/connections/laptop/settings", nil).Body.String(); !strings.Contains(settings, `href="/integrations/devices/laptop"`) {
 		t.Fatal("connection settings do not link to the device")
 	}
+	if w := formRequest(h, cookie, "POST", "/connections/laptop/remove", url.Values{"confirm": {"remove"}}); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/integrations/devices" {
+		t.Fatalf("remove device = %d %s, want back to the device list", w.Code, w.Header().Get("Location"))
+	}
+	if g.relayConnection("laptop") {
+		t.Fatal("removed device is still a connection")
+	}
 }

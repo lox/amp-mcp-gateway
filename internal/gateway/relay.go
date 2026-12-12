@@ -22,13 +22,11 @@ func (g *Gateway) registerRelay(mux *http.ServeMux) {
 	mux.HandleFunc("GET /integrations/devices", func(w http.ResponseWriter, r *http.Request) { g.devicesPage(w, r, nil, "") })
 	mux.HandleFunc("POST /integrations/devices", g.addDevice)
 	mux.HandleFunc("GET /integrations/devices/{id}", func(w http.ResponseWriter, r *http.Request) {
-		id := r.PathValue("id")
-		connection := g.connectionView(id)
-		if !g.relayConnection(id) || connection == nil {
+		connection := g.connectionView(r.PathValue("id"))
+		if connection["Relay"] != true {
 			http.NotFound(w, r)
 			return
 		}
-		connection["Health"] = g.upstream.Health(r.Context(), id)
 		g.render(w, r, map[string]any{"Section": "integrations", "DevicePage": true, "Connection": connection})
 	})
 	mux.HandleFunc("POST /integrations/devices/{id}/pair", func(w http.ResponseWriter, r *http.Request) {

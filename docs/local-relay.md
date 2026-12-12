@@ -108,8 +108,12 @@ ad-hoc build asks again after each rebuild. To keep grants across rebuilds, set
 3. In the menu, choose **Pair with Gateway…** and paste it. The app shows a code.
 4. On the dashboard, approve only if it shows the same code.
 5. Follow **Tools & permissions** to the device's connection, choose
-   **Refresh tools**, set policies and save. Disable or remove it from the
-   connection's Settings.
+   **Refresh tools**, set policies and save.
+
+To keep the pairing and permissions but stop agent access, disable the connection
+in **Settings**. To delete the connection and its tools, choose **Remove device**
+under **Integrations › Local devices**. Adding it again requires a new pairing
+and another tool review.
 
 ### Develop
 
