@@ -204,6 +204,25 @@ final class States: @unchecked Sendable {
 
 @Suite("Relay client")
 struct RelayClientTests {
+    @Test("switching during connection reports the replacement address before it connects")
+    func switchWhileConnecting() async throws {
+        let first = try await FakeGateway(accepting: true)
+        defer { first.stop() }
+        let second = try await FakeGateway(accepting: true)
+        defer { second.stop() }
+        let settings = freshSettings()
+        settings.gatewayOrigin = first.origin
+        let states = States()
+        let client = RelayClient(identity: RelayIdentity(privateKey: P256.Signing.PrivateKey()), settings: settings, tools: CountingTools()) { state in
+            states.append(state)
+            if state == .connecting(first.origin) { settings.gatewayOrigin = second.origin }
+        }
+        await client.start()
+        let all = await states.waitFor(.connected(second.origin))
+        await client.stop()
+        #expect(all == [.connecting(first.origin), .connecting(second.origin), .connected(second.origin)])
+    }
+
     @Test("switching gateways reports only the new gateway's state", arguments: [true, false])
     func switchGateway(approved: Bool) async throws {
         let first = try await FakeGateway(accepting: true)
@@ -221,6 +240,6 @@ struct RelayClientTests {
         let expected: RelayState = approved ? .connected(second.origin) : .waitingForApproval
         let all = await states.waitFor(expected)
         await client.stop()
-        #expect(Array(all.dropFirst(connected.count)) == [.connecting, expected])
+        #expect(Array(all.dropFirst(connected.count)) == [.connecting(second.origin), expected])
     }
 }

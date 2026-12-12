@@ -41,7 +41,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
         NSApp.mainMenu = NSMenu()
         NSApp.mainMenu?.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
-        update(settings.gatewayOrigin == nil ? .unpaired : .connecting)
         Task { await client.start() }
         // `open AmpRelay.app --args --pair <address>` pairs without the dialog.
         let arguments = CommandLine.arguments
@@ -73,11 +72,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     var statusText: String {
-        let gateway = settings.gatewayOrigin ?? ""
         switch state {
         case .unpaired: return "Not paired"
         case .paused: return "Paused · not connected"
-        case .connecting: return "Connecting to \(gateway)…"
+        case .connecting(let origin): return "Connecting to \(origin)…"
         case .connected(let origin): return "Connected to \(origin)"
         case .waitingForApproval: return "Waiting for approval on the dashboard"
         case .notPaired: return "Revoked or unknown to the gateway"
