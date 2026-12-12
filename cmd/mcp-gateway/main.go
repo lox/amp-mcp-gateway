@@ -301,6 +301,8 @@ func newAccount(ctx context.Context, config accountConfig, authCfg browserauth.C
 	}
 	mux.Handle("/mcp", mcpHandler)
 	mux.Handle("POST /leases/{id}", leaseHandler)
+	mux.HandleFunc("POST /relay/pair/{token}", m.ServeRelayPair)
+	mux.HandleFunc("GET /relay/connect", m.ServeRelayConnect)
 	mux.HandleFunc("POST /webhooks/reviews/{owner}/{app}", g.Reviews.Webhook)
 	mux.Handle("/", g.UI(auth, m))
 	if consent != nil {
@@ -322,6 +324,8 @@ func sharedAccountHandler(auth *browserauth.Auth, registry *accountRegistry) htt
 	auth.Register(mux)
 	mux.Handle("/mcp", http.HandlerFunc(registry.workload))
 	mux.Handle("POST /leases/{id}", http.HandlerFunc(registry.workload))
+	mux.HandleFunc("POST /relay/pair/{token}", registry.relayPair)
+	mux.HandleFunc("GET /relay/connect", registry.relayConnect)
 	mux.HandleFunc("POST /webhooks/reviews/{owner}/{app}", registry.reviewWebhook)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
 	mux.Handle("GET /health", health(registry.ctx, registry.accounts, "/proc/meminfo"))

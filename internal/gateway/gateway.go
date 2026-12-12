@@ -643,6 +643,7 @@ func (g *Gateway) UI(auth *browserauth.Auth, m *upstream.Manager) http.Handler {
 	mux.HandleFunc("GET /notifications", g.notifications)
 	g.upstream.Register(mux)
 	g.registerConnections(mux)
+	g.registerRelay(mux)
 	g.registerIntegrations(mux)
 	g.registerReviews(mux)
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/approvals", http.StatusSeeOther) })

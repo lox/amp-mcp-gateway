@@ -50,6 +50,19 @@ func (m *Manager) Health(ctx context.Context, id string) Health {
 	if c.config.JavaScript != nil {
 		return Health{Status: "Installed", Detail: "Static JavaScript bundle. Review source and capabilities under Tools & permissions; no provider request is made by testing."}
 	}
+	if relay := c.config.Relay; relay != nil {
+		m.relayMu.Lock()
+		connected := c.socket != nil
+		m.relayMu.Unlock()
+		switch {
+		case relay.PublicKey == "":
+			return Health{Status: "Not connected", Detail: "No device is paired. Pair one in Settings."}
+		case !connected:
+			return Health{Status: "Device offline", Detail: "The paired device is not connected, or is paused. Calls fail without reaching it until it reconnects."}
+		case h.Status == "":
+			return Health{Status: "Connected", Detail: "The paired device is connected. Test the connection to list its tools."}
+		}
+	}
 	if h.Status == "" {
 		h.Status, h.Detail = "Not tested", "Test the connection to verify MCP access."
 	}

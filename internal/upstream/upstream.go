@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/jsintegration"
+	"github.com/coder/websocket"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/oauth2"
 )
@@ -47,6 +48,8 @@ type Connection struct {
 	BearerToken string `json:",omitempty"`
 	NoAuth      bool   `json:",omitempty"`
 	PublicOnly  bool   `json:",omitempty"`
+	// Relay connections are served by a paired local companion; see relay.go.
+	Relay *RelayConfig `json:",omitempty"`
 }
 
 func (c Connection) bearerToken() string {
@@ -102,6 +105,10 @@ type Manager struct {
 	connMu  sync.RWMutex
 	states  map[string]pendingState
 	stateMu sync.Mutex
+	// relayMu guards pairings and every connection's socket. Never acquire
+	// relayMu while holding connMu.
+	relayMu  sync.Mutex
+	pairings map[string]*relayPairing
 }
 
 type managedConnection struct {
@@ -109,6 +116,7 @@ type managedConnection struct {
 	mu     sync.Mutex
 	check  Health
 	grant  uint64
+	socket *relaySocket // The paired companion's live socket; guarded by Manager.relayMu.
 }
 
 type pendingState struct {
@@ -125,7 +133,7 @@ func New(baseURL string, connections []Connection, store Store) (*Manager, error
 	if err != nil {
 		return nil, fmt.Errorf("base URL: %w", err)
 	}
-	m := &Manager{baseURL: strings.TrimRight(base.String(), "/"), store: store, conns: make(map[string]*managedConnection, 2), states: make(map[string]pendingState)}
+	m := &Manager{baseURL: strings.TrimRight(base.String(), "/"), store: store, conns: make(map[string]*managedConnection, 2), states: make(map[string]pendingState), pairings: map[string]*relayPairing{}}
 	seen := make(map[string]bool, len(connections))
 	for _, c := range connections {
 		if c.ID == "" || strings.Trim(c.ID, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-") != "" {
@@ -175,6 +183,18 @@ func New(baseURL string, connections []Connection, store Store) (*Manager, error
 		if c.SecretRef != "" {
 			return nil, errors.New("secret references are only supported for JavaScript connections")
 		}
+		if c.Relay != nil {
+			if c.Browser || c.URL != "" || c.TokenEnv != "" || c.BearerToken != "" || c.OAuth != nil || c.NoAuth || c.PublicOnly {
+				return nil, fmt.Errorf("connection %q relay connections take no URL or credentials", c.ID)
+			}
+			if c.Relay.PublicKey != "" {
+				if _, _, err := parseRelayKey(c.Relay.PublicKey); err != nil {
+					return nil, fmt.Errorf("connection %q: %w", c.ID, err)
+				}
+			}
+			m.conns[c.ID] = &managedConnection{config: c}
+			continue
+		}
 		if c.Browser {
 			return nil, fmt.Errorf("connection %q uses the removed native browser integration", c.ID)
 		}
@@ -223,15 +243,35 @@ func New(baseURL string, connections []Connection, store Store) (*Manager, error
 
 // Install publishes a validated manager's connections, preserving existing token locks.
 // Call only after the new configuration has been durably saved.
+// A relay connection that changed or disappeared, such as by revoking or
+// replacing its key, loses its live socket.
 func (m *Manager) Install(next *Manager) {
 	m.connMu.Lock()
-	defer m.connMu.Unlock()
 	for id, c := range next.conns {
 		if old, ok := m.conns[id]; ok && reflect.DeepEqual(old.config, c.config) {
 			next.conns[id] = old
 		}
 	}
+	var replaced []*managedConnection
+	for id, old := range m.conns {
+		if next.conns[id] != old {
+			replaced = append(replaced, old)
+		}
+	}
 	m.conns = next.conns
+	m.connMu.Unlock()
+	m.relayMu.Lock()
+	var sockets []*relaySocket
+	for _, old := range replaced {
+		if old.socket != nil {
+			sockets = append(sockets, old.socket)
+			old.socket = nil
+		}
+	}
+	m.relayMu.Unlock()
+	for _, s := range sockets {
+		s.close(websocket.StatusPolicyViolation, "revoked")
+	}
 }
 
 // Remove installs next, which must omit connection id, after commit durably
@@ -347,6 +387,9 @@ func (m *Manager) withSession(ctx context.Context, id string, fn func(*mcp.Clien
 	c, ok := m.connection(id)
 	if !ok {
 		return failure("credentials", fmt.Errorf("unknown connection %q", id), 0)
+	}
+	if c.config.Relay != nil {
+		return m.withRelaySession(ctx, c, fn)
 	}
 	httpClient, err := m.httpClient(ctx, c)
 	if err != nil {

@@ -1,0 +1,13 @@
+{{define "relay-settings"}}<section class="card" aria-labelledby="relay-heading"><h2 id="relay-heading">Paired device {{if .RelayCode}}{{if .RelayConnected}}<span class="badge succeeded">Connected</span>{{else}}<span class="badge pending">Offline</span>{{end}}{{end}}</h2>
+<dl><dt>Account label</dt><dd>{{if .Account}}{{.Account}}{{else}}None{{end}}</dd><dt>Device key</dt><dd>{{if .RelayCode}}<code class="relay-code">{{.RelayCode}}</code>{{else}}No device is paired.{{end}}</dd></dl>
+<p class="help">The device connects out to this gateway and signs a fresh challenge with its key on every connection. Pausing it on the device closes the connection, and calls then fail without reaching it.</p>
+{{with .RelayPairing}}<div id="relay-pairing" class="relay-pairing" hx-get="/connections/{{$.ID}}/settings" hx-trigger="every 3s" hx-select="#relay-pairing" hx-swap="outerHTML">{{if .Code}}
+<h3>Compare codes before approving</h3><p>A device submitted its key. Approve only if its menu shows the same code:</p><p><code class="relay-code relay-code-large">{{.Code}}</code></p>
+<div class="actions"><form method="post" action="/connections/{{$.ID}}/relay/approve"><input type="hidden" name="code" value="{{.Code}}"><button class="primary">Approve device</button></form><form method="post" action="/connections/{{$.ID}}/relay/cancel"><button>Reject</button></form></div>
+{{else}}<h3>Waiting for the device</h3><p>In the companion app, choose <strong>Pair with Gateway…</strong> and paste this address:</p>
+<input class="relay-address" readonly value="{{.Address}}" aria-label="Pairing address">
+<p class="help">Single use. Expires {{.Expires.UTC.Format "15:04 UTC"}}. Nothing changes until you approve.</p><form method="post" action="/connections/{{$.ID}}/relay/cancel"><button>Cancel pairing</button></form>{{end}}</div>
+{{else}}<div class="actions"><form method="post" action="/connections/{{.ID}}/relay/pair"><button {{if not .RelayCode}}class="primary"{{end}}>{{if .RelayCode}}Pair a different device{{else}}Pair a device{{end}}</button></form>
+{{if .RelayCode}}<form method="post" action="/connections/{{.ID}}/relay/revoke"><button class="danger">Revoke device key</button></form>{{end}}</div>{{end}}
+<p class="help">Approving or revoking a key denies this connection's queued requests and revokes its standing approvals. Revoking also disconnects the device and stops it reconnecting.</p></section>
+{{template "connection-health" .}}{{end}}

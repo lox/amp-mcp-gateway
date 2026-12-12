@@ -83,3 +83,35 @@ func accountRouter(expectedHost string, next http.Handler) http.Handler {
 		next.ServeHTTP(w, r)
 	})
 }
+
+// relayPair and relayConnect route a local relay device to the account that
+// issued its pairing token or pinned its key. Routing grants nothing: the
+// account's handler verifies the device's signature.
+func (r *accountRegistry) relayPair(w http.ResponseWriter, req *http.Request) {
+	r.relayAccount(w, req, func(account *accountRuntime) bool {
+		return account.upstream.OwnsRelayPairing(req.PathValue("token"))
+	}, func(account *accountRuntime) { account.upstream.ServeRelayPair(w, req) })
+}
+
+func (r *accountRegistry) relayConnect(w http.ResponseWriter, req *http.Request) {
+	r.relayAccount(w, req, func(account *accountRuntime) bool {
+		return account.upstream.OwnsRelayKey(req.URL.Query().Get("key"))
+	}, func(account *accountRuntime) { account.upstream.ServeRelayConnect(w, req) })
+}
+
+func (r *accountRegistry) relayAccount(w http.ResponseWriter, req *http.Request, owns func(*accountRuntime) bool, serve func(*accountRuntime)) {
+	var selected *accountRuntime
+	for _, account := range r.accounts() {
+		if owns(account) {
+			selected = account
+			break
+		}
+	}
+	if selected == nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		fmt.Fprintln(w, `{"error":"unknown_key","message":"This device is not paired, or its pairing address expired."}`)
+		return
+	}
+	serve(selected)
+}

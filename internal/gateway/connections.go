@@ -460,9 +460,12 @@ func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request) {
 		fail("One of the fields is too long.")
 		return
 	}
-	if err := upstream.ValidatePublicURL(values["url"]); err != nil {
-		fail(err.Error())
-		return
+	relay := values["auth"] == "relay"
+	if !relay {
+		if err := upstream.ValidatePublicURL(values["url"]); err != nil {
+			fail(err.Error())
+			return
+		}
 	}
 	g.mu.RLock()
 	exists := g.cfg.idInUse(values["id"])
@@ -473,6 +476,8 @@ func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request) {
 	}
 	c := upstream.Connection{ID: values["id"], URL: values["url"], Account: values["account"], PublicOnly: true}
 	switch values["auth"] {
+	case "relay":
+		c = upstream.Connection{ID: values["id"], Account: values["account"], Relay: &upstream.RelayConfig{}}
 	case "none":
 		c.NoAuth = true
 	case "bearer":
@@ -505,6 +510,10 @@ func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request) {
 	g.mu.Unlock()
 	if err != nil {
 		fail(err.Error())
+		return
+	}
+	if relay {
+		http.Redirect(w, r, "/connections/"+c.ID+"/settings", http.StatusSeeOther)
 		return
 	}
 	http.Redirect(w, r, "/connections/"+c.ID+"/tools", http.StatusSeeOther)
@@ -631,6 +640,9 @@ func (g *Gateway) connectionView(id string) map[string]any {
 					connection["IntegrationStatus"] = "Active"
 				}
 			}
+			if c.Relay != nil {
+				g.relayView(connection, c)
+			}
 			if c.OAuth != nil {
 				connection["AuthURL"], connection["TokenURL"], connection["Scopes"] = c.OAuth.AuthURL, c.OAuth.TokenURL, strings.Join(c.OAuth.Scopes, " ")
 			}
@@ -680,6 +692,8 @@ func (g *Gateway) connectionRows(ctx context.Context) ([]connectionRow, error) {
 		row := connectionRow{ID: c.ID, Account: c.Account, Auth: "Bearer", Private: g.cfg.privateConnection(c.ID), Disabled: g.cfg.disabledConnection(c.ID)}
 		if c.JavaScript != nil {
 			row.Auth = "JavaScript"
+		} else if c.Relay != nil {
+			row.Auth = "Local relay"
 		} else if c.OAuth != nil {
 			row.Auth = "OAuth"
 		} else if c.NoAuth {
@@ -723,7 +737,7 @@ func (g *Gateway) connectionRows(ctx context.Context) ([]connectionRow, error) {
 			continue // Agents cannot use it, so its health needs no action.
 		}
 		switch row.Health.Status {
-		case "Healthy", "Not tested", "Updating credentials", "Refresh delayed":
+		case "Healthy", "Connected", "Not tested", "Updating credentials", "Refresh delayed":
 		case "Not connected":
 			row.Attention, row.Fix = true, "Connect"
 		case "Reconnect required", "Refresh uncertain":

@@ -581,6 +581,40 @@
     .oauth-fields {
     @apply hidden;
   }
+  :where(html.dashboard)
+    .setup
+    form:not(:has(option[value="relay"]:checked))
+    .relay-fields,
+  :where(html.dashboard)
+    .setup
+    form:has(option[value="relay"]:checked)
+    .url-field {
+    @apply hidden;
+  }
+  :where(html.dashboard) .relay-code {
+    font:
+      600 15px ui-monospace,
+      monospace;
+    letter-spacing: 0.08em;
+  }
+  :where(html.dashboard) .relay-code-large {
+    @apply inline-block p-[8px_14px];
+    font-size: 24px;
+    background: #f1f4ef;
+  }
+  :where(html.dashboard) .relay-pairing {
+    @apply my-4 p-4;
+    border: 1px solid #d9dfd5;
+  }
+  :where(html.dashboard) .relay-pairing h3 {
+    @apply m-[0_0_8px];
+  }
+  :where(html.dashboard) .relay-address {
+    @apply w-full;
+    font:
+      13px ui-monospace,
+      monospace;
+  }
   :where(html.dashboard) .tool-row {
     @apply grid grid-cols-[minmax(0,1fr)_210px] gap-6 p-[22px_0];
     border-bottom: 1px solid #e7ebe5;
