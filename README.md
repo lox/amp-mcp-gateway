@@ -57,6 +57,8 @@ it.
 
 ## Documentation
 
+- [Architecture](docs/architecture.md): where the gateway enforces account isolation,
+  approval, dispatch and recovery rules, and how it stores encrypted records.
 - [Development guide](docs/dev.md): runnable examples, remote MCP setup, native
   integrations, deployment, identity, and security boundaries.
 - [Local MCP relay](docs/local-relay.md): pair a companion app, such as the
@@ -67,7 +69,6 @@ it.
   and migration from amp-reviewbot.
 - [Feature matrix and TODOs](docs/todo.md): implemented capabilities, known gaps,
   and future work.
-- [Delivery plan](docs/plan.md): architecture decisions, sequencing, and acceptance
-  criteria.
+- [Delivery plan](docs/plan.md): sequencing and acceptance criteria.
 
 Run `mise run check` before submitting changes.

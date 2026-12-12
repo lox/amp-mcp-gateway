@@ -99,7 +99,9 @@ separate copies of this matrix in each document.
 - [ ] One supported effect preview and bounded mandate before a general policy system.
 - [ ] Catalogue change detection and quarantine.
 - [ ] Batched independent calls with per-operation outcomes, not transaction semantics.
-- [ ] Evaluate local semantic search before sending private tool descriptions to Jev.
+- [ ] Evaluate local semantic search first. Use external ranking only if it
+  measurably improves tool selection and its handling of private tool
+  descriptions is acceptable.
 - [ ] OpenTelemetry correlation, separate from authoritative audit storage.
 - [ ] Safe replay, information controls and explicit recovery actions.
 - [ ] Rename the Go module from its original Amp path if external consumers need it;
