@@ -119,6 +119,9 @@ public actor RelayClient {
                 try await connect(origin: origin) {
                     backoff = 1
                 }
+            } catch where settings.paused || settings.gatewayOrigin != origin || Task.isCancelled {
+                // A superseded socket says nothing about the current gateway.
+                continue
             } catch RelayError.pairingPending {
                 set(.waitingForApproval)
                 delay = 2
@@ -126,7 +129,6 @@ public actor RelayClient {
                 set(.notPaired)
                 delay = 15
             } catch {
-                if settings.paused || Task.isCancelled { continue }
                 set(.offline((error as? RelayError)?.description ?? "Gateway unreachable. Retrying."))
                 backoff = min(backoff * 2, 60)
             }
