@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -108,10 +109,12 @@ func (f *fakeAmp) Launched(_ context.Context, _ string, titles []string, _ time.
 }
 
 type fakeGitHub struct {
-	mu                          sync.Mutex
-	checks                      map[int64]map[string]any
-	pulls                       map[string]pull
-	created, finished           int
+	mu                sync.Mutex
+	checks            map[int64]map[string]any
+	pulls             map[string]pull
+	created, finished int
+	// concludes counts requests to conclude a check, including rejected ones.
+	concludes                   int
 	loseCreate, losePublish     bool
 	sharedApp                   bool
 	rejectCreate, rejectPublish int
@@ -247,6 +250,9 @@ func newGitHub(t *testing.T) (*fakeGitHub, *GitHub) {
 				f.mu.Unlock()
 				hook()
 				f.mu.Lock()
+			}
+			if concluding {
+				f.concludes++
 			}
 			if concluding && f.rejectPublish != 0 {
 				http.Error(w, "rejected", f.rejectPublish)
@@ -1002,6 +1008,93 @@ func TestOwnerCancelDuringEscalationPublishesNothing(t *testing.T) {
 	}
 }
 
+// The last live-state check catches a PR that closed after the final poll,
+// so the finished review publishes nothing.
+func TestPullClosedAsReviewEndsPublishesNothing(t *testing.T) {
+	f, gh := newGitHub(t)
+	amp := &fakeAmp{}
+	amp.execute = func(ctx context.Context, key string, j Job, onThread func(string) error) (string, error) {
+		f.mu.Lock()
+		p := f.pulls["lox/repo"]
+		p.State = "closed"
+		f.pulls["lox/repo"] = p
+		f.mu.Unlock()
+		return (&fakeAmp{}).Execute(ctx, key, reviewMode, j, onThread, func(string, StreamUsage) {})
+	}
+	s, _, _, _ := fixtureService(t, "user", amp, gh, semaphore.NewWeighted(4))
+	a := fixtureApp(t, "lox")
+	if err := s.Save(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, s, a, fixturePull("lox/repo", 44), "first", "pull_request", "opened", nil)
+	if err := s.Step(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	j := history(t, s)[0]
+	check := f.checks[j.CheckID]
+	// The fake keeps only the last output, so count conclusions: a
+	// publication followed by a cancellation would leave the same check.
+	if j.Status != "cancelled" || f.concludes != 1 || check["conclusion"] != "cancelled" || check["output"].(map[string]any)["annotations"] != nil {
+		t.Fatalf("review of a closed PR published: %s, %d conclusions, %v", j.Status, f.concludes, check)
+	}
+}
+
+// A first reviewer that fails while an early second reviewer still runs
+// stops and waits for it, so the saved outcome includes the second's thread.
+func TestFailedFirstReviewerWaitsForSecond(t *testing.T) {
+	const second = "T-00000000-0000-0000-0000-000000000456"
+	f, gh := newGitHub(t)
+	f.bigFile = earlyEscalationLines - 2
+	amp := &fakeAmp{}
+	started := make(chan struct{})
+	var returned atomic.Bool
+	amp.byMode = func(ctx context.Context, mode string, onThread func(string) error) (string, error) {
+		if mode == reviewMode {
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				return "", errors.New("second reviewer did not start alongside")
+			}
+			return "", errors.Join(errors.New("Amp review failed"), onThread(testThread))
+		}
+		close(started)
+		<-ctx.Done()
+		defer returned.Store(true)
+		// Amp names the second thread only as its CLI is stopped.
+		return "", errors.Join(errAmbiguous, onThread(second))
+	}
+	slots := semaphore.NewWeighted(4)
+	// By the time the check closes, the second reviewer has returned and
+	// released its slot: only the attempt's own slot is still held.
+	joined := false
+	f.onConclude = func() {
+		if joined = returned.Load() && slots.TryAcquire(3); joined {
+			slots.Release(3)
+		}
+	}
+	s, _, _, _ := fixtureService(t, "user", amp, gh, slots)
+	a := fixtureApp(t, "lox")
+	a.TimeoutMinutes = 30
+	if err := s.Save(t.Context(), a); err != nil {
+		t.Fatal(err)
+	}
+	deliver(t, s, a, fixturePull("lox/repo", 44), "first", "pull_request", "opened", nil)
+	if err := s.Step(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	j := history(t, s)[0]
+	var threads []string
+	for _, thread := range j.Threads {
+		threads = append(threads, thread.ID)
+	}
+	if j.Status != "failed" || !slices.Equal(threads, []string{testThread, second}) || j.Escalation == nil || !slices.Equal(j.Escalation.Threads, []string{second}) {
+		t.Fatalf("status %s, threads %v, escalation %+v", j.Status, threads, j.Escalation)
+	}
+	if !joined || f.checks[j.CheckID]["conclusion"] != "failure" {
+		t.Fatalf("second reviewer joined before finish: %v; check %v", joined, f.checks[j.CheckID])
+	}
+}
+
 func TestWebhookAuthorizationAcrossAppsAndAccounts(t *testing.T) {
 	_, gh := newGitHub(t)
 	slots := semaphore.NewWeighted(4)
@@ -1224,6 +1317,10 @@ func TestDefiniteGitHubRejectionsDoNotBlockAccount(t *testing.T) {
 				}
 				if j := history(t, s)[0]; j.Status != want || f.finished != 0 {
 					t.Fatalf("status %s, want %s; completed writes %d", j.Status, want, f.finished)
+				}
+				// A refused or lost publication is never followed by a close.
+				if phase == "publish" && f.concludes != 1 {
+					t.Fatalf("%d attempts to conclude the check, want 1", f.concludes)
 				}
 			})
 		}
