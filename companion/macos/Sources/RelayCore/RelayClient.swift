@@ -3,7 +3,7 @@ import Foundation
 public enum RelayState: Sendable, Equatable {
     case unpaired
     case paused
-    case connecting
+    case connecting(String)
     /// Connected to this gateway origin, which the open socket belongs to.
     case connected(String)
     case waitingForApproval
@@ -56,7 +56,7 @@ public actor RelayClient {
     private var socket: URLSessionWebSocketTask?
     /// The gateway the open socket belongs to.
     private var socketOrigin: String?
-    private var state: RelayState = .connecting
+    private var state: RelayState?
     private var wake = false
 
     public init(identity: RelayIdentity, settings: RelaySettings, tools: ToolProvider, session: URLSession = URLSession(configuration: .ephemeral), onState: @escaping @Sendable (RelayState) -> Void) {
@@ -90,7 +90,7 @@ public actor RelayClient {
             // Forget the socket, so a handshake finishing late cannot report it connected.
             self.socket = nil
             socketOrigin = nil
-            set(settings.paused ? .paused : .connecting)
+            set(settings.paused ? .paused : settings.gatewayOrigin.map(RelayState.connecting) ?? .unpaired)
         }
     }
 
@@ -113,12 +113,15 @@ public actor RelayClient {
                 await pause(seconds: 0.5)
                 continue
             }
-            if state != .waitingForApproval { set(.connecting) }
+            if state != .waitingForApproval { set(.connecting(origin)) }
             var delay = backoff
             do {
                 try await connect(origin: origin) {
                     backoff = 1
                 }
+            } catch where settings.paused || settings.gatewayOrigin != origin || Task.isCancelled {
+                // A superseded socket says nothing about the current gateway.
+                continue
             } catch RelayError.pairingPending {
                 set(.waitingForApproval)
                 delay = 2
@@ -126,7 +129,6 @@ public actor RelayClient {
                 set(.notPaired)
                 delay = 15
             } catch {
-                if settings.paused || Task.isCancelled { continue }
                 set(.offline((error as? RelayError)?.description ?? "Gateway unreachable. Retrying."))
                 backoff = min(backoff * 2, 60)
             }

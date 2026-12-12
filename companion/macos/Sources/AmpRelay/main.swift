@@ -19,6 +19,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     var client: RelayClient!
     var state: RelayState = .unpaired
     let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
+    let statusRow = NSMenuItem()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         do {
@@ -32,7 +33,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let menu = NSMenu()
         menu.delegate = self
         statusItem.menu = menu
-        update(settings.gatewayOrigin == nil ? .unpaired : .connecting)
+        // AppKit looks up editing shortcuts in the main menu even for an accessory app.
+        let edit = NSMenu(title: "Edit")
+        edit.addItem(withTitle: "Cut", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
+        edit.addItem(withTitle: "Copy", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
+        edit.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        edit.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a")
+        NSApp.mainMenu = NSMenu()
+        NSApp.mainMenu?.addItem(withTitle: "Edit", action: nil, keyEquivalent: "").submenu = edit
         Task { await client.start() }
         // `open AmpRelay.app --args --pair <address>` pairs without the dialog.
         let arguments = CommandLine.arguments
@@ -50,8 +58,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     func update(_ next: RelayState) {
         state = next
+        statusRow.title = statusText
         // State only: never message content.
-        FileHandle.standardError.write(Data("Amp Relay: \(statusText)\n".utf8))
+        FileHandle.standardError.write(Data("Amp Relay: \(statusRow.title)\n".utf8))
         let symbol: String
         switch next {
         case .connected: symbol = "message.badge.filled.fill"
@@ -63,11 +72,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     var statusText: String {
-        let gateway = settings.gatewayOrigin ?? ""
         switch state {
         case .unpaired: return "Not paired"
         case .paused: return "Paused · not connected"
-        case .connecting: return "Connecting to \(gateway)…"
+        case .connecting(let origin): return "Connecting to \(origin)…"
         case .connected(let origin): return "Connected to \(origin)"
         case .waitingForApproval: return "Waiting for approval on the dashboard"
         case .notPaired: return "Revoked or unknown to the gateway"
@@ -78,7 +86,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // Rebuild on open so the status, switches and permissions are current.
     func menuNeedsUpdate(_ menu: NSMenu) {
         menu.removeAllItems()
-        menu.addItem(withTitle: statusText, action: nil, keyEquivalent: "")
+        menu.addItem(statusRow)
         menu.addItem(withTitle: "Device code: \(identity.code)", action: nil, keyEquivalent: "")
         menu.addItem(.separator())
         menu.addItem(item("Pair with Gateway…", #selector(pairWithGateway)))
