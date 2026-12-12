@@ -10,7 +10,7 @@ public struct Handle: Hashable, Sendable {
         case shortCode = "short_code"
     }
 
-    let kind: Kind
+    public let kind: Kind
     private let value: String
     // Older SwiftPM accessors don't search Contents/Resources in release apps.
     private static let phones = Mutex(PhoneNumberUtility {
@@ -24,7 +24,7 @@ public struct Handle: Hashable, Sendable {
         return try Data(contentsOf: metadata)
     })
 
-    init?(_ raw: String, region: String = Locale.current.region?.identifier ?? "ZZ") {
+    public init?(_ raw: String, region: String = Locale.current.region?.identifier ?? "ZZ") {
         let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
         guard text.contains(where: { $0.isLetter || $0.isNumber }) else { return nil }
         if text.contains("@") || text.contains(where: \.isLetter) {

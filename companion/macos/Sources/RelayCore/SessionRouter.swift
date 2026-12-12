@@ -9,6 +9,28 @@ public protocol ToolProvider: Sendable {
     func call(_ name: String, arguments: [String: Value]) async -> CallTool.Result
 }
 
+extension Tool {
+    /// Anything not marked read-only may change data, so it is off until the
+    /// owner switches it on.
+    public var writes: Bool { annotations.readOnlyHint != true }
+}
+
+/// Serves several providers' tools as one list. Names must be unique.
+public struct CombinedTools: ToolProvider {
+    let providers: [ToolProvider]
+
+    public init(_ providers: [ToolProvider]) { self.providers = providers }
+
+    public var tools: [Tool] { providers.flatMap(\.tools) }
+
+    public func call(_ name: String, arguments: [String: Value]) async -> CallTool.Result {
+        guard let provider = providers.first(where: { $0.tools.contains { $0.name == name } }) else {
+            return .init(content: [.text("Unknown tool \(name).")], isError: true)
+        }
+        return await provider.call(name, arguments: arguments)
+    }
+}
+
 /// Applies the device's on/off switches. Switched-off tools stay listed, so
 /// the gateway's reviewed catalogue does not change, but calls are refused
 /// here without running.
@@ -24,10 +46,10 @@ public struct SwitchedTools: ToolProvider {
     public var tools: [Tool] { provider.tools }
 
     public func call(_ name: String, arguments: [String: Value]) async -> CallTool.Result {
-        guard provider.tools.contains(where: { $0.name == name }) else {
+        guard let tool = provider.tools.first(where: { $0.name == name }) else {
             return .init(content: [.text("Unknown tool \(name).")], isError: true)
         }
-        guard settings.isEnabled(name) else {
+        guard settings.isEnabled(name, writes: tool.writes) else {
             return .init(content: [.text("The \(name) tool is switched off on this device.")], isError: true)
         }
         return await provider.call(name, arguments: arguments)

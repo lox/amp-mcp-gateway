@@ -11,7 +11,10 @@ final class CountingTools: ToolProvider, @unchecked Sendable {
     private let lock = NSLock()
     private var count = 0
     var calls: Int { lock.withLock { count } }
-    var tools: [Tool] { [Tool(name: "read", description: "Read", inputSchema: ["type": "object"])] }
+    var tools: [Tool] {
+        [Tool(name: "read", description: "Read", inputSchema: ["type": "object"], annotations: [.readOnly]),
+         Tool(name: "write", description: "Write", inputSchema: ["type": "object"])]
+    }
     func call(_ name: String, arguments: [String: Value]) async -> CallTool.Result {
         lock.withLock { count += 1 }
         return .init(content: [.text("ran \(name)")])
@@ -73,9 +76,27 @@ struct SwitchedToolsTests {
         let refused = await tools.call("read", arguments: [:])
         #expect(refused.isError)
         #expect(provider.calls == 0)
-        #expect(tools.tools.map(\.name) == ["read"])  // Still listed: the gateway's review stays valid.
+        #expect(tools.tools.map(\.name) == ["read", "write"])  // Still listed: the gateway's review stays valid.
         settings.setEnabled("read", true)
         #expect(!(await tools.call("read", arguments: [:])).isError)
+        #expect(provider.calls == 1)
+    }
+
+    @Test("a tool not marked read-only stays off until switched on, including over older settings")
+    func writesOptIn() async {
+        let provider = CountingTools()
+        let settings = freshSettings()
+        let tools = SwitchedTools(provider: provider, settings: settings)
+        #expect(await tools.call("write", arguments: [:]).isError)
+        // Settings saved by a version that only knew switched-off tools.
+        settings.disabledTools = ["read"]
+        settings.setEnabled("read", true)
+        #expect(await tools.call("write", arguments: [:]).isError)
+        #expect(provider.calls == 0)
+        settings.setEnabled("write", true, writes: true)
+        #expect(!(await tools.call("write", arguments: [:])).isError)
+        settings.setEnabled("write", false, writes: true)
+        #expect(await tools.call("write", arguments: [:]).isError)
         #expect(provider.calls == 1)
     }
 

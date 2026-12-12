@@ -23,7 +23,9 @@ Two paths need evidence beyond the local fixtures:
   and exercise the HTTP broker against a live provider.
 - For the [Mac companion](local-relay.md), validate read-only search against a
   real `chat.db` with the owner's permission and Full Disk Access. Check Pause,
-  tool switches and revocation without recording private messages. Signal Desktop
+  tool switches and revocation without recording private messages. Exercise one
+  Contacts create and update on an invented contact in the real address book,
+  then delete it by hand in Contacts. Signal Desktop
   can wait. Messenger is out of scope.
 
 ## Try one resource-scoped approval before generalizing

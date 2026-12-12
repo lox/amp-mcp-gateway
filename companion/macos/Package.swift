@@ -21,11 +21,14 @@ let package = Package(
         .target(name: "RelayCore", dependencies: [mcp, logging]),
         // Read-only Messages and Contacts access. Contains no send code.
         .target(name: "MessagesReader", dependencies: ["RelayCore", mcp, "PhoneNumberKit"]),
+        // Contacts search, get, create and update. No delete.
+        .target(name: "ContactsBook", dependencies: ["RelayCore", "MessagesReader", mcp]),
         // Synthetic chat.db for tests and demos. Never reads real data.
         .target(name: "MessagesFixture"),
-        .executableTarget(name: "AmpRelay", dependencies: ["RelayCore", "MessagesReader"]),
+        .executableTarget(name: "AmpRelay", dependencies: ["RelayCore", "MessagesReader", "ContactsBook"]),
         .executableTarget(name: "RelayFixtureTool", dependencies: ["MessagesFixture"]),
         .testTarget(name: "MessagesReaderTests", dependencies: ["MessagesReader", "MessagesFixture", mcp]),
+        .testTarget(name: "ContactsBookTests", dependencies: ["ContactsBook", "RelayCore", mcp]),
         .testTarget(name: "RelayCoreTests", dependencies: ["RelayCore", mcp, logging]),
     ]
 )

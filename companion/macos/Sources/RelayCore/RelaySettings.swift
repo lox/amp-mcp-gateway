@@ -4,7 +4,7 @@ import Foundation
 /// them; the relay observes them, including changes made by `defaults write`,
 /// so Pause and the tool switches apply immediately.
 public final class RelaySettings: NSObject, @unchecked Sendable {
-    public static let keys = ["gatewayOrigin", "paused", "disabledTools"]
+    public static let keys = ["gatewayOrigin", "paused", "disabledTools", "enabledWriteTools"]
 
     public let defaults: UserDefaults
     private let lock = NSLock()
@@ -43,12 +43,27 @@ public final class RelaySettings: NSObject, @unchecked Sendable {
         set { defaults.set(newValue.sorted(), forKey: "disabledTools") }
     }
 
-    public func isEnabled(_ tool: String) -> Bool { !disabledTools.contains(tool) }
+    /// Tools that change data are off until switched on here, so a missing
+    /// setting, such as after an upgrade that adds one, keeps them off.
+    public var enabledWriteTools: Set<String> {
+        get { Set(defaults.stringArray(forKey: "enabledWriteTools") ?? []) }
+        set { defaults.set(newValue.sorted(), forKey: "enabledWriteTools") }
+    }
 
-    public func setEnabled(_ tool: String, _ enabled: Bool) {
-        var disabled = disabledTools
-        if enabled { disabled.remove(tool) } else { disabled.insert(tool) }
-        disabledTools = disabled
+    public func isEnabled(_ tool: String, writes: Bool = false) -> Bool {
+        writes ? enabledWriteTools.contains(tool) : !disabledTools.contains(tool)
+    }
+
+    public func setEnabled(_ tool: String, _ enabled: Bool, writes: Bool = false) {
+        if writes {
+            var tools = enabledWriteTools
+            if enabled { tools.insert(tool) } else { tools.remove(tool) }
+            enabledWriteTools = tools
+        } else {
+            var disabled = disabledTools
+            if enabled { disabled.remove(tool) } else { disabled.insert(tool) }
+            disabledTools = disabled
+        }
     }
 
     public func onChange(_ handler: @escaping @Sendable () -> Void) {

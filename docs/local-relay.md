@@ -6,7 +6,8 @@ device dials out to the gateway over a WebSocket and serves MCP on that socket.
 The gateway runs its normal MCP client session over it, so policies, approvals,
 private connections and the audit ledger apply exactly as for remote servers.
 
-The first companion is the read-only [Mac Messages app](#mac-messages-companion).
+The first companion is the [Mac app](#mac-companion), which serves read-only
+Messages tools and Contacts tools.
 
 ## How a device is trusted
 
@@ -64,10 +65,11 @@ Signatures cover `amp-mcp-gateway local relay v1\n<action>\n<origin>\n<value>`,
 where the action is `pair` (value: pairing token) or `connect` (value: nonce).
 Each gateway MCP session has its own session ID on the shared socket.
 
-## Mac Messages companion
+## Mac companion
 
-`companion/macos` is a menu bar app that serves three read-only tools:
-`messages_list_chats`, `messages_read_chat` and `messages_search`. It reads
+`companion/macos` is a menu bar app that serves three read-only Messages tools,
+`messages_list_chats`, `messages_read_chat` and `messages_search`, and the
+[Contacts tools](#contacts-tools). It reads
 `~/Library/Messages/chat.db` through SQLite opened read-only with `query_only`,
 decodes the `attributedBody` column that holds most text on modern macOS, and
 optionally reads Contacts for names. It has no send code, so it never asks for
@@ -96,6 +98,57 @@ The app menu shows the connection state, the device code, **Pair with Gateway…
 **Pause** (closes the socket until resumed), an on/off switch per tool, and the
 Full Disk Access and Contacts status. A switched-off tool stays listed so the
 gateway's review stays valid, but the app refuses calls to it without running them.
+Tools not marked read-only, shown as **(changes data)**, start switched off,
+including when an upgrade adds them, and stay off until switched on in the menu.
+
+### Contacts tools
+
+- `contacts_search` finds contacts by part of a name, organisation or email, or
+  by a phone number in any format or a run of its digits. It returns at most 50
+  contacts (10 by default) and says when there are more.
+- `contacts_get` reads one contact by the ID from a search.
+- `contacts_create` adds a contact with given and family names, organisation,
+  phones and emails. It refuses when an existing contact has the same name, or
+  shares a phone number or email, and lists those contacts. The caller must
+  repeat with their IDs in `distinct_from` to create it anyway.
+- `contacts_update` changes those fields on one contact. It takes the `version`
+  from the caller's latest read and refuses if the contact changed since then.
+  Removals must name a value exactly as shown and match one entry; an addition
+  already on the contact is refused. Every other field and entry, including notes,
+  addresses, birthdays, photos and entry labels, stays as it was, because the
+  app fetches and saves only the fields it shows.
+
+Results report what Contacts holds after the save. There is no delete tool. The
+app never asks for Contacts access from a tool call; without access each tool
+says so. On macOS one Contacts permission covers reading and writing, so writes
+are governed by the menu switches and gateway policy.
+
+The version check covers only the fields the tools show, and Contacts has no
+conditional save, so a change made in the moment between the check and the save
+can still be overwritten. Linked cards are read and saved as one unified contact;
+how Contacts spreads an edit across the linked cards has not been tested.
+
+To let agents edit contacts:
+
+1. On the device's **Tools & permissions** page, choose **Refresh tools**, set
+   `contacts_create` and `contacts_update` to **Require approval** (or Block),
+   and save. Approval shows the exact arguments before anything runs.
+2. In the app menu, switch on `contacts_create (changes data)` and
+   `contacts_update (changes data)`. Switching one off refuses later calls at
+   once; a call already running still finishes.
+
+Keep these risks in mind:
+
+- **Standing grants.** The **Approve & trust …** choices on an approval let
+  later calls of one tool, or of every tool on the device's connection, run
+  without asking for the rest of that thread or project. A grant made for a
+  read can then let writes through. Use **Approve once** for Contacts writes.
+- **History.** The gateway's operation history and audit ledger keep each call's
+  arguments and results, which include names, numbers and emails. Contacts keeps
+  no undo history for these edits; to reverse one, edit the contact again.
+- **Sync.** Contacts syncs saves to iCloud, Exchange or Google accounts, and from
+  there to the owner's other devices. A mistaken edit spreads, and a sync
+  conflict can overwrite it or an edit made elsewhere.
 
 ### Build and install
 
@@ -117,7 +170,8 @@ ad-hoc build asks again after each rebuild. To keep grants across rebuilds, set
 1. In System Settings › Privacy & Security › Full Disk Access, click **+**, choose
    `AmpRelay.app`, and turn it on. Quit and reopen the app. The menu then shows
    **Messages: readable**.
-2. Optional: choose **Contacts: allow names…** in the menu and allow access.
+2. Optional: choose **Contacts: allow access…** in the menu and allow access.
+   Messages tools then show contact names, and the Contacts tools work.
 
 ### Pair
 
@@ -144,17 +198,19 @@ swift run relay-fixture /tmp/fixture-chat.db
 
 `relay-fixture` writes a synthetic `chat.db` with invented contacts and messages.
 It only creates new files and refuses a path that already exists.
-`AMP_RELAY_DB` points the app at it, and `AMP_RELAY_PROFILE` keeps a separate key
-and settings, so a demo never touches real data:
+`AMP_RELAY_DB` points the app at it, `AMP_RELAY_CONTACTS=fixture` serves invented
+in-memory contacts instead of the Mac's Contacts, and `AMP_RELAY_PROFILE` keeps a
+separate key and settings, so a demo never touches real data:
 
 ```sh
 open -n --env AMP_RELAY_PROFILE=demo --env AMP_RELAY_DB=/tmp/fixture-chat.db \
+  --env AMP_RELAY_CONTACTS=fixture \
   companion/macos/.build/AmpRelay.app --args --pair '<pairing address>'
 ```
 
 `--pair` submits the key without the dialog. Settings live in the
 `com.ampcode.relay[.profile]` defaults domain (`paused`, `disabledTools`,
-`gatewayOrigin`); the app applies changes immediately. Changing or clearing
+`enabledWriteTools`, `gatewayOrigin`); the app applies changes immediately. Changing or clearing
 `gatewayOrigin` closes the socket to the previous gateway.
 
 Signal Desktop, whose database key is wrapped by the "Signal Safe Storage"
