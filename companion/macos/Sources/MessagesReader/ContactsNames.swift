@@ -39,23 +39,33 @@ public final class ContactsNames: NameResolver, @unchecked Sendable {
 }
 
 /// Follows the current Contacts permission: it reads names after access is
-/// granted and drops them if access is revoked, without restarting the app.
+/// granted, forgets them when access is revoked, and reloads them when
+/// Contacts changes, without restarting the app.
 public final class LiveContactsNames: NameResolver, @unchecked Sendable {
-    private let lock = NSLock()
-    private var loaded: (authorized: Bool, names: ContactsNames)?
+    private let lock = NSLock()  // Guards cache.
+    private var cache: ContactsNames?
+    private var observer: NSObjectProtocol?
 
-    public init() {}
+    public init() {
+        observer = NotificationCenter.default.addObserver(forName: .CNContactStoreDidChange, object: nil, queue: nil) { [weak self] _ in
+            self?.reset()
+        }
+    }
+
+    deinit { observer.map(NotificationCenter.default.removeObserver) }
 
     public func name(for handle: String) -> String? {
-        let authorized = ContactsNames.authorized
-        guard authorized else { return nil }
+        guard ContactsNames.authorized else {
+            reset()
+            return nil
+        }
         let names = lock.withLock {
-            if loaded?.authorized != authorized { loaded = (authorized, ContactsNames()) }
-            return loaded!.names
+            if cache == nil { cache = ContactsNames() }
+            return cache!
         }
         return names.name(for: handle)
     }
 
-    /// Reloads names on the next lookup, such as after Contacts changes.
-    public func reset() { lock.withLock { loaded = nil } }
+    /// Reloads names on the next lookup.
+    public func reset() { lock.withLock { cache = nil } }
 }

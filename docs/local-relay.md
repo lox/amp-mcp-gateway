@@ -80,8 +80,9 @@ gateway's review stays valid, but the app refuses calls to it without running th
 
 ### Build and install
 
-Requires macOS 15 and Swift 6.2.3 or later (Xcode 26.2 or later), because the
-pinned MCP Swift SDK `1.0.0-rc.1` needs both.
+The app runs on macOS 15 or later. Building it needs Swift 6.2.3 or later
+(Xcode 26.2 or later, which itself needs macOS 15.6), because the pinned MCP
+Swift SDK `1.0.0-rc.1` requires that toolchain.
 
 ```sh
 companion/macos/build-app.sh

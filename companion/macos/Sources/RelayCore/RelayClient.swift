@@ -4,7 +4,8 @@ public enum RelayState: Sendable, Equatable {
     case unpaired
     case paused
     case connecting
-    case connected
+    /// Connected to this gateway origin, which the open socket belongs to.
+    case connected(String)
     case waitingForApproval
     case notPaired
     case offline(String)
@@ -84,8 +85,9 @@ public actor RelayClient {
     /// Pause, unpair or pairing with another gateway closes the current socket
     /// at once, so the previous gateway loses access immediately.
     func settingsChanged() {
-        if settings.paused || settings.gatewayOrigin != socketOrigin {
-            socket?.cancel(with: .goingAway, reason: nil)
+        if settings.paused || settings.gatewayOrigin != socketOrigin, let socket {
+            socket.cancel(with: .goingAway, reason: nil)
+            set(settings.paused ? .paused : .connecting)
         }
     }
 
@@ -174,7 +176,7 @@ public actor RelayClient {
         try await task.send(.string(String(decoding: hello, as: UTF8.self)))
         guard try await Self.json(task.receive())["type"] == "ready" else { throw RelayError.protocolViolation }
         onReady()
-        set(.connected)
+        set(.connected(origin))
         let router = SessionRouter(tools: tools) { frame in
             try await task.send(.string(String(decoding: frame, as: UTF8.self)))
         }

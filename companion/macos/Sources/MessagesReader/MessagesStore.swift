@@ -75,6 +75,7 @@ public struct MessagesStore: Sendable {
         var participants: [Int64: [String]] = [:]
         try db.query("SELECT chj.chat_id, h.id FROM chat_handle_join chj JOIN handle h ON h.ROWID = chj.handle_id ORDER BY h.ROWID") { row in
             participants[row.int(0), default: []].append(display(row.text(1)))
+            return true
         }
         var chats: [Chat] = []
         try db.query(
@@ -90,6 +91,7 @@ public struct MessagesStore: Sendable {
             let title = row.text(1).flatMap { $0.isEmpty ? nil : $0 } ?? people.joined(separator: ", ")
             let last = sqlite3IsNull(row, 3) ? nil : Self.iso(row.int(3))
             chats.append(Chat(chatID: id, name: title, participants: people, lastMessageAt: last))
+            return true
         }
         return chats
     }
@@ -100,7 +102,7 @@ public struct MessagesStore: Sendable {
     /// refuses to open it.
     public func isReadable() -> Bool {
         guard let db = try? ReadOnlyDatabase(path: path) else { return false }
-        return (try? db.query("SELECT 1 FROM message LIMIT 1") { _ in }) != nil
+        return (try? db.query("SELECT 1 FROM message LIMIT 1") { _ in false }) != nil
     }
 
     static let messageColumns = """
@@ -124,7 +126,8 @@ public struct MessagesStore: Sendable {
         var result: [Message] = []
         // Rows without text, such as attachments, do not count towards the limit.
         try db.query(Self.messageColumns + " WHERE cmj.chat_id = ? ORDER BY m.date DESC LIMIT ?", [.int(chatID), .int(Int64(scanLimit))]) { row in
-            if result.count < limit, let m = message(row) { result.append(m) }
+            if let m = message(row) { result.append(m) }
+            return result.count < limit
         }
         return result.reversed()
     }
@@ -146,10 +149,10 @@ public struct MessagesStore: Sendable {
         sql += " ORDER BY m.date DESC LIMIT ?"
         bindings.append(.int(Int64(scanLimit)))
         try db.query(sql, bindings) { row in
-            guard result.count < limit, let m = message(row),
-                m.text.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil
-            else { return }
-            result.append(m)
+            if let m = message(row), m.text.range(of: needle, options: [.caseInsensitive, .diacriticInsensitive]) != nil {
+                result.append(m)
+            }
+            return result.count < limit
         }
         return result
     }

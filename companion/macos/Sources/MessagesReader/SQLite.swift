@@ -42,7 +42,8 @@ final class ReadOnlyDatabase {
         }
     }
 
-    func query(_ sql: String, _ bindings: [Binding] = [], row: (Row) throws -> Void) throws {
+    /// Runs sql, calling `row` for each result until it returns false.
+    func query(_ sql: String, _ bindings: [Binding] = [], row: (Row) throws -> Bool) throws {
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK, let statement else {
             throw MessagesError.query(String(cString: sqlite3_errmsg(db)))
@@ -59,7 +60,7 @@ final class ReadOnlyDatabase {
         }
         while true {
             switch sqlite3_step(statement) {
-            case SQLITE_ROW: try row(Row(statement: statement))
+            case SQLITE_ROW: if try !row(Row(statement: statement)) { return }
             case SQLITE_DONE: return
             default: throw MessagesError.query(String(cString: sqlite3_errmsg(db)))
             }

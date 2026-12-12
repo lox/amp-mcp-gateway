@@ -74,11 +74,22 @@ struct MessagesStoreTests {
         let store = try fixtureStore()
         let before = try Data(contentsOf: URL(fileURLWithPath: store.path))
         let db = try ReadOnlyDatabase(path: store.path)
-        #expect(throws: MessagesError.self) { try db.query("DELETE FROM message") { _ in } }
-        #expect(throws: MessagesError.self) { try db.query("INSERT INTO handle (id) VALUES ('x')") { _ in } }
+        #expect(throws: MessagesError.self) { try db.query("DELETE FROM message") { _ in true } }
+        #expect(throws: MessagesError.self) { try db.query("INSERT INTO handle (id) VALUES ('x')") { _ in true } }
         _ = try store.search("a", limit: 50)
         #expect(try Data(contentsOf: URL(fileURLWithPath: store.path)) == before)
         #expect(try store.search("pineapple", limit: 10).count == 1)
+    }
+
+    @Test("a query stops reading rows once the caller has enough")
+    func stopsEarly() throws {
+        let db = try ReadOnlyDatabase(path: try fixtureStore().path)
+        var rows = 0
+        try db.query("SELECT ROWID FROM message") { _ in
+            rows += 1
+            return rows < 2
+        }
+        #expect(rows == 2)
     }
 
     @Test("the fixture writer never overwrites an existing file")
@@ -86,7 +97,9 @@ struct MessagesStoreTests {
         let store = try fixtureStore()
         let before = try Data(contentsOf: URL(fileURLWithPath: store.path))
         #expect(throws: FixtureError.self) { try MessagesFixture.write(to: store.path) }
-        #expect(throws: FixtureError.self) { try MessagesFixture.write(to: FileManager.default.temporaryDirectory.path) }
+        // A directory, with a file the old recursive delete would have removed.
+        let directory = URL(fileURLWithPath: store.path).deletingLastPathComponent()
+        #expect(throws: FixtureError.self) { try MessagesFixture.write(to: directory.path) }
         #expect(try Data(contentsOf: URL(fileURLWithPath: store.path)) == before)
     }
 

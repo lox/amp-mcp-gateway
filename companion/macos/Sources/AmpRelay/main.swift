@@ -59,7 +59,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         default: symbol = "message.badge"
         }
         statusItem.button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: "Amp Relay")
-        statusItem.button?.appearsDisabled = next != .connected
+        if case .connected = next { statusItem.button?.appearsDisabled = false } else { statusItem.button?.appearsDisabled = true }
     }
 
     var statusText: String {
@@ -68,7 +68,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         case .unpaired: return "Not paired"
         case .paused: return "Paused · not connected"
         case .connecting: return "Connecting to \(gateway)…"
-        case .connected: return "Connected to \(gateway)"
+        case .connected(let origin): return "Connected to \(origin)"
         case .waitingForApproval: return "Waiting for approval on the dashboard"
         case .notPaired: return "Revoked or unknown to the gateway"
         case .offline(let reason): return reason
