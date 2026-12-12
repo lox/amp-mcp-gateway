@@ -88,37 +88,44 @@ func accountRouter(expectedHost string, next http.Handler) http.Handler {
 // issued its pairing token or pinned its key. Routing grants nothing: the
 // account's handler verifies the device's signature.
 func (r *accountRegistry) relayPair(w http.ResponseWriter, req *http.Request) {
-	r.relayAccount(w, req, func(account *accountRuntime) bool {
-		return account.upstream.OwnsRelayPairing(req.PathValue("token"))
-	}, func(account *accountRuntime) { account.upstream.ServeRelayPair(w, req) })
+	for _, account := range r.accounts() {
+		if account.upstream.OwnsRelayPairing(req.PathValue("token")) {
+			account.upstream.ServeRelayPair(w, req)
+			return
+		}
+	}
+	relayUnknown(w)
 }
 
 func (r *accountRegistry) relayConnect(w http.ResponseWriter, req *http.Request) {
-	r.relayAccount(w, req, func(account *accountRuntime) bool {
-		return account.upstream.OwnsRelayKey(req.URL.Query().Get("key"))
-	}, func(account *accountRuntime) { account.upstream.ServeRelayConnect(w, req) })
-}
-
-// A key pinned in more than one account has no single owner, so it is refused
-// until one account revokes it.
-func (r *accountRegistry) relayAccount(w http.ResponseWriter, req *http.Request, owns func(*accountRuntime) bool, serve func(*accountRuntime)) {
-	var selected *accountRuntime
+	fingerprint := req.URL.Query().Get("key")
+	var pinned, pending []*accountRuntime
 	for _, account := range r.accounts() {
-		if owns(account) {
-			if selected != nil {
-				w.Header().Set("Content-Type", "application/json")
-				w.WriteHeader(http.StatusConflict)
-				fmt.Fprintln(w, `{"error":"ambiguous_key","message":"This device is paired with more than one account. Revoke it in all but one."}`)
-				return
-			}
-			selected = account
+		if account.upstream.PinsRelayKey(fingerprint) {
+			pinned = append(pinned, account)
+		} else if account.upstream.AwaitsRelayKey(fingerprint) {
+			pending = append(pending, account)
 		}
 	}
-	if selected == nil {
+	// A pinned key goes to its account even while another account has an
+	// unapproved submission of it. Pinned in two accounts, it has no single
+	// owner and is refused until one revokes it.
+	switch {
+	case len(pinned) > 1:
 		w.Header().Set("Content-Type", "application/json")
-		w.WriteHeader(http.StatusUnauthorized)
-		fmt.Fprintln(w, `{"error":"unknown_key","message":"This device is not paired, or its pairing address expired."}`)
-		return
+		w.WriteHeader(http.StatusConflict)
+		fmt.Fprintln(w, `{"error":"ambiguous_key","message":"This device is paired with more than one account. Revoke it in all but one."}`)
+	case len(pinned) == 1:
+		pinned[0].upstream.ServeRelayConnect(w, req)
+	case len(pending) > 0:
+		pending[0].upstream.ServeRelayConnect(w, req)
+	default:
+		relayUnknown(w)
 	}
-	serve(selected)
+}
+
+func relayUnknown(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusUnauthorized)
+	fmt.Fprintln(w, `{"error":"unknown_key","message":"This device is not paired, or its pairing address expired."}`)
 }

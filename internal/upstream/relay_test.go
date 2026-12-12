@@ -211,7 +211,7 @@ func (h *relayHarness) pairAndConnect(t *testing.T, ctx context.Context, f *fake
 		t.Fatalf("pair status %d", status)
 	}
 	view, _ := h.manager.PendingRelayPairing("device")
-	key, err := h.manager.RelayKeyForApproval("device", view.Code)
+	_, key, err := h.manager.RelayKeyForApproval("device", view.Code)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,10 +261,10 @@ func TestRelayPairsAndCallsThroughDevice(t *testing.T) {
 	if !ok || view.Code != RelayCode(f.public) {
 		t.Fatalf("dashboard code = %q, want the device's %q", view.Code, RelayCode(f.public))
 	}
-	if _, err := h.manager.RelayKeyForApproval("device", "0000-0000"); err == nil {
+	if _, _, err := h.manager.RelayKeyForApproval("device", "0000-0000"); err == nil {
 		t.Fatal("approved a code the owner was not shown")
 	}
-	key, err := h.manager.RelayKeyForApproval("device", view.Code)
+	_, key, err := h.manager.RelayKeyForApproval("device", view.Code)
 	if err != nil || key != f.public {
 		t.Fatalf("RelayKeyForApproval = %q, %v", key, err)
 	}
@@ -409,7 +409,7 @@ func TestRelayVerifiesCanonicalOrigin(t *testing.T) {
 		t.Fatalf("pair with canonical origin = %d", status)
 	}
 	view, _ := h.manager.PendingRelayPairing("device")
-	key, _ := h.manager.RelayKeyForApproval("device", view.Code)
+	_, key, _ := h.manager.RelayKeyForApproval("device", view.Code)
 	next, _ := New(upper, []Connection{{ID: "device", Relay: &RelayConfig{PublicKey: key}}}, nil)
 	h.manager.Install(next)
 	if _, status, err := f.connect(ctx, h.origin); err != nil {

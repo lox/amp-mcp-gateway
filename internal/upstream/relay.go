@@ -178,21 +178,28 @@ func (m *Manager) PendingRelayPairing(id string) (RelayPairing, bool) {
 	return RelayPairing{Token: p.token, Expires: p.expires, Code: RelayCode(p.publicKey)}, true
 }
 
-// RelayKeyForApproval returns the key id's device submitted when its code
-// matches the one the owner was shown. The caller pins it by saving the
-// catalogue, then ends the pairing with CancelRelayPairing, so a failed save
-// leaves the pairing for another attempt.
-func (m *Manager) RelayKeyForApproval(id, code string) (string, error) {
+// RelayKeyForApproval returns the pairing token and the key id's device
+// submitted when its code matches the one the owner was shown. The caller
+// pins the key by saving the catalogue, then ends that exact pairing with
+// EndRelayPairing, so a failed save leaves it for another attempt.
+func (m *Manager) RelayKeyForApproval(id, code string) (string, string, error) {
 	m.relayMu.Lock()
 	defer m.relayMu.Unlock()
 	p := m.currentPairing(id)
 	if p == nil || p.publicKey == "" {
-		return "", errors.New("no device is waiting for approval; start pairing again")
+		return "", "", errors.New("no device is waiting for approval; start pairing again")
 	}
 	if RelayCode(p.publicKey) != code {
-		return "", errors.New("the device's code changed; compare the new code before approving")
+		return "", "", errors.New("the device's code changed; compare the new code before approving")
 	}
-	return p.publicKey, nil
+	return p.token, p.publicKey, nil
+}
+
+// EndRelayPairing discards one pairing by its token.
+func (m *Manager) EndRelayPairing(token string) {
+	m.relayMu.Lock()
+	defer m.relayMu.Unlock()
+	delete(m.pairings, token)
 }
 
 // RelayKeyFingerprint returns the routing fingerprint of a valid key.
@@ -204,8 +211,9 @@ func RelayKeyFingerprint(publicKey string) string {
 	return relayFingerprint(der)
 }
 
-// OwnsRelayPairing and OwnsRelayKey route unauthenticated companion requests
-// to an account. They grant nothing: the handlers verify signatures.
+// OwnsRelayPairing, PinsRelayKey and AwaitsRelayKey route unauthenticated
+// companion requests to an account. They grant nothing: the handlers verify
+// signatures.
 func (m *Manager) OwnsRelayPairing(token string) bool {
 	m.relayMu.Lock()
 	defer m.relayMu.Unlock()
@@ -214,11 +222,12 @@ func (m *Manager) OwnsRelayPairing(token string) bool {
 	return ok
 }
 
-func (m *Manager) OwnsRelayKey(fingerprint string) bool {
+func (m *Manager) PinsRelayKey(fingerprint string) bool {
 	c, _ := m.relayByFingerprint(fingerprint)
-	if c != nil {
-		return true
-	}
+	return c != nil
+}
+
+func (m *Manager) AwaitsRelayKey(fingerprint string) bool {
 	m.relayMu.Lock()
 	defer m.relayMu.Unlock()
 	return m.pendingFingerprint(fingerprint)
@@ -279,11 +288,12 @@ func (m *Manager) ServeRelayPair(w http.ResponseWriter, r *http.Request) {
 		writeRelayError(w, http.StatusBadRequest, "invalid_request", "Invalid pairing request.")
 		return
 	}
-	key, _, err := parseRelayKey(in.PublicKey)
+	key, der, err := parseRelayKey(in.PublicKey)
 	if err != nil {
 		writeRelayError(w, http.StatusBadRequest, "invalid_key", err.Error())
 		return
 	}
+	in.PublicKey = base64.StdEncoding.EncodeToString(der) // One encoding per key.
 	token := r.PathValue("token")
 	if !verifyRelaySignature(key, relayMessage("pair", m.relayOrigin(), token), in.Signature) {
 		writeRelayError(w, http.StatusUnauthorized, "invalid_signature", "The pairing signature does not match this gateway.")

@@ -41,22 +41,38 @@ func (g *Gateway) registerRelay(mux *http.ServeMux) {
 			http.NotFound(w, r)
 			return
 		}
-		key, err := g.upstream.RelayKeyForApproval(id, r.PostForm.Get("code"))
-		if err != nil {
-			http.Error(w, err.Error(), http.StatusConflict)
-			return
+		// Holding g.mu from reading the pairing to ending it serializes
+		// approvals and revocations, so one pairing is approved at most once.
+		g.mu.Lock()
+		token, key, err := g.upstream.RelayKeyForApproval(id, r.PostForm.Get("code"))
+		if err == nil {
+			err = g.pinRelayKey(r, id, key, "relay-key-paired")
 		}
-		if g.pinRelayKey(w, r, id, key, "relay-key-paired") {
-			g.upstream.CancelRelayPairing(id)
+		if err == nil {
+			g.upstream.EndRelayPairing(token)
 		}
+		g.mu.Unlock()
+		relayRedirect(w, r, id, err)
 	})
 	mux.HandleFunc("POST /connections/{id}/relay/revoke", func(w http.ResponseWriter, r *http.Request) {
-		if !g.relayConnection(r.PathValue("id")) {
+		id := r.PathValue("id")
+		if !g.relayConnection(id) {
 			http.NotFound(w, r)
 			return
 		}
-		g.pinRelayKey(w, r, r.PathValue("id"), "", "relay-key-revoked")
+		g.mu.Lock()
+		err := g.pinRelayKey(r, id, "", "relay-key-revoked")
+		g.mu.Unlock()
+		relayRedirect(w, r, id, err)
 	})
+}
+
+func relayRedirect(w http.ResponseWriter, r *http.Request, id string, err error) {
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusConflict)
+		return
+	}
+	http.Redirect(w, r, "/connections/"+id+"/settings", http.StatusSeeOther)
 }
 
 func (g *Gateway) relayConnection(id string) bool {
@@ -68,29 +84,22 @@ func (g *Gateway) relayConnection(id string) bool {
 // pinRelayKey saves key ("" revokes) as the only device allowed to serve id.
 // Like reconnecting OAuth, it denies the connection's queued requests and
 // revokes its standing approvals, and the key joins every tool's binding.
-// Installing the change closes the previous device's socket.
-// A key serves one connection only, so a device's socket has one owner.
-func (g *Gateway) pinRelayKey(w http.ResponseWriter, r *http.Request, id, key, kind string) bool {
-	g.mu.Lock()
+// Installing the change closes the previous device's socket. A key serves
+// one connection only, so a device's socket has one owner. Caller holds g.mu.
+func (g *Gateway) pinRelayKey(r *http.Request, id, key, kind string) error {
 	next := g.catalogue()
 	i := slices.IndexFunc(next.Connections, func(c upstream.Connection) bool { return c.ID == id && c.Relay != nil })
-	err := errors.New("connection not found")
+	if i < 0 {
+		return errors.New("connection not found")
+	}
+	fingerprint := upstream.RelayKeyFingerprint(key)
 	if key != "" && slices.ContainsFunc(next.Connections, func(c upstream.Connection) bool {
-		return c.ID != id && c.Relay != nil && c.Relay.PublicKey == key
+		return c.ID != id && c.Relay != nil && upstream.RelayKeyFingerprint(c.Relay.PublicKey) == fingerprint
 	}) {
-		err, i = errors.New("this device is already paired with another connection; revoke it there first"), -1
+		return errors.New("this device is already paired with another connection; revoke it there first")
 	}
-	if i >= 0 {
-		next.Connections[i].Relay = &upstream.RelayConfig{PublicKey: key}
-		err = g.commitCatalogue(r.Context(), next, &connectionChange{id: id, reason: "connection-reauthorized"}, store.Event{Kind: kind, Actor: browserActor(r)})
-	}
-	g.mu.Unlock()
-	if err != nil {
-		http.Error(w, err.Error(), http.StatusConflict)
-		return false
-	}
-	http.Redirect(w, r, "/connections/"+id+"/settings", http.StatusSeeOther)
-	return true
+	next.Connections[i].Relay = &upstream.RelayConfig{PublicKey: key}
+	return g.commitCatalogue(r.Context(), next, &connectionChange{id: id, reason: "connection-reauthorized"}, store.Event{Kind: kind, Actor: browserActor(r)})
 }
 
 // relayView adds presentation-safe relay state to a connection view.
