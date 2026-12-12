@@ -11,14 +11,17 @@ public enum AttributedBody {
     public static func text(from blob: Data) -> String? {
         let bytes = [UInt8](blob)
         guard bytes.starts(with: [0x04, 0x0B] + Array("streamtyped".utf8)) else { return nil }
-        let marker = Array("NSString".utf8)
-        guard let classEnd = find(marker, in: bytes) else { return nil }
-        var i = classEnd
-        // Class version, then the object start of the string's own data:
-        // 0x01 0x94 0x84 0x01 '+' (a C string of type "+").
-        guard let plus = bytes[i...].prefix(16).firstIndex(of: 0x2B) else { return nil }
-        i = plus + 1
-        guard i < bytes.count else { return nil }
+        // Only inspect the root class chain. A later attribute can itself
+        // contain an NSString that isn't the message body.
+        let header = bytes.prefix(128)
+        guard let root = header.firstRange(of: [0x84, 0x12] + "NSAttributedString".utf8),
+              let string = header[root.upperBound...].firstRange(of: [0x84, 0x08] + "NSString".utf8) else { return nil }
+        var i = string.upperBound
+        // NSString version, NSObject reference (mutable roots shift the
+        // reference by one), and the '+' byte-string type declaration.
+        guard i + 5 < bytes.count, bytes[i] == 1, (0x94...0x95).contains(bytes[i + 1]),
+              bytes[(i + 2)...].starts(with: [0x84, 0x01, 0x2B]) else { return nil }
+        i += 5
         let length: Int
         switch bytes[i] {
         case 0x81:
@@ -35,15 +38,7 @@ public enum AttributedBody {
         default:
             return nil
         }
-        guard length >= 0, i + length <= bytes.count else { return nil }
+        guard i + length < bytes.count, bytes[i + length] == 0x86 else { return nil }
         return String(bytes: bytes[i..<(i + length)], encoding: .utf8)
-    }
-
-    private static func find(_ needle: [UInt8], in haystack: [UInt8]) -> Int? {
-        guard needle.count <= haystack.count else { return nil }
-        for start in 0...(haystack.count - needle.count) where haystack[start..<(start + needle.count)].elementsEqual(needle) {
-            return start + needle.count
-        }
-        return nil
     }
 }

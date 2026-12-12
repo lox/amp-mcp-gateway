@@ -3,39 +3,47 @@ import Foundation
 
 /// Names from the Contacts database, read once. Without Contacts access it
 /// resolves nothing and the tools show raw handles.
-public final class ContactsNames: NameResolver, @unchecked Sendable {
-    private let names: [String: String]
+public final class ContactsNames: NameResolver {
+    private let names: [Handle: String]
 
     public static var authorized: Bool { CNContactStore.authorizationStatus(for: .contacts) == .authorized }
 
     public init() {
-        var names: [String: String] = [:]
-        if Self.authorized {
-            let keys = [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactOrganizationNameKey, CNContactPhoneNumbersKey, CNContactEmailAddressesKey] as [CNKeyDescriptor]
-            try? CNContactStore().enumerateContacts(with: CNContactFetchRequest(keysToFetch: keys)) { contact, _ in
-                let full = [contact.givenName, contact.familyName].filter { !$0.isEmpty }.joined(separator: " ")
-                let name = full.isEmpty ? contact.organizationName : full
-                guard !name.isEmpty else { return }
-                for phone in contact.phoneNumbers { names[Self.key(phone.value.stringValue)] = name }
-                for email in contact.emailAddresses { names[Self.key(email.value as String)] = name }
-            }
+        guard Self.authorized else { names = [:]; return }
+        var index = Index()
+        let keys = [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactOrganizationNameKey, CNContactPhoneNumbersKey, CNContactEmailAddressesKey] as [CNKeyDescriptor]
+        let complete: Void? = try? CNContactStore().enumerateContacts(with: CNContactFetchRequest(keysToFetch: keys)) { contact, _ in
+            let full = [contact.givenName, contact.familyName].filter { !$0.isEmpty }.joined(separator: " ")
+            let name = full.isEmpty ? contact.organizationName : full
+            for phone in contact.phoneNumbers { index.add(Handle(phone.value.stringValue), contact.identifier, name) }
+            for email in contact.emailAddresses { index.add(Handle(email.value as String), contact.identifier, name) }
         }
-        self.names = names
+        // A partial enumeration could make a shared number look unique.
+        names = complete == nil ? [:] : index.names
     }
 
-    public init(names: [String: String]) {
-        self.names = Dictionary(names.map { (Self.key($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
+    public init(names: [String: String], region: String = Locale.current.region?.identifier ?? "ZZ") {
+        var index = Index()
+        for (raw, name) in names { index.add(Handle(raw, region: region), raw, name) }
+        self.names = index.names
     }
 
-    /// Emails match case-insensitively; phone numbers on their last nine
-    /// digits, which ignores country and trunk prefixes.
-    static func key(_ handle: String) -> String {
-        if handle.contains("@") { return handle.lowercased() }
-        let digits = handle.filter(\.isNumber)
-        return String(digits.suffix(9))
+    private struct Index {
+        var owners: [Handle: String] = [:]
+        var names: [Handle: String] = [:]
+
+        mutating func add(_ key: Handle?, _ id: String, _ name: String) {
+            guard let key else { return }
+            if let owner = owners[key] {
+                if owner != id { names[key] = nil }
+                return
+            }
+            owners[key] = id
+            if !name.isEmpty { names[key] = name }
+        }
     }
 
-    public func name(for handle: String) -> String? { names[Self.key(handle)] }
+    public func name(for handle: Handle) -> String? { names[handle] }
 }
 
 /// Follows the current Contacts permission: it reads names after access is
@@ -54,7 +62,7 @@ public final class LiveContactsNames: NameResolver, @unchecked Sendable {
 
     deinit { observer.map(NotificationCenter.default.removeObserver) }
 
-    public func name(for handle: String) -> String? {
+    public func name(for handle: Handle) -> String? {
         guard ContactsNames.authorized else {
             reset()
             return nil
