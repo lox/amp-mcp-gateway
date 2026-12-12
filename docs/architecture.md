@@ -1,8 +1,9 @@
 # Gateway architecture
 
 Start at [`newAccount`](../cmd/mcp-gateway/main.go). Each owner gets a SQLite
-store, an `upstream.Manager`, a `gateway.Gateway` and its own workers, including
-`reviews.Service` when enabled. The process shares the HTTPS origin, browser
+store, an `upstream.Manager`, a `gateway.Gateway` and a `reviews.Service`.
+Outside the demo, each account starts its review worker even if no GitHub App
+is enabled. The process shares the HTTPS origin, browser
 login, Amp token verifier and host review slots. Keep the file lock: the workers
 assume one process on one volume.
 
@@ -43,12 +44,15 @@ See [TestRegistryWorkloadRoutingStillVerifiesSignedAccountClaims](../cmd/mcp-gat
    can refuse new work without preventing completion of existing work.
 3. **Decide.** Single and bulk decisions use `decide` on stored requests. Bulk
    approval is once per request. For standing trust, [grants.go](../internal/store/grants.go)
-   checks that the other pending calls covered by the grant still match the set
-   shown to the owner. The browser cannot supply replacement arguments.
+   computes which other pending calls the grant covers. Inside the approval
+   transaction, [Store.decide](../internal/store/store.go) compares that set
+   with what the owner saw.
+   The browser cannot supply replacement arguments.
 4. **Claim.** [Store.Claim](../internal/store/store.go) atomically takes ready work
    and rechecks any grant it relies on. Revoking trust can stop a queued call
    that depended on it, but cannot recall a running call or undo direct approval.
-   `Gateway.Run` checks `boundTool` against the live catalogue before dispatch.
+   Before dispatch, `Gateway.Run` uses `boundTool` to check the tool binding and
+   any stored connection binding against the live catalogue.
 5. **Finish.** An MCP result with `IsError` means `failed`. A call error without
    a reliable outcome means `unknown`. On restart, interrupted running operations
    become `unknown` too. Never replay them automatically.
@@ -62,8 +66,9 @@ See [TestApprovalGrantRevocationAtClaim](../internal/store/grants_test.go) and
   [single-use lease](../internal/store/leases.go) instead of returning a credential
   in MCP output. The store checks caller identity at redemption. [fly](../internal/fly/)
   handles token attenuation.
-- [Manager.Call](../internal/upstream/upstream.go) receives the expected connection
-  binding. For [JavaScript](javascript.md), [jsintegration](../internal/jsintegration/)
+- [Manager.Call](../internal/upstream/upstream.go) receives the operation ID and
+  expected JavaScript artifact binding in its context. The binding is empty for
+  remote MCP and relay calls. For [JavaScript](javascript.md), [jsintegration](../internal/jsintegration/)
   defines the bundle, [jsruntime](../internal/jsruntime/) runs it, and the
   [broker](../internal/upstream/javascript.go) mediates HTTP calls with a separate
   [attempt journal](../internal/store/http_attempts.go).

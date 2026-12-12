@@ -30,8 +30,9 @@ Two paths need evidence beyond the local fixtures:
 
 Pick one tool whose effect the owner can inspect. Show the affected resource
 and bind consent to its current state, the action, expiry and use count. Require
-fresh review if the state changes. Distinguish the approver, workload and agent
-run. Treat reported model names as claims, not proof of identity.
+fresh review if the state changes. Distinguish the authorizing subject, executing
+workload, client, agent run and approver. Record model provenance as unknown,
+client-reported or runtime-observed. A reported model name proves no identity.
 
 Negative tests must show that changing arguments, resource state or account
 cannot reuse consent, and that delegation can only narrow authority. Use this
@@ -46,6 +47,6 @@ verify the upstream saw no replay. Confirm that no backend HTTP port is public.
 If the operator must be unable to rewrite history undetected, require independent
 audit storage and signed checkpoints.
 
-For each slice, run `mise run check` and `mise run build`, exercise affected
-browser states and update the matrix when coverage changes. Fixture tests and
-screenshots alone cannot establish what a live provider did.
+For each slice, add behavior tests, run `mise run check` and `mise run build`,
+exercise affected browser states and update the matrix when coverage changes.
+Fixture tests and screenshots alone cannot establish what a live provider did.
