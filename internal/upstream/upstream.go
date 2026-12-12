@@ -510,7 +510,7 @@ func validatedURL(raw string) (*url.URL, error) {
 		return nil, errors.New("must be an absolute HTTP(S) URL without userinfo")
 	}
 	if u.Scheme == "http" {
-		host := u.Hostname()
+		host := strings.ToLower(u.Hostname())
 		if host != "localhost" && host != "127.0.0.1" && host != "::1" {
 			return nil, errors.New("HTTP is allowed only for loopback URLs")
 		}

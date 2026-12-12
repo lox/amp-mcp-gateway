@@ -12,6 +12,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -42,6 +43,24 @@ const (
 // gateway origin bind a signature to one purpose on one gateway.
 func relayMessage(action, origin, value string) []byte {
 	return []byte(relayContext + "\n" + action + "\n" + origin + "\n" + value)
+}
+
+// relayOrigin is the gateway origin devices sign for: the base URL's scheme
+// and host in lower case, with any port as written. Devices derive the same
+// string from the pairing address.
+func (m *Manager) relayOrigin() string {
+	u, err := url.Parse(m.baseURL)
+	if err != nil {
+		return m.baseURL
+	}
+	host := strings.ToLower(u.Hostname())
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port := u.Port(); port != "" {
+		host += ":" + port
+	}
+	return strings.ToLower(u.Scheme) + "://" + host
 }
 
 func parseRelayKey(encoded string) (*ecdsa.PublicKey, []byte, error) {
@@ -125,11 +144,13 @@ func (m *Manager) CancelRelayPairing(id string) {
 	m.pruneRelayPairings(id)
 }
 
-// Caller holds relayMu. Removes id's pairings ("" for none) and expired ones.
+// Caller holds relayMu. Removes id's pairings ("" for none), expired ones,
+// and those whose connection was replaced, such as by approving the key.
 func (m *Manager) pruneRelayPairings(id string) {
 	now := time.Now()
 	for token, p := range m.pairings {
-		if p.connection.config.ID == id || now.After(p.expires) {
+		current, ok := m.connection(p.connection.config.ID)
+		if p.connection.config.ID == id || now.After(p.expires) || !ok || current != p.connection {
 			delete(m.pairings, token)
 		}
 	}
@@ -138,9 +159,8 @@ func (m *Manager) pruneRelayPairings(id string) {
 // Caller holds relayMu.
 func (m *Manager) currentPairing(id string) *relayPairing {
 	m.pruneRelayPairings("")
-	c, ok := m.connection(id)
 	for _, p := range m.pairings {
-		if ok && p.connection == c {
+		if p.connection.config.ID == id {
 			return p
 		}
 	}
@@ -158,9 +178,11 @@ func (m *Manager) PendingRelayPairing(id string) (RelayPairing, bool) {
 	return RelayPairing{Token: p.token, Expires: p.expires, Code: RelayCode(p.publicKey)}, true
 }
 
-// TakeRelayKey ends id's pairing and returns the submitted key when its code
-// matches the one the owner was shown. The caller pins it by saving the catalogue.
-func (m *Manager) TakeRelayKey(id, code string) (string, error) {
+// RelayKeyForApproval returns the key id's device submitted when its code
+// matches the one the owner was shown. The caller pins it by saving the
+// catalogue, then ends the pairing with CancelRelayPairing, so a failed save
+// leaves the pairing for another attempt.
+func (m *Manager) RelayKeyForApproval(id, code string) (string, error) {
 	m.relayMu.Lock()
 	defer m.relayMu.Unlock()
 	p := m.currentPairing(id)
@@ -170,8 +192,16 @@ func (m *Manager) TakeRelayKey(id, code string) (string, error) {
 	if RelayCode(p.publicKey) != code {
 		return "", errors.New("the device's code changed; compare the new code before approving")
 	}
-	delete(m.pairings, p.token)
 	return p.publicKey, nil
+}
+
+// RelayKeyFingerprint returns the routing fingerprint of a valid key.
+func RelayKeyFingerprint(publicKey string) string {
+	_, der, err := parseRelayKey(publicKey)
+	if err != nil {
+		return ""
+	}
+	return relayFingerprint(der)
 }
 
 // OwnsRelayPairing and OwnsRelayKey route unauthenticated companion requests
@@ -255,7 +285,7 @@ func (m *Manager) ServeRelayPair(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	token := r.PathValue("token")
-	if !verifyRelaySignature(key, relayMessage("pair", m.baseURL, token), in.Signature) {
+	if !verifyRelaySignature(key, relayMessage("pair", m.relayOrigin(), token), in.Signature) {
 		writeRelayError(w, http.StatusUnauthorized, "invalid_signature", "The pairing signature does not match this gateway.")
 		return
 	}
@@ -265,10 +295,6 @@ func (m *Manager) ServeRelayPair(w http.ResponseWriter, r *http.Request) {
 	p := m.pairings[token]
 	if p == nil || p.publicKey != "" {
 		writeRelayError(w, http.StatusGone, "pairing_unavailable", "This pairing address expired or was already used. Start pairing again on the dashboard.")
-		return
-	}
-	if c, ok := m.connection(p.connection.config.ID); !ok || c != p.connection {
-		writeRelayError(w, http.StatusGone, "pairing_unavailable", "This connection changed. Start pairing again on the dashboard.")
 		return
 	}
 	p.publicKey = in.PublicKey
@@ -317,10 +343,19 @@ func (m *Manager) ServeRelayConnect(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	handshake, done := context.WithTimeout(ctx, relayHandshake)
-	hello, err := relayHandshakeRead(handshake, ws, relayEnvelope{Type: "challenge", Nonce: nonce, Origin: m.baseURL})
+	hello, err := relayHandshakeRead(handshake, ws, relayEnvelope{Type: "challenge", Nonce: nonce, Origin: m.relayOrigin()})
 	done()
-	if err != nil || hello.Type != "hello" || !verifyRelaySignature(key, relayMessage("connect", m.baseURL, nonce), hello.Signature) {
+	if err != nil || hello.Type != "hello" || !verifyRelaySignature(key, relayMessage("connect", m.relayOrigin(), nonce), hello.Signature) {
 		ws.Close(websocket.StatusPolicyViolation, "authentication failed")
+		return
+	}
+	// Send ready before publishing the socket, so no session frame can precede it.
+	ready, _ := json.Marshal(relayEnvelope{Type: "ready", Connection: c.config.ID})
+	handshake, done = context.WithTimeout(ctx, relayHandshake)
+	err = ws.Write(handshake, websocket.MessageText, ready)
+	done()
+	if err != nil {
+		ws.Close(websocket.StatusGoingAway, "")
 		return
 	}
 	s := &relaySocket{ws: ws, sessions: map[string]*relaySession{}, done: make(chan struct{})}
@@ -336,11 +371,8 @@ func (m *Manager) ServeRelayConnect(w http.ResponseWriter, r *http.Request) {
 	if previous != nil {
 		previous.close(websocket.StatusPolicyViolation, "replaced by a newer connection")
 	}
-	ready, _ := json.Marshal(relayEnvelope{Type: "ready", Connection: c.config.ID})
-	if ws.Write(ctx, websocket.MessageText, ready) == nil {
-		go s.ping(ctx)
-		s.read(ctx)
-	}
+	go s.ping(ctx)
+	s.read(ctx)
 	m.relayMu.Lock()
 	if c.socket == s {
 		c.socket = nil

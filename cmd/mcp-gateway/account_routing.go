@@ -99,12 +99,19 @@ func (r *accountRegistry) relayConnect(w http.ResponseWriter, req *http.Request)
 	}, func(account *accountRuntime) { account.upstream.ServeRelayConnect(w, req) })
 }
 
+// A key pinned in more than one account has no single owner, so it is refused
+// until one account revokes it.
 func (r *accountRegistry) relayAccount(w http.ResponseWriter, req *http.Request, owns func(*accountRuntime) bool, serve func(*accountRuntime)) {
 	var selected *accountRuntime
 	for _, account := range r.accounts() {
 		if owns(account) {
+			if selected != nil {
+				w.Header().Set("Content-Type", "application/json")
+				w.WriteHeader(http.StatusConflict)
+				fmt.Fprintln(w, `{"error":"ambiguous_key","message":"This device is paired with more than one account. Revoke it in all but one."}`)
+				return
+			}
 			selected = account
-			break
 		}
 	}
 	if selected == nil {

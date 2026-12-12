@@ -97,8 +97,32 @@ func TestRelayPairingIsApprovedAndRevokedOnTheDashboard(t *testing.T) {
 	}
 	pairing, _ = m.PendingRelayPairing("device")
 	submitKey(pairing.Token)
+	// A save refused while a call runs must leave the pairing to approve again.
+	g.mu.Lock()
+	g.tools["device.read"] = Tool{ID: "device.read", Connection: "device", Name: "read", Policy: "allow", InputSchema: schema}
+	g.mu.Unlock()
+	in.RequestID = "running-during-approval"
+	if _, err := g.submit(agentCtx(t, g), in); err != nil {
+		t.Fatal(err)
+	}
+	running, err := s.Claim(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := formRequest(h, cookie, "POST", "/connections/device/relay/approve", url.Values{"code": {code}}); w.Code != http.StatusConflict {
+		t.Fatalf("approve during a running call = %d, want 409", w.Code)
+	}
+	if view, _ := m.PendingRelayPairing("device"); view.Code != code {
+		t.Fatal("a failed save consumed the pairing")
+	}
+	if err := s.Finish(t.Context(), running, store.OperationUnknown, nil); err != nil {
+		t.Fatal(err)
+	}
 	if w := formRequest(h, cookie, "POST", "/connections/device/relay/approve", url.Values{"code": {code}}); w.Code != http.StatusSeeOther {
 		t.Fatalf("approve = %d %s", w.Code, w.Body)
+	}
+	if _, ok := m.PendingRelayPairing("device"); ok {
+		t.Fatal("an approved pairing stayed open")
 	}
 	if relayKey(g) != public {
 		t.Fatal("approved key was not pinned")
@@ -106,6 +130,22 @@ func TestRelayPairingIsApprovedAndRevokedOnTheDashboard(t *testing.T) {
 	// A new device key is new authority: requests queued before it never run on it.
 	if o, _ := s.Get(t.Context(), queued.ID); o.Status != store.OperationDenied {
 		t.Fatalf("queued request after pairing = %s, want denied", o.Status)
+	}
+
+	// One device key serves one connection.
+	g.mu.Lock()
+	next := g.catalogue()
+	next.Connections = append(next.Connections, upstream.Connection{ID: "other", Relay: &upstream.RelayConfig{}})
+	err = g.saveCatalogue(t.Context(), next)
+	g.mu.Unlock()
+	if err != nil {
+		t.Fatal(err)
+	}
+	formRequest(h, cookie, "POST", "/connections/other/relay/pair", nil)
+	pairing, _ = m.PendingRelayPairing("other")
+	submitKey(pairing.Token)
+	if w := formRequest(h, cookie, "POST", "/connections/other/relay/approve", url.Values{"code": {code}}); w.Code != http.StatusConflict {
+		t.Fatalf("pinning a key twice = %d, want 409", w.Code)
 	}
 
 	if w := formRequest(h, cookie, "POST", "/connections/device/relay/revoke", nil); w.Code != http.StatusSeeOther {

@@ -41,12 +41,14 @@ func (g *Gateway) registerRelay(mux *http.ServeMux) {
 			http.NotFound(w, r)
 			return
 		}
-		key, err := g.upstream.TakeRelayKey(id, r.PostForm.Get("code"))
+		key, err := g.upstream.RelayKeyForApproval(id, r.PostForm.Get("code"))
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusConflict)
 			return
 		}
-		g.pinRelayKey(w, r, id, key, "relay-key-paired")
+		if g.pinRelayKey(w, r, id, key, "relay-key-paired") {
+			g.upstream.CancelRelayPairing(id)
+		}
 	})
 	mux.HandleFunc("POST /connections/{id}/relay/revoke", func(w http.ResponseWriter, r *http.Request) {
 		if !g.relayConnection(r.PathValue("id")) {
@@ -67,11 +69,17 @@ func (g *Gateway) relayConnection(id string) bool {
 // Like reconnecting OAuth, it denies the connection's queued requests and
 // revokes its standing approvals, and the key joins every tool's binding.
 // Installing the change closes the previous device's socket.
-func (g *Gateway) pinRelayKey(w http.ResponseWriter, r *http.Request, id, key, kind string) {
+// A key serves one connection only, so a device's socket has one owner.
+func (g *Gateway) pinRelayKey(w http.ResponseWriter, r *http.Request, id, key, kind string) bool {
 	g.mu.Lock()
 	next := g.catalogue()
 	i := slices.IndexFunc(next.Connections, func(c upstream.Connection) bool { return c.ID == id && c.Relay != nil })
 	err := errors.New("connection not found")
+	if key != "" && slices.ContainsFunc(next.Connections, func(c upstream.Connection) bool {
+		return c.ID != id && c.Relay != nil && c.Relay.PublicKey == key
+	}) {
+		err, i = errors.New("this device is already paired with another connection; revoke it there first"), -1
+	}
 	if i >= 0 {
 		next.Connections[i].Relay = &upstream.RelayConfig{PublicKey: key}
 		err = g.commitCatalogue(r.Context(), next, &connectionChange{id: id, reason: "connection-reauthorized"}, store.Event{Kind: kind, Actor: browserActor(r)})
@@ -79,9 +87,10 @@ func (g *Gateway) pinRelayKey(w http.ResponseWriter, r *http.Request, id, key, k
 	g.mu.Unlock()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusConflict)
-		return
+		return false
 	}
 	http.Redirect(w, r, "/connections/"+id+"/settings", http.StatusSeeOther)
+	return true
 }
 
 // relayView adds presentation-safe relay state to a connection view.

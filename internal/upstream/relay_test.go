@@ -211,7 +211,7 @@ func (h *relayHarness) pairAndConnect(t *testing.T, ctx context.Context, f *fake
 		t.Fatalf("pair status %d", status)
 	}
 	view, _ := h.manager.PendingRelayPairing("device")
-	key, err := h.manager.TakeRelayKey("device", view.Code)
+	key, err := h.manager.RelayKeyForApproval("device", view.Code)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,12 +261,12 @@ func TestRelayPairsAndCallsThroughDevice(t *testing.T) {
 	if !ok || view.Code != RelayCode(f.public) {
 		t.Fatalf("dashboard code = %q, want the device's %q", view.Code, RelayCode(f.public))
 	}
-	if _, err := h.manager.TakeRelayKey("device", "0000-0000"); err == nil {
+	if _, err := h.manager.RelayKeyForApproval("device", "0000-0000"); err == nil {
 		t.Fatal("approved a code the owner was not shown")
 	}
-	key, err := h.manager.TakeRelayKey("device", view.Code)
+	key, err := h.manager.RelayKeyForApproval("device", view.Code)
 	if err != nil || key != f.public {
-		t.Fatalf("TakeRelayKey = %q, %v", key, err)
+		t.Fatalf("RelayKeyForApproval = %q, %v", key, err)
 	}
 	h.pin(t, key)
 	if _, status, err := f.connect(ctx, h.origin); err != nil {
@@ -387,5 +387,32 @@ func TestRelayAcceptsCompanionSignatureVector(t *testing.T) {
 	}
 	if got := RelayCode(public); got != "F1D5-9449" {
 		t.Fatalf("RelayCode = %q, want the companion's F1D5-9449", got)
+	}
+}
+
+// Devices sign the origin from the pairing address in lower case, as URL
+// parsers normalize it; a configured base URL in mixed case must still verify.
+func TestRelayVerifiesCanonicalOrigin(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	h := newRelayHarness(t)
+	upper := strings.Replace(h.origin, "http://127.0.0.1", "HTTP://LOCALHOST", 1)
+	m, err := New(upper, []Connection{{ID: "device", Relay: &RelayConfig{}}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.manager = m
+	f := newFakeCompanion(t)
+	pairing, _ := h.manager.StartRelayPairing("device")
+	lower := strings.ToLower(upper)
+	if status, _ := f.pair(h.origin, pairing.Token, lower); status != 200 {
+		t.Fatalf("pair with canonical origin = %d", status)
+	}
+	view, _ := h.manager.PendingRelayPairing("device")
+	key, _ := h.manager.RelayKeyForApproval("device", view.Code)
+	next, _ := New(upper, []Connection{{ID: "device", Relay: &RelayConfig{PublicKey: key}}}, nil)
+	h.manager.Install(next)
+	if _, status, err := f.connect(ctx, h.origin); err != nil {
+		t.Fatalf("connect: %d %v", status, err)
 	}
 }
