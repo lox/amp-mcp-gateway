@@ -81,6 +81,15 @@ struct MessagesStoreTests {
         #expect(try store.search("pineapple", limit: 10).count == 1)
     }
 
+    @Test("the fixture writer never overwrites an existing file")
+    func fixtureRefusesExisting() throws {
+        let store = try fixtureStore()
+        let before = try Data(contentsOf: URL(fileURLWithPath: store.path))
+        #expect(throws: FixtureError.self) { try MessagesFixture.write(to: store.path) }
+        #expect(throws: FixtureError.self) { try MessagesFixture.write(to: FileManager.default.temporaryDirectory.path) }
+        #expect(try Data(contentsOf: URL(fileURLWithPath: store.path)) == before)
+    }
+
     @Test("a missing database explains Full Disk Access")
     func missingDatabase() {
         let store = MessagesStore(path: "/nonexistent/chat.db")

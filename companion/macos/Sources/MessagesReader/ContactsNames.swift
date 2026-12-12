@@ -37,3 +37,25 @@ public final class ContactsNames: NameResolver, @unchecked Sendable {
 
     public func name(for handle: String) -> String? { names[Self.key(handle)] }
 }
+
+/// Follows the current Contacts permission: it reads names after access is
+/// granted and drops them if access is revoked, without restarting the app.
+public final class LiveContactsNames: NameResolver, @unchecked Sendable {
+    private let lock = NSLock()
+    private var loaded: (authorized: Bool, names: ContactsNames)?
+
+    public init() {}
+
+    public func name(for handle: String) -> String? {
+        let authorized = ContactsNames.authorized
+        guard authorized else { return nil }
+        let names = lock.withLock {
+            if loaded?.authorized != authorized { loaded = (authorized, ContactsNames()) }
+            return loaded!.names
+        }
+        return names.name(for: handle)
+    }
+
+    /// Reloads names on the next lookup, such as after Contacts changes.
+    public func reset() { lock.withLock { loaded = nil } }
+}

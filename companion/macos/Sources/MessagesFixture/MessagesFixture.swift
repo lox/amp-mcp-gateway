@@ -17,8 +17,9 @@ public enum MessagesFixture {
         Contact(name: "Casey Placeholder", handle: "+15550100103"),
     ]
 
-    /// (chat, from contact index or nil for me, minutes after the base date, text, stored as attributedBody)
-    public static let messages: [(chat: Int, from: Int?, minute: Int, text: String, attributed: Bool)] = [
+    /// (chat, from contact index or nil for me, minutes after the base date,
+    /// text or nil for an attachment, stored as attributedBody)
+    public static let messages: [(chat: Int, from: Int?, minute: Int, text: String?, attributed: Bool)] = [
         (1, 0, 0, "Are we still on for the pineapple tasting on Saturday?", true),
         (1, nil, 3, "Yes! I'll bring the fixture cake.", true),
         (1, 0, 5, "Plain text column message about the harbour walk", false),
@@ -27,13 +28,18 @@ public enum MessagesFixture {
         (3, 1, 20, "Group: who has the café booking?", true),
         (3, 2, 21, "Café Ünïcode at 7pm, booked under Casey", true),
         (3, nil, 25, "Perfect, see you there", true),
+        (1, 0, 6, nil, false),  // An attachment without text, newest in its chat.
     ]
 
     /// 2026-01-01T00:00:00Z in Apple's reference-date nanoseconds.
     public static let baseDate: Int64 = 788_918_400 * 1_000_000_000
 
+    /// Creates a new database at `path` and refuses to touch an existing file,
+    /// so a mistyped path can never overwrite a real `chat.db`.
     public static func write(to path: String) throws {
-        try? FileManager.default.removeItem(atPath: path)
+        let fd = open(path, O_CREAT | O_EXCL | O_WRONLY, 0o600)
+        guard fd >= 0 else { throw FixtureError("\(path) already exists or cannot be created; choose a new path") }
+        close(fd)
         var db: OpaquePointer?
         guard sqlite3_open(path, &db) == SQLITE_OK else { throw FixtureError("cannot create \(path)") }
         defer { sqlite3_close(db) }
@@ -68,12 +74,12 @@ public enum MessagesFixture {
             let id = Int64(i + 1)
             sqlite3_bind_int64(statement, 1, id)
             sqlite3_bind_text(statement, 2, "fixture-\(id)", -1, transient)
-            if m.attributed {
+            if let text = m.text, m.attributed {
                 sqlite3_bind_null(statement, 3)
-                let blob = archive(m.text)
+                let blob = archive(text)
                 _ = blob.withUnsafeBytes { sqlite3_bind_blob(statement, 4, $0.baseAddress, Int32(blob.count), transient) }
             } else {
-                sqlite3_bind_text(statement, 3, m.text, -1, transient)
+                if let text = m.text { sqlite3_bind_text(statement, 3, text, -1, transient) } else { sqlite3_bind_null(statement, 3) }
                 sqlite3_bind_null(statement, 4)
             }
             sqlite3_bind_int64(statement, 5, m.from.map { Int64($0 + 1) } ?? 0)

@@ -30,7 +30,16 @@ no longer connect. Approving or revoking a key denies the connection's queued
 requests and revokes its standing approvals, like reconnecting OAuth.
 
 Unauthenticated device requests only route to the account that issued the token
-or pinned the key; signature checks in that account decide access.
+or pinned the key; signature checks in that account decide access. A key serves
+one connection: pinning it on a second connection is refused, and a key pinned
+in two accounts cannot connect until one revokes it.
+
+## Rolling back
+
+Gateway versions before local relay connections fail to start when a catalogue
+holds one, because they see a connection without a URL. Before rolling back,
+remove every local relay connection, in every account, while the newer gateway
+is still running.
 
 ## Failure behavior
 
@@ -71,7 +80,8 @@ gateway's review stays valid, but the app refuses calls to it without running th
 
 ### Build and install
 
-Requires macOS 15 and Xcode.
+Requires macOS 15 and Swift 6.2.3 or later (Xcode 26.2 or later), because the
+pinned MCP Swift SDK `1.0.0-rc.1` needs both.
 
 ```sh
 companion/macos/build-app.sh
@@ -103,21 +113,23 @@ ad-hoc build asks again after each rebuild. To keep grants across rebuilds, set
 ```sh
 cd companion/macos
 swift test
-swift run relay-fixture /tmp/chat.db
+swift run relay-fixture /tmp/fixture-chat.db
 ```
 
 `relay-fixture` writes a synthetic `chat.db` with invented contacts and messages.
+It only creates new files and refuses a path that already exists.
 `AMP_RELAY_DB` points the app at it, and `AMP_RELAY_PROFILE` keeps a separate key
 and settings, so a demo never touches real data:
 
 ```sh
-open -n --env AMP_RELAY_PROFILE=demo --env AMP_RELAY_DB=/tmp/chat.db \
+open -n --env AMP_RELAY_PROFILE=demo --env AMP_RELAY_DB=/tmp/fixture-chat.db \
   companion/macos/.build/AmpRelay.app --args --pair '<pairing address>'
 ```
 
 `--pair` submits the key without the dialog. Settings live in the
 `com.ampcode.relay[.profile]` defaults domain (`paused`, `disabledTools`,
-`gatewayOrigin`); the app applies changes immediately.
+`gatewayOrigin`); the app applies changes immediately. Changing or clearing
+`gatewayOrigin` closes the socket to the previous gateway.
 
 Signal Desktop, whose database key is wrapped by the "Signal Safe Storage"
 Keychain item, is a later slice.

@@ -13,7 +13,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let environment = ProcessInfo.processInfo.environment
     lazy var profile = environment["AMP_RELAY_PROFILE"].map { ".\($0)" } ?? ""
     lazy var settings = RelaySettings(suiteName: "com.ampcode.relay\(profile)")
-    lazy var store = MessagesStore(path: environment["AMP_RELAY_DB"] ?? MessagesStore.defaultPath, names: ContactsNames())
+    let names = LiveContactsNames()
+    lazy var store = MessagesStore(path: environment["AMP_RELAY_DB"] ?? MessagesStore.defaultPath, names: names)
     var identity: RelayIdentity!
     var client: RelayClient!
     var state: RelayState = .unpaired
@@ -169,7 +170,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc func requestContacts() {
-        CNContactStore().requestAccess(for: .contacts) { _, _ in }
+        CNContactStore().requestAccess(for: .contacts) { [names] _, _ in names.reset() }
     }
 }
 

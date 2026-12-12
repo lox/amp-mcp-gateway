@@ -53,6 +53,8 @@ public actor RelayClient {
     private let session: URLSession
     private var loop: Task<Void, Never>?
     private var socket: URLSessionWebSocketTask?
+    /// The gateway the open socket belongs to.
+    private var socketOrigin: String?
     private var state: RelayState = .connecting
     private var wake = false
 
@@ -79,9 +81,10 @@ public actor RelayClient {
     /// Skips the current retry delay, such as after pairing.
     public func reconnectNow() { wake = true }
 
-    /// Pause, unpair or a new gateway closes the current socket at once.
+    /// Pause, unpair or pairing with another gateway closes the current socket
+    /// at once, so the previous gateway loses access immediately.
     func settingsChanged() {
-        if settings.paused || settings.gatewayOrigin == nil {
+        if settings.paused || settings.gatewayOrigin != socketOrigin {
             socket?.cancel(with: .goingAway, reason: nil)
         }
     }
@@ -146,11 +149,14 @@ public actor RelayClient {
         let task = session.webSocketTask(with: components.url!)
         task.maximumMessageSize = 4 << 20
         socket = task
+        socketOrigin = origin
         task.resume()
         defer {
             task.cancel(with: .goingAway, reason: nil)
-            if socket === task { socket = nil }
+            if socket === task { socket = nil; socketOrigin = nil }
         }
+        // Settings may have changed before this socket was recorded.
+        settingsChanged()
         let challenge: [String: String]
         do {
             challenge = try await Self.json(task.receive())

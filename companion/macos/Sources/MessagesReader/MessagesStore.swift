@@ -122,8 +122,9 @@ public struct MessagesStore: Sendable {
     public func messages(chatID: Int64, limit: Int) throws -> [Message] {
         let db = try ReadOnlyDatabase(path: path)
         var result: [Message] = []
-        try db.query(Self.messageColumns + " WHERE cmj.chat_id = ? ORDER BY m.date DESC LIMIT ?", [.int(chatID), .int(Int64(limit))]) { row in
-            if let m = message(row) { result.append(m) }
+        // Rows without text, such as attachments, do not count towards the limit.
+        try db.query(Self.messageColumns + " WHERE cmj.chat_id = ? ORDER BY m.date DESC LIMIT ?", [.int(chatID), .int(Int64(scanLimit))]) { row in
+            if result.count < limit, let m = message(row) { result.append(m) }
         }
         return result.reversed()
     }
