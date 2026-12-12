@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -35,11 +36,18 @@ func (g *Gateway) iphonePage(w http.ResponseWriter, r *http.Request) {
 		if p.Device != nil {
 			data["ComparisonCode"] = p.Device.Code
 		} else {
+			data["Waiting"] = strconv.FormatInt(p.Expires.UnixNano(), 10)
 			data["PairingLink"] = strings.TrimRight(g.cfg.BaseURL, "/") + "/iphone#" + url.QueryEscape(g.cfg.AmpUserID) + ":" + p.Token
 		}
 	}
 	g.phoneMu.Unlock()
-	g.render(w, r, data)
+	// Leave the input and its selection intact until this link changes.
+	if r.Header.Get("HX-Request") == "true" && data["Waiting"] == r.URL.Query().Get("waiting") {
+		w.Header().Set("Vary", "HX-Request")
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	g.renderLive(w, r, "iphone", data, false)
 }
 
 func (g *Gateway) changePhone(revoke bool) http.HandlerFunc {
@@ -76,7 +84,7 @@ func (g *Gateway) changePhone(revoke bool) http.HandlerFunc {
 	}
 }
 
-const iphoneHTML = `{{define "iphone"}}<div class="setup"><a href="/approvals">← Approvals</a><div class="heading"><div><h1>iPhone approvals</h1><p class="sub">Review and approve tool calls from one paired iPhone.</p></div></div>
+const iphoneHTML = `{{define "iphone"}}<div class="setup" {{if .Waiting}}hx-get="/iphone?waiting={{.Waiting}}" hx-trigger="every 3s" hx-swap="outerHTML"{{end}}><a href="/approvals">← Approvals</a><div class="heading"><div><h1>iPhone approvals</h1><p class="sub">Review and approve tool calls from one paired iPhone.</p></div></div>
 <section class="card">
 {{if .PairedCode}}
 <h2>Device <span class="badge succeeded">Paired</span></h2>
@@ -89,7 +97,7 @@ const iphoneHTML = `{{define "iphone"}}<div class="setup"><a href="/approvals">�
 <p><code class="relay-code relay-code-large">{{.ComparisonCode}}</code></p><p class="help">Confirm before {{.Expires.UTC.Format "15:04:05 UTC"}}.</p>
 <div class="actions"><form method="post" action="/iphone/confirm"><input type="hidden" name="code" value="{{.ComparisonCode}}"><button class="primary">Confirm pairing</button></form><form method="post" action="/iphone/pair"><button>Start over</button></form></div>
 {{else if .PairingLink}}
-<h2>Waiting for your iPhone</h2><p>Copy this link into the iPhone app, then refresh this page to compare codes.</p>
+<h2>Waiting for your iPhone</h2><p>Paste this link into the iPhone app and tap Continue. A comparison code will appear here. If it doesn’t, refresh this page.</p>
 <input class="relay-address" readonly value="{{.PairingLink}}" aria-label="Pairing link">
 <p class="help">Keep this single-use link private. Pairing expires at {{.Expires.UTC.Format "15:04:05 UTC"}}.</p>
 <div class="actions"><a class="button primary" href="/iphone">Refresh</a><form method="post" action="/iphone/pair"><button>Start over</button></form></div>

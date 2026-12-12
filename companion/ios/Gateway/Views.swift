@@ -27,7 +27,7 @@ struct RootView: View {
 
 private struct PairingView: View {
     let model: GatewayModel
-    @State private var link = ""
+    @State private var link: Phone.PairingLink?
 
     var body: some View {
         ScrollView {
@@ -59,23 +59,30 @@ private struct PairingView: View {
                         .foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 16) {
                         Label("Open /iphone on your gateway in a browser and copy the pairing link.", systemImage: "1.circle.fill")
-                        Label("Paste the link below, then compare codes.", systemImage: "2.circle.fill")
-                        SecureField("Pairing link", text: $link)
-                            .keyboardType(.URL)
-                            .textInputAutocapitalization(.never)
-                            .autocorrectionDisabled()
-                            .textFieldStyle(.roundedBorder)
+                        Label("Paste the link and check the gateway address before continuing.", systemImage: "2.circle.fill")
+                        PasteButton(payloadType: String.self) { values in
+                            guard let value = values.first else { return }
+                            link = try? Phone.parseLink(value.trimmingCharacters(in: .whitespacesAndNewlines))
+                            model.error = link == nil ? "Copy the full pairing link from the iPhone approvals page, then paste it again." : nil
+                        }
+                        if let link {
+                            Label {
+                                Text(verbatim: link.origin).font(.headline)
+                            } icon: {
+                                Image(systemName: "link")
+                            }
+                        }
                     }
                     .multilineTextAlignment(.leading)
                     Button {
-                        let address = link.trimmingCharacters(in: .whitespacesAndNewlines)
-                        link = ""
+                        guard let address = link else { return }
+                        link = nil
                         Task { await model.pair(address) }
                     } label: {
                         Text("Continue").frame(maxWidth: .infinity)
                     }
                     .buttonStyle(.borderedProminent)
-                    .disabled(link.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .disabled(link == nil)
                 }
                 Feedback(model: model)
             }

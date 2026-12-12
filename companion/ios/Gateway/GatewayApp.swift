@@ -84,11 +84,11 @@ final class GatewayModel {
             inbox = []
             paired = false
             pushEnabled = false
-            error = "Pairing not confirmed. Check the code in your browser. If access expired or was revoked, cancel and pair again."
+            error = "Pairing not confirmed. Refresh /iphone in your browser and confirm if the codes match. If pairing expired, cancel and pair again."
         } catch { self.error = error.localizedDescription }
     }
 
-    func pair(_ link: String) async {
+    func pair(_ link: Phone.PairingLink) async {
         await perform { phone = try await Phone.pair(link) }
     }
 

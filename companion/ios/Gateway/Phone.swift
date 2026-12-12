@@ -25,7 +25,12 @@ final class Phone: Sendable {
         code = pairing.code
     }
 
-    static func pair(_ link: String) async throws -> Phone {
+    struct PairingLink: Sendable {
+        let origin: String
+        fileprivate let owner, token: String
+    }
+
+    static func parseLink(_ link: String) throws -> PairingLink {
         guard var url = URLComponents(string: link, encodingInvalidCharacters: false),
               let host = url.host, !host.isEmpty, url.user == nil, url.password == nil,
               url.percentEncodedPath == "/iphone", url.query == nil,
@@ -45,13 +50,17 @@ final class Phone: Sendable {
             #endif
         }
 
+        return PairingLink(origin: origin, owner: owner, token: String(parts[1]))
+    }
+
+    static func pair(_ link: PairingLink) async throws -> Phone {
         let read = try makeKey(decision: false)
         let sign = try makeKey(decision: true)
         let code = SHA256.hash(data: read.publicKey + sign.publicKey).prefix(6)
             .map { String(format: "%02x", $0) }.joined()
-        let phone = Phone(Pairing(origin: origin, owner: owner, code: code, read: read.key, sign: sign.key))
+        let phone = Phone(Pairing(origin: link.origin, owner: link.owner, code: code, read: read.key, sign: sign.key))
         _ = try await phone.post([
-            "action": "pair", "token": String(parts[1]),
+            "action": "pair", "token": link.token,
             "read": read.publicKey.base64EncodedString(), "sign": sign.publicKey.base64EncodedString(),
         ], expecting: 204)
         try phone.save()
