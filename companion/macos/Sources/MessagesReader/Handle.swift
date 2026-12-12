@@ -32,13 +32,8 @@ public struct Handle: Hashable, Sendable {
             value = text.lowercased()
             return
         }
-        var compact = text.filter {
-            !$0.isWhitespace && $0.unicodeScalars.first?.properties.generalCategory != .dashPunctuation
-        }
-        if compact.hasPrefix("+"), let zero = compact.range(of: "(0)"),
-           let code = UInt64(compact[..<zero.lowerBound].dropFirst()),
-           Self.phones.withLock({ $0.metadata(forCode: code)?.first?.nationalPrefix == "0" }) {
-            compact.removeSubrange(zero)
+        let compact = text.filter {
+            !$0.isWhitespace && $0 != "−" && $0.unicodeScalars.first?.properties.generalCategory != .dashPunctuation
         }
         let number = compact.filter { !"().".contains($0) }
         let international = number.hasPrefix("+")
@@ -56,17 +51,24 @@ public struct Handle: Hashable, Sendable {
         }
         kind = .phone
         // Never let the parser reinterpret an explicit country code as a local number.
-        if international && digits.count >= 9 {
+        if international && digits.count >= 9 && !compact.contains("(0)") {
             value = number
             return
         }
         // Use the numbering plan, not carrier/type allocation (which can
         // lag new ranges and excludes fictional numbers).
         let canonical: String? = Self.phones.withLock { utility in
-            guard let parsed = try? utility.parse(number, withRegion: region, ignoreType: true) else { return nil }
-            return utility.format(parsed, toType: .e164)
+            // The library requires a supported region even for '+' inputs.
+            guard let parsed = try? utility.parse(number, withRegion: international ? "US" : region, ignoreType: true) else { return nil }
+            let formatted = utility.format(parsed, toType: .e164)
+            if !international || formatted == number { return formatted }
+            // Only drop an explicit (0) after the country code if the parser
+            // agrees it is a trunk prefix rather than a significant zero.
+            let prefix = "+\(parsed.countryCode)"
+            guard compact.hasPrefix(prefix + "(0)"), formatted == prefix + number.dropFirst(prefix.count + 1) else { return nil }
+            return formatted
         }
-        if international && canonical != number { return nil }
+        if international && digits.count < 9 && canonical == nil { return nil }
         value = canonical ?? number
     }
 }

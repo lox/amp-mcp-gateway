@@ -116,13 +116,16 @@ struct ContactsNamesTests {
     @Test("international formatting respects the country's trunk prefix", arguments: [
         ("+44 (0) 7700 900123", "+447700900123"),
         ("+39 (0)6 5550 1000", "+390655501000"),
+        ("+250 (0)6 123456", "+25006123456"),
         ("+1 212‑555‑0100", "+12125550100"),
+        ("+1 212−555−0100", "+12125550100"),
         ("+683 4000", "+6834000"),
     ])
     func international(saved: String, sender: String) {
         let contacts = ContactsNames(names: [saved: "Fixture"])
         #expect(contacts.name(for: sender) == "Fixture")
         #expect(Handle(sender)?.kind == .phone)
+        #expect(Handle(sender, region: "ZZ")?.kind == .phone)
         #expect(contacts.name(for: "4000") == nil)
         #expect(contacts.name(for: "+39655501000") == nil)
     }
