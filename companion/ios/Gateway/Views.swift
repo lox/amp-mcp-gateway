@@ -246,7 +246,11 @@ private struct ReceiptView: View {
                         .background(.background, in: RoundedRectangle(cornerRadius: 18))
                 }
                 Feedback(model: model)
-                if receipt.status == "unknown" {
+                if receipt.status == "ready" || receipt.status == "running" {
+                    Button("Refresh status", systemImage: "arrow.clockwise") {
+                        Task { await model.open(receipt.id) }
+                    }.disabled(model.busy)
+                } else if receipt.status == "unknown" {
                     Label("The call may have run. Check the connected service before trying again.", systemImage: "exclamationmark.triangle.fill")
                 } else if receipt.status == "pending" && !receipt.arguments.isEmpty {
                     TimelineView(.explicit([min(Date.now, expiration), expiration])) { context in

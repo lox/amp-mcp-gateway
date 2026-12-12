@@ -42,9 +42,9 @@ func (g *Gateway) initPhone() error {
 	}
 	g.challenges = make(map[string]time.Time)
 	if !g.cfg.Demo {
-		g.apns, err = newAPNS()
+		g.apns = deploymentAPNS()
 	}
-	return err
+	return nil
 }
 
 // Caller holds phoneMu through persistence so revocation and decisions serialize.
@@ -213,8 +213,8 @@ type phoneReceipt struct {
 }
 
 func newPhoneReceipt(o store.Operation) phoneReceipt {
-	args, _ := json.MarshalIndent(o.Arguments, "", "  ")
-	r := phoneReceipt{ID: o.ID, Tool: o.Tool, Account: o.Account, Connection: o.Connection, Thread: o.AmpThreadID, Project: o.AmpProjectID, Shared: o.AmpThreadMultiplayer || o.AmpThreadNonOwnerCanInfluence, Status: o.Status, Created: o.Created, Expires: o.Expires, Arguments: string(args)}
+	args, _ := json.Marshal(o.Arguments)
+	r := phoneReceipt{ID: o.ID, Tool: o.Tool, Account: o.Account, Connection: o.Connection, Thread: o.AmpThreadID, Project: o.AmpProjectID, Shared: o.AmpThreadMultiplayer || o.AmpThreadNonOwnerCanInfluence, Status: o.Status, Created: o.Created, Expires: o.Expires, Arguments: prettyJSON(args)}
 	r.Digest = digest([]any{r, o.Digest, o.ConnectionBinding})
 	return r
 }

@@ -13,7 +13,22 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"ampcode.com/lox/amp-mcp-gateway/internal/store"
 )
+
+func TestPhoneReceiptPreservesCompactNestedArguments(t *testing.T) {
+	const number = "9007199254740993.00"
+	var value any = json.Number(number)
+	for range 100 {
+		value = []any{value}
+	}
+	want := `{"items":` + strings.Repeat("[", 100) + number + strings.Repeat("]", 100) + `}`
+	got := newPhoneReceipt(store.Operation{Arguments: map[string]any{"items": value}}).Arguments
+	if got != want {
+		t.Fatalf("expected exact compact JSON (%d bytes), got %d bytes", len(want), len(got))
+	}
+}
 
 // A read key must never authorise dispatch. Only the reviewed operation may
 // run, once, and the existing watch must observe its durable result.

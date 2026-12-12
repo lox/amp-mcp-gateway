@@ -130,6 +130,11 @@ final class GatewayModel {
             } catch {
                 // A lost reply may follow a committed decision. Only read back.
                 selected = try? await phone.receipt(receipt.id)
+                if selected?.status == "pending", case Phone.Failure.status(401) = error {
+                    // The fresh signed read proves the phone is still paired.
+                    self.error = "Confirmation expired. Review the request and confirm again."
+                    return
+                }
                 if selected?.status == "pending" || selected == nil { throw error }
             }
             inbox.removeAll { $0.id == receipt.id }

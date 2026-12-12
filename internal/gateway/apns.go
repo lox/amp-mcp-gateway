@@ -8,6 +8,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"os"
 	"regexp"
@@ -29,6 +30,16 @@ type apnsSender struct {
 	provider string
 	issued   time.Time
 }
+
+// APNs limits provider-token changes per HTTP/2 connection. All accounts
+// use the same signing key and transport, but keep device tokens separate.
+var deploymentAPNS = sync.OnceValue(func() *apnsSender {
+	sender, err := newAPNS()
+	if err != nil {
+		slog.Warn("iPhone notifications disabled", "error", err)
+	}
+	return sender
+})
 
 func newAPNS() (*apnsSender, error) {
 	raw := strings.TrimSpace(os.Getenv("GATEWAY_APNS_KEY"))
