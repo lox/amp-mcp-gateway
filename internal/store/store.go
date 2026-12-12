@@ -133,6 +133,8 @@ CREATE TABLE IF NOT EXISTS tokens (id TEXT PRIMARY KEY, payload BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS catalogue (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS secrets (id TEXT PRIMARY KEY, payload BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, status TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, payload BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS operation_watches (operation TEXT PRIMARY KEY, payload BLOB NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, next INTEGER NOT NULL DEFAULT 0);
+CREATE TRIGGER IF NOT EXISTS operations_delete_watch AFTER DELETE ON operations BEGIN DELETE FROM operation_watches WHERE operation=OLD.id; END;
 CREATE TABLE IF NOT EXISTS http_attempts (operation TEXT NOT NULL, sequence INTEGER NOT NULL CHECK(sequence BETWEEN 1 AND 10), request BLOB NOT NULL, response BLOB, PRIMARY KEY(operation,sequence));
 CREATE TRIGGER IF NOT EXISTS operations_delete_http_attempts AFTER DELETE ON operations BEGIN DELETE FROM http_attempts WHERE operation=OLD.id; END;
 CREATE TABLE IF NOT EXISTS operation_summaries (id TEXT PRIMARY KEY, payload BLOB NOT NULL);

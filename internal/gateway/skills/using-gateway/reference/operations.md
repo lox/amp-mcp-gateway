@@ -20,7 +20,7 @@ Send this to `find_tools`, then use an exact returned `ID` and its current `Inpu
 
 Interpret the operation's `status`:
 
-- `pending`: approval is outstanding. Link the user to `approval_url`, never resubmit, and ask them to reply once they decide. Check briefly if they are approving now; otherwise end your turn. Any reply means call `get_operation` with that ID. A credential result's `redemption_url` expires at `redeem_by`, five minutes after execution, so for those requests ask the user to reply right after approving.
+- `pending`: follow the skill's browser approval instructions. Never resubmit or poll for hours. A credential result's `redemption_url` expires at `redeem_by`, five minutes after execution.
 - `ready` or `running`: queued or in flight. Continue checking the same operation.
 - `succeeded`: inspect the upstream result and report what it actually confirms.
 - `failed`, `denied` or `expired`: not success. Read the result/error and explain the issue before deciding what to do next.

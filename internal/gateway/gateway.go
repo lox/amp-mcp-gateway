@@ -99,6 +99,8 @@ type Gateway struct {
 	proposals            map[string]policyProposal
 	integrationProposals map[string]integrationProposal
 	policyClient         policy.Client
+	watchReady           chan struct{}
+	watchTransport       http.RoundTripper
 }
 
 // New validates and compiles the pinned tool catalogue.
@@ -115,6 +117,7 @@ func New(cfg Config, s *store.Store, b Backend) (*Gateway, error) {
 	}
 	g := &Gateway{cfg: c.cfg, store: s, backend: b, tools: c.tools, schemas: c.schemas, bindings: c.bindings}
 	g.policyClient = policy.Client{Key: os.Getenv("TYPESAFE_API_KEY")}
+	g.watchReady = make(chan struct{}, 1)
 	return g, nil
 }
 
@@ -408,7 +411,7 @@ func (g *Gateway) mcpHandler() http.Handler {
 		sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 		return nil, map[string]any{"tools": out}, nil
 	})
-	mcp.AddTool(s, &mcp.Tool{Name: "call_tools", Description: "Submit exactly one operation. Never resubmit with a new request_id after an ambiguous response. Pending writes need browser approval: link the user to approval_url, ask them to reply once they decide, and end your turn instead of polling get_operation for long. Any reply means call get_operation with the same ID. For short-lived credential results, ask them to reply right after approving and check redeem_by before redeeming."}, func(ctx context.Context, r *mcp.CallToolRequest, in callInput) (*mcp.CallToolResult, any, error) {
+	mcp.AddTool(s, &mcp.Tool{Name: "call_tools", Description: "Submit exactly one operation. Never resubmit with a new request_id after an ambiguous response. For pending approval use plugins.gateway_review_operation if available and follow next. Otherwise link approval_url, ask for a reply after deciding and end your turn. On notification or reply read get_operation with the same ID. Check redeem_by before redeeming credentials."}, func(ctx context.Context, r *mcp.CallToolRequest, in callInput) (*mcp.CallToolResult, any, error) {
 		// The SDK's generic decoding uses float64. Decode the original request
 		// again so exact approvals and upstream calls retain JSON number precision.
 		decoder := json.NewDecoder(bytes.NewReader(r.Params.Arguments))
@@ -552,6 +555,10 @@ func (g *Gateway) currentOperation(o store.Operation) bool {
 
 // Run executes persisted requests serially until ctx is cancelled. It never retries dispatch.
 func (g *Gateway) Run(ctx context.Context) error {
+	watchCtx, cancel := context.WithCancel(ctx)
+	var watches sync.WaitGroup
+	watches.Go(func() { g.deliverWatches(watchCtx) })
+	defer func() { cancel(); watches.Wait() }()
 	timer := time.NewTimer(0) // Drain persisted ready work on startup.
 	defer timer.Stop()
 	for {
@@ -564,6 +571,7 @@ func (g *Gateway) Run(ctx context.Context) error {
 			// Retain expiration/recovery checks without polling idle accounts at 5 Hz.
 			timer.Reset(time.Minute)
 			o, err := g.store.Claim(ctx)
+			g.signalWatches() // Previous completion, recovery or expiration during Claim.
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}
@@ -729,6 +737,9 @@ func (g *Gateway) UI(auth *browserauth.Auth, m *upstream.Manager) http.Handler {
 // shown digests. Errors are the store's: ErrNotPending, ErrInvalidApproval,
 // ErrCoverageChanged, or a storage failure.
 func (g *Gateway) decide(ctx context.Context, id, actor string, approve bool, trust, shown string) error {
+	if !approve {
+		defer g.signalWatches()
+	}
 	if !approve || trust == "" || trust == "once" {
 		return g.store.Decide(ctx, id, actor, approve)
 	}

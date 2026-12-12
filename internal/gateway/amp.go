@@ -85,7 +85,7 @@ func (identity ampIdentity) allows(private bool) bool {
 	return !private || identity.privateThread()
 }
 
-// AmpHandlers authenticates MCP and credential-redemption requests with one verifier.
+// AmpHandlers authenticates MCP, watch and credential-redemption requests with one verifier.
 func (g *Gateway) AmpHandlers(ctx context.Context) (http.Handler, http.Handler, error) {
 	if g.cfg.AmpUserID == "" {
 		return nil, nil, errors.New("AmpUserID is required for workload authentication")
@@ -137,13 +137,20 @@ func NewAmpVerifier(ctx context.Context, baseURL string) (*AmpVerifier, error) {
 	return &AmpVerifier{audience: audience, verifier: verifier}, nil
 }
 
-// Handlers builds account-specific MCP and lease handlers for this origin.
+// Handlers builds account-specific MCP and orb handlers for this origin.
 func (v *AmpVerifier) Handlers(g *Gateway) (http.Handler, http.Handler, error) {
 	audience, err := CanonicalOrigin(g.cfg.BaseURL)
 	if err != nil || audience != v.audience || g.cfg.AmpUserID == "" {
 		return nil, nil, errors.New("workload handlers require the verifier's origin and an AmpUserID")
 	}
-	return g.ampAuthenticated(v.verifier, g.mcpHandler(), false), g.ampAuthenticated(v.verifier, http.HandlerFunc(g.redeemLease), true), nil
+	return g.ampAuthenticated(v.verifier, g.mcpHandler(), false), g.ampAuthenticated(v.verifier, g.orbHandler(), true), nil
+}
+
+func (g *Gateway) orbHandler() http.Handler {
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /leases/{id}", g.redeemLease)
+	mux.HandleFunc("POST /watches/{id}", g.watchOperation)
+	return mux
 }
 
 // CanonicalOrigin returns the HTTPS origin used for Amp audiences and account routing.

@@ -286,21 +286,22 @@ func newAccount(ctx context.Context, config accountConfig, authCfg browserauth.C
 	}
 	mux := http.NewServeMux()
 	auth.Register(mux)
-	var mcpHandler, leaseHandler http.Handler
+	var mcpHandler, orbHandler http.Handler
 	if !cfg.Demo {
 		if config.verifier != nil {
-			mcpHandler, leaseHandler, err = config.verifier.Handlers(g)
+			mcpHandler, orbHandler, err = config.verifier.Handlers(g)
 		} else {
-			mcpHandler, leaseHandler, err = g.AmpHandlers(ctx)
+			mcpHandler, orbHandler, err = g.AmpHandlers(ctx)
 		}
 		if err != nil {
 			return nil, err
 		}
+		mux.Handle("POST /watches/{id}", orbHandler)
 	} else {
-		mcpHandler, leaseHandler = g.DemoHandlers(secrets.GatewayToken)
+		mcpHandler, orbHandler = g.DemoHandlers(secrets.GatewayToken)
 	}
 	mux.Handle("/mcp", mcpHandler)
-	mux.Handle("POST /leases/{id}", leaseHandler)
+	mux.Handle("POST /leases/{id}", orbHandler)
 	mux.HandleFunc("POST /relay/pair/{token}", m.ServeRelayPair)
 	mux.HandleFunc("GET /relay/connect", m.ServeRelayConnect)
 	mux.HandleFunc("POST /webhooks/reviews/{owner}/{app}", g.Reviews.Webhook)
@@ -324,6 +325,7 @@ func sharedAccountHandler(auth *browserauth.Auth, registry *accountRegistry) htt
 	auth.Register(mux)
 	mux.Handle("/mcp", http.HandlerFunc(registry.workload))
 	mux.Handle("POST /leases/{id}", http.HandlerFunc(registry.workload))
+	mux.Handle("POST /watches/{id}", http.HandlerFunc(registry.workload))
 	mux.HandleFunc("POST /relay/pair/{token}", registry.relayPair)
 	mux.HandleFunc("GET /relay/connect", registry.relayConnect)
 	mux.HandleFunc("POST /webhooks/reviews/{owner}/{app}", registry.reviewWebhook)
