@@ -11,7 +11,9 @@ public final class RelaySettings: NSObject, @unchecked Sendable {
     private var observers: [@Sendable () -> Void] = []
 
     public init(suiteName: String) {
-        defaults = UserDefaults(suiteName: suiteName)!
+        // A suite named after the app's own bundle ID is refused (nil); the
+        // standard defaults are that same domain.
+        defaults = UserDefaults(suiteName: suiteName) ?? .standard
         super.init()
         for key in Self.keys {
             defaults.addObserver(self, forKeyPath: key, options: [], context: nil)
