@@ -154,9 +154,11 @@ def section(runs, escalation, base):
 
 
 def main():
-    with open(os.path.join(DATA, BASE, "scoring", "results.json"), "rb") as f:
-        if f.read(40).startswith(b"version https://git-lfs"):
-            sys.exit('data/ holds Git LFS pointers; run: git lfs pull --include="docs/reviewbench/data/**" --exclude=""')
+    for root, _, files in os.walk(DATA):
+        for name in files:
+            with open(os.path.join(root, name), "rb") as f:
+                if f.read(40).startswith(b"version https://git-lfs"):
+                    sys.exit('data/ holds Git LFS pointers; run: git lfs pull --include="docs/reviewbench/data/**" --exclude=""')
     print("## Test set (25 PRs)\n")
     section(RUNS, ESCALATION, BASE)
     if FULL_RUNS:
