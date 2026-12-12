@@ -186,7 +186,7 @@ public struct ContactsTools: ToolProvider {
         let number = query.contains(where: \.isLetter) || digits.count < 3 ? nil : Handle(query)
         let matches = try book.contacts(keys: Self.keys).map(ContactRecord.init).filter { record in
             [record.name, "\(record.familyName) \(record.givenName)", record.organization].contains { Self.fold($0).contains(folded) }
-                || record.emails.contains { Self.fold($0.value).contains(folded) }
+                || (record.emails + record.phones).contains { Self.fold($0.value).contains(folded) }
                 || (number != nil && record.phones.contains { phone in
                     phone.value.filter { $0.isASCII && $0.isNumber }.contains(digits) || Handle(phone.value) == number
                 })

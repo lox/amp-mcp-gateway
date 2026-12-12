@@ -90,6 +90,12 @@ struct ContactsToolsTests {
         // Stored as "+1 555 010 0199"; searched in E.164 and by partial digits.
         #expect(try await device.search("+15550100199").names == ["Fixture Plumbing"])
         #expect(try await device.search("010-01").names == ["Avery Fixture", "Fixture Plumbing"])
+        // A pasted number with extension text matches the stored value as written.
+        let desk = CNMutableContact()
+        desk.givenName = "Desk"
+        desk.phoneNumbers = [CNLabeledValue(label: CNLabelWork, value: CNPhoneNumber(stringValue: "+1 555 010 0155 ext. 42"))]
+        try device.book.add(desk)
+        #expect(try await device.search("+1 555 010 0155 ext. 42").names == ["Desk"])
         let bounded = try await device.search("fixture", limit: 1)
         #expect(bounded.names.count == 1 && bounded.more)
         #expect(try await device.call("contacts_search", ["query": "a"]).isError)
