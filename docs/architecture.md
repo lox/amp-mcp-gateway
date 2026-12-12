@@ -79,8 +79,9 @@ See [TestApprovalGrantRevocationAtClaim](../internal/store/grants_test.go) and
   pins the device key after code comparison. [The transport](../internal/upstream/relay.go)
   verifies a fresh challenge and runs MCP over the device's outbound WebSocket.
   A mid-call disconnect leaves the outcome unknown. On the [Mac](../companion/macos/Sources/),
-  `AmpRelay` owns menu controls, `RelayCore` the protocol and `MessagesReader`
-  read-only access to Messages.
+  `AmpRelay` owns menu controls, `RelayCore` the protocol and tool switches,
+  `MessagesReader` read-only access to Messages and `ContactsBook` Contacts
+  search, reads and edits.
 
 ## Reviews recover from checkpoints
 

@@ -1,13 +1,17 @@
 import AppKit
 import Contacts
+import ContactsBook
 import MessagesReader
 import RelayCore
 
-/// A menu bar app that relays read-only Messages tools to a paired gateway.
-/// It only dials out; it has no listener and no send code.
+/// A menu bar app that relays read-only Messages tools and Contacts tools to
+/// a paired gateway. It only dials out; it has no listener and no send code.
+/// Contacts writes stay switched off until the owner turns them on.
 ///
-/// AMP_RELAY_PROFILE keeps a separate key and settings (for demos), and
-/// AMP_RELAY_DB reads another chat.db, such as the synthetic fixture.
+/// AMP_RELAY_PROFILE keeps a separate key and settings (for demos),
+/// AMP_RELAY_DB reads another chat.db, such as the synthetic fixture, and
+/// AMP_RELAY_CONTACTS=fixture serves invented in-memory contacts instead of
+/// the Mac's Contacts.
 @MainActor
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let environment = ProcessInfo.processInfo.environment
@@ -15,6 +19,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     lazy var settings = RelaySettings(suiteName: "com.ampcode.relay\(profile)")
     let names = LiveContactsNames()
     lazy var store = MessagesStore(path: environment["AMP_RELAY_DB"] ?? MessagesStore.defaultPath, names: names)
+    lazy var book: ContactBook = environment["AMP_RELAY_CONTACTS"] == "fixture" ? FixtureContactBook() : LiveContactBook()
+    lazy var tools = CombinedTools([MessagesTools(store: store), ContactsTools(book: book)])
     var identity: RelayIdentity!
     var client: RelayClient!
     var state: RelayState = .unpaired
@@ -27,7 +33,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         } catch {
             fail("Amp Relay could not create its signing key in the Keychain: \(error)")
         }
-        client = RelayClient(identity: identity, settings: settings, tools: MessagesTools(store: store)) { state in
+        client = RelayClient(identity: identity, settings: settings, tools: tools) { state in
             Task { @MainActor in self.update(state) }
         }
         let menu = NSMenu()
@@ -94,11 +100,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             menu.addItem(item(settings.paused ? "Resume" : "Pause", #selector(togglePause)))
         }
         menu.addItem(.separator())
-        menu.addItem(withTitle: "Tools (read-only)", action: nil, keyEquivalent: "")
-        for name in MessagesTools.names {
-            let toggle = item(name, #selector(toggleTool(_:)))
-            toggle.state = settings.isEnabled(name) ? .on : .off
-            toggle.representedObject = name
+        menu.addItem(withTitle: "Tools", action: nil, keyEquivalent: "")
+        for tool in tools.tools {
+            let toggle = item(tool.writes ? "\(tool.name) (changes data)" : tool.name, #selector(toggleTool(_:)))
+            toggle.state = settings.isEnabled(tool.name, writes: tool.writes) ? .on : .off
+            toggle.representedObject = tool.name
             toggle.indentationLevel = 1
             menu.addItem(toggle)
         }
@@ -106,8 +112,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let readable = store.isReadable()
         menu.addItem(item(readable ? "Messages: readable" : "Messages: needs Full Disk Access…", readable ? nil : #selector(openFullDiskAccess)))
         switch CNContactStore.authorizationStatus(for: .contacts) {
-        case .authorized: menu.addItem(withTitle: "Contacts: names shown", action: nil, keyEquivalent: "")
-        case .notDetermined: menu.addItem(item("Contacts: allow names…", #selector(requestContacts)))
+        case .authorized: menu.addItem(withTitle: "Contacts: allowed", action: nil, keyEquivalent: "")
+        case .notDetermined: menu.addItem(item("Contacts: allow access…", #selector(requestContacts)))
         default: menu.addItem(withTitle: "Contacts: not allowed, numbers shown", action: nil, keyEquivalent: "")
         }
         menu.addItem(.separator())
@@ -167,8 +173,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc func togglePause() { settings.paused.toggle() }
 
     @objc func toggleTool(_ sender: NSMenuItem) {
-        guard let name = sender.representedObject as? String else { return }
-        settings.setEnabled(name, !settings.isEnabled(name))
+        guard let tool = tools.tools.first(where: { $0.name == sender.representedObject as? String }) else { return }
+        settings.setEnabled(tool.name, !settings.isEnabled(tool.name, writes: tool.writes), writes: tool.writes)
     }
 
     @objc func forgetGateway() { settings.gatewayOrigin = nil }

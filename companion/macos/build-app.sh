@@ -23,7 +23,7 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>CFBundleShortVersionString</key><string>0.1</string>
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>
-<key>NSContactsUsageDescription</key><string>Shows contact names instead of phone numbers in the Messages tools you relay to your gateway.</string>
+<key>NSContactsUsageDescription</key><string>Shows contact names in the Messages tools, and lets the Contacts tools you switch on search, read, add and edit contacts for your gateway.</string>
 </dict></plist>
 PLIST
 codesign --force --sign "${AMP_RELAY_SIGN_IDENTITY:--}" "$app"
