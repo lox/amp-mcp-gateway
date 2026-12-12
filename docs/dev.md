@@ -86,10 +86,9 @@ For a new write, the `structuredContent` field of the MCP response looks like:
 ```
 
 After approval, poll the same ID until it reaches `succeeded`, `failed`, `denied`,
-`expired` or `unknown`. Because approval can take hours, the gateway skill tells
-agents to link the approval, ask the owner to reply once they decide, and end their
-turn. Any reply resumes the agent, which then reads the operation by ID, so the
-gateway needs no Amp write access. A successful result includes the upstream MCP response in
+`expired` or `unknown`. [Orb notifications](#orb-approval-notifications) can resume
+the requesting thread automatically. Otherwise reply in the thread after deciding
+so the agent reads the operation by ID. A successful result includes the upstream MCP response in
 `result`; the demo's `result.structuredContent` contains the original text and
 `"fixture": true`. `ready` and `running` are intermediate states. If you repeat
 these examples, use new IDs only for deliberately new operations.
@@ -853,6 +852,29 @@ the bare Amp user ID identifies the separate human approval account. Model label
 unverified. All threads owned by that Amp user can submit requests, but
 standing approval can be narrowed to one thread or one workspace/project. A valid
 Amp signature alone is not authorization.
+
+## Orb approval notifications
+
+Load [gateway-review.ts](../.amp/plugins/gateway-review.ts) in the requesting Amp
+orb. This checkout includes it. For other projects install it as a user plugin.
+Set `gatewayOrigin` in the plugin to your trusted production origin if you run a
+different deployment. Keep the thread unarchived. No Amp thread-write scope,
+permanent receiver thread or polling agent is needed.
+
+For a pending call, `gateway_review_operation` registers a thread-specific
+[Amp webhook](https://ampcode.com/docs/orbs/automations#webhooks). It uses
+`amp orb id-token` to POST the callback and an opaque tag directly to
+`/watches/{id}`. Only the submitting workload can register. The gateway encrypts
+one watch per operation in the account database. After a terminal outcome, including
+denial or expiry, it posts just the tag to Amp. It retries temporary delivery
+failures up to five times without reissuing the operation. The plugin matches the
+tag against its local cache and asks the thread to read `get_operation` by ID.
+
+If registration fails, reply after deciding. Also reply if the thread doesn't
+resume promptly: clearing the plugin cache, archiving the thread or pausing the
+trigger can interrupt delivery. The webhook doesn't extend credential redemption
+deadlines. Remove unused webhooks in Amp's trigger settings. The local demo
+doesn't accept watches.
 
 ## What approval actually guarantees
 

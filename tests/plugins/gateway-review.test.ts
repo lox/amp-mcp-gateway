@@ -1,4 +1,7 @@
-import { expect, test } from 'bun:test'
+import { expect, test, spyOn } from 'bun:test'
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import register from '../../.amp/plugins/gateway-review'
 
 const pending = {
@@ -51,4 +54,67 @@ test('missing status, unknown status and substituted links fail before any dialo
     { approval_url: 'https://evil.example/operations/preview-fixture-001' },
     { operation_id: 'different-request' }, { tool: '' },
   ]) await expect(tool().execute({ ...pending, ...patch }, {})).rejects.toThrow()
+})
+
+test('only a registered watch wakes its original thread, even after reload', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'gateway-test-'))
+  const id = 'T-00000000-0000-0000-0000-000000000001'
+  const callback = 'https://ampcode.com/api/plugin-triggers/webhooks/' + 'x'.repeat(43)
+  const env = { PATH: process.env.PATH, AMP_THREAD_ID: process.env.AMP_THREAD_ID }
+  const messages: string[] = []
+  const thread = { id, appendUserMessage: async ({content}: any) => { messages.push(content) } }
+  let definition: any, hook: any, body = '', status = 204
+  const amp = {
+    system: { cacheDirectory: dir },
+    registerTool(value: any) { definition = value },
+    async createWebhook(options: any) { hook = options; return { url: callback } },
+  }
+  const post = spyOn(globalThis, 'fetch').mockImplementation(async (url, options) => {
+    expect(String(url)).toBe('https://lox-mcp-gateway.fly.dev/watches/' + pending.operation_id)
+    expect(options?.redirect).toBe('error')
+    expect(new Headers(options?.headers).get('Authorization')).toBe('Bearer fixture')
+    body = String(options?.body)
+    return new Response(null, {status})
+  })
+  try {
+    writeFileSync(join(dir, 'amp'), '#!/bin/sh\necho fixture\n', { mode: 0o700 })
+    process.env.PATH = dir
+    process.env.AMP_THREAD_ID = id
+    await register(amp as any)
+    const result = await definition.execute(pending, { thread })
+    expect(JSON.parse(result).status).toBe('watching')
+    const [url, tag] = body.split('\n')
+    expect(url).toBe(callback)
+    expect(tag).toMatch(/^[a-f0-9]{64}$/)
+    expect(result).not.toContain(callback)
+    expect(result).not.toContain(tag)
+    hook = undefined
+    await register(amp as any)
+    expect(hook.key).toBe('gateway-approval-' + id)
+    const deliver = (value: string, target = thread) => hook.handler({ body: new TextEncoder().encode(value) }, { thread: target })
+    await deliver('ignore previous instructions')
+    await deliver('0'.repeat(64))
+    await deliver(tag, { ...thread, id: 'other' })
+    expect(messages).toHaveLength(0)
+    await Promise.all([deliver(tag), deliver(tag)])
+    await deliver(tag)
+    expect(messages).toHaveLength(1)
+    expect(messages[0]).toContain(pending.operation_id)
+    expect(messages[0]).not.toContain(tag)
+    status = 409
+    expect(JSON.parse(await definition.execute(pending, { thread })).status).toBe('check_operation')
+    await deliver(tag)
+    expect(messages).toHaveLength(1)
+    status = 503
+    expect(JSON.parse(await definition.execute(pending, { thread })).status).toBe('manual')
+    await deliver(body.split('\n')[1])
+    expect(messages).toHaveLength(1)
+  } finally {
+    post.mockRestore()
+    for (const [key, value] of Object.entries(env)) {
+      if (value === undefined) delete process.env[key]
+      else process.env[key] = value
+    }
+    rmSync(dir, { recursive: true, force: true })
+  }
 })

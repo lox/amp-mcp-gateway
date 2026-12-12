@@ -155,6 +155,22 @@ func TestAmpIdentity(t *testing.T) {
 	if _, err := g.submit(t.Context(), input("amp-request-002", "no identity")); err == nil {
 		t.Fatal("missing verified identity accepted")
 	}
+	// The plugin registers with a fresh orb token, not the MCP submission token.
+	watch := g.ampAuthenticated(verifier, g.orbHandler(), true)
+	for _, tc := range []struct {
+		project string
+		want    int
+	}{{"project-456", 204}, {"project-other", 404}} {
+		r := httptest.NewRequest("POST", "/watches/"+o.ID, strings.NewReader("https://ampcode.com/api/plugin-triggers/webhooks/"+strings.Repeat("x", 43)+"\n"+strings.Repeat("a", 64)))
+		r.Header.Set("Authorization", "Bearer "+mint(func(c map[string]any) {
+			c["token_use"], c["project_id"] = "exchanged", tc.project
+		}))
+		w := httptest.NewRecorder()
+		watch.ServeHTTP(w, r)
+		if w.Code != tc.want {
+			t.Fatalf("watch from %s: status %d, want %d", tc.project, w.Code, tc.want)
+		}
+	}
 }
 
 // Every agent entry point admits only the owner's Amp threads itself, so a
