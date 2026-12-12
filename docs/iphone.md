@@ -5,9 +5,11 @@ account can pair one iPhone. You can still approve in a browser, including when
 notifications are off. Standing approvals stay in the browser.
 
 1. In the signed-in gateway, choose **Approvals → iPhone approvals**. Create a
-   pairing link. Paste it into Gateway on the iPhone within ten minutes.
-2. Refresh the browser page. Check the gateway address and all 12 characters of
-   the code against the phone before confirming. If they differ, start over.
+   pairing link. In Gateway on the iPhone, tap **Paste**, check the gateway
+   address and tap **Continue** within ten minutes.
+2. Wait for the browser to show a code. If it doesn't appear, refresh the page.
+   Confirm in the browser only if the gateway address and all 12 characters
+   match the phone. If they differ, start over.
 3. Tap **Check pairing** in the app. In Settings, enable notifications if your
    deployment has push configured. Pull down to refresh at any time.
 4. Open a request, check the project, thread, connection and exact arguments,
