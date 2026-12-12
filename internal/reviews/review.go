@@ -363,6 +363,10 @@ func (sr *secondReviewer) wait() answer {
 // a review; a shutdown does not, so interrupted work is left unknown for
 // recovery. Any check still open is closed as failed or cancelled first.
 func (s *Service) finish(ctx context.Context, a App, j *Job, stop *atomic.Bool, o outcome) error {
+	// Opening a session and closing the check share one budget, counted from
+	// the attempt's end, so waiting for the lock spends it.
+	finishCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
 	// From here a stop cannot change the outcome, so Cancel must not report
 	// one: it tells the owner the review is finishing instead.
 	s.mu.Lock()
@@ -403,8 +407,6 @@ func (s *Service) finish(ctx context.Context, a App, j *Job, stop *atomic.Bool, 
 		}
 		j.Stopped = !shutdown && !keepFirst
 	}
-	finishCtx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
-	defer cancel()
 	// If publishing might have succeeded, do not overwrite it or replay
 	// annotations. Leave a visible unknown outcome for recovery/operator.
 	// A requeued attempt already has a check, which it must close even if

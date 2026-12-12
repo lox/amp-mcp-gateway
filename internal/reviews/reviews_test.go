@@ -25,6 +25,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1031,8 +1032,10 @@ func TestPullClosedAsReviewEndsPublishesNothing(t *testing.T) {
 	}
 	j := history(t, s)[0]
 	check := f.checks[j.CheckID]
-	if j.Status != "cancelled" || check["conclusion"] != "cancelled" || check["output"].(map[string]any)["annotations"] != nil {
-		t.Fatalf("review of a closed PR published: %s %v", j.Status, check)
+	// The fake keeps only the last output, so count conclusions: a
+	// publication followed by a cancellation would leave the same check.
+	if j.Status != "cancelled" || f.concludes != 1 || check["conclusion"] != "cancelled" || check["output"].(map[string]any)["annotations"] != nil {
+		t.Fatalf("review of a closed PR published: %s, %d conclusions, %v", j.Status, f.concludes, check)
 	}
 }
 
@@ -1044,17 +1047,32 @@ func TestFailedFirstReviewerWaitsForSecond(t *testing.T) {
 	f.bigFile = earlyEscalationLines - 2
 	amp := &fakeAmp{}
 	started := make(chan struct{})
+	var returned atomic.Bool
 	amp.byMode = func(ctx context.Context, mode string, onThread func(string) error) (string, error) {
 		if mode == reviewMode {
-			<-started
+			select {
+			case <-started:
+			case <-time.After(5 * time.Second):
+				return "", errors.New("second reviewer did not start alongside")
+			}
 			return "", errors.Join(errors.New("Amp review failed"), onThread(testThread))
 		}
 		close(started)
 		<-ctx.Done()
+		defer returned.Store(true)
 		// Amp names the second thread only as its CLI is stopped.
 		return "", errors.Join(errAmbiguous, onThread(second))
 	}
-	s, _, _, _ := fixtureService(t, "user", amp, gh, semaphore.NewWeighted(4))
+	slots := semaphore.NewWeighted(4)
+	// By the time the check closes, the second reviewer has returned and
+	// released its slot: only the attempt's own slot is still held.
+	joined := false
+	f.onConclude = func() {
+		if joined = returned.Load() && slots.TryAcquire(3); joined {
+			slots.Release(3)
+		}
+	}
+	s, _, _, _ := fixtureService(t, "user", amp, gh, slots)
 	a := fixtureApp(t, "lox")
 	a.TimeoutMinutes = 30
 	if err := s.Save(t.Context(), a); err != nil {
@@ -1072,8 +1090,8 @@ func TestFailedFirstReviewerWaitsForSecond(t *testing.T) {
 	if j.Status != "failed" || !slices.Equal(threads, []string{testThread, second}) || j.Escalation == nil || !slices.Equal(j.Escalation.Threads, []string{second}) {
 		t.Fatalf("status %s, threads %v, escalation %+v", j.Status, threads, j.Escalation)
 	}
-	if f.checks[j.CheckID]["conclusion"] != "failure" {
-		t.Fatalf("check %v", f.checks[j.CheckID])
+	if !joined || f.checks[j.CheckID]["conclusion"] != "failure" {
+		t.Fatalf("second reviewer joined before finish: %v; check %v", joined, f.checks[j.CheckID])
 	}
 }
 
