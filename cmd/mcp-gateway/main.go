@@ -302,6 +302,7 @@ func newAccount(ctx context.Context, config accountConfig, authCfg browserauth.C
 	}
 	mux.Handle("/mcp", mcpHandler)
 	mux.Handle("POST /leases/{id}", orbHandler)
+	mux.HandleFunc("POST /phone", g.ServePhone)
 	mux.HandleFunc("POST /relay/pair/{token}", m.ServeRelayPair)
 	mux.HandleFunc("GET /relay/connect", m.ServeRelayConnect)
 	mux.HandleFunc("POST /webhooks/reviews/{owner}/{app}", g.Reviews.Webhook)
@@ -326,6 +327,16 @@ func sharedAccountHandler(auth *browserauth.Auth, registry *accountRegistry) htt
 	mux.Handle("/mcp", http.HandlerFunc(registry.workload))
 	mux.Handle("POST /leases/{id}", http.HandlerFunc(registry.workload))
 	mux.Handle("POST /watches/{id}", http.HandlerFunc(registry.workload))
+	mux.HandleFunc("POST /phone", func(w http.ResponseWriter, req *http.Request) {
+		registry.mu.RLock()
+		account := registry.users[req.Header.Get("X-Gateway-Owner")]
+		registry.mu.RUnlock()
+		if account == nil {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		account.gateway.ServePhone(w, req)
+	})
 	mux.HandleFunc("POST /relay/pair/{token}", registry.relayPair)
 	mux.HandleFunc("GET /relay/connect", registry.relayConnect)
 	mux.HandleFunc("POST /webhooks/reviews/{owner}/{app}", registry.reviewWebhook)

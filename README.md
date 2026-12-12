@@ -61,6 +61,7 @@ it.
   approval, dispatch and recovery rules, and how it stores encrypted records.
 - [Development guide](docs/dev.md): runnable examples, remote MCP setup, native
   integrations, deployment, identity, and security boundaries.
+- [iPhone approvals](docs/iphone.md): pair a phone, enable push and review pending calls.
 - [Local MCP relay](docs/local-relay.md): pair a companion app, such as the
   read-only Mac Messages app, that serves tools from your own computer.
 - [JavaScript adapters](docs/javascript.md): isolated API tools, installation,

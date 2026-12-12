@@ -79,7 +79,7 @@ ORDER BY e.sequence DESC LIMIT 1000`)
 
 // ListStatus filters before limiting the list; an empty status includes all states.
 func (s *Store) ListStatus(ctx context.Context, status string) ([]OperationSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT o.id,o.status,s.payload FROM operations o
+	rows, err := s.db.QueryContext(ctx, `SELECT o.id,o.status,o.created,s.payload FROM operations o
 LEFT JOIN operation_summaries s ON s.id=o.id WHERE (?='' OR o.status=?)
 ORDER BY o.created DESC,o.id LIMIT 100`, status, status)
 	if err != nil {
@@ -90,7 +90,7 @@ ORDER BY o.created DESC,o.id LIMIT 100`, status, status)
 	for rows.Next() {
 		var o OperationSummary
 		var b []byte
-		if err := rows.Scan(&o.ID, &o.Status, &b); err != nil {
+		if err := rows.Scan(&o.ID, &o.Status, &o.Created, &b); err != nil {
 			return nil, err
 		}
 		raw, err := s.open("operation-summary:"+o.ID, b)

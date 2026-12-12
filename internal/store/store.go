@@ -22,11 +22,12 @@ import (
 
 // Store is a single-process SQLite ledger. Payloads and credentials are encrypted.
 type Store struct {
-	db     *sql.DB
-	aead   cipher.AEAD
-	lock   *os.File
-	limits ledgerUsage
-	ready  chan struct{}
+	db      *sql.DB
+	aead    cipher.AEAD
+	lock    *os.File
+	limits  ledgerUsage
+	ready   chan struct{}
+	pending chan string
 }
 
 // Operation is an immutable request with mutable execution state.
@@ -113,7 +114,7 @@ func Open(path, key string) (*Store, error) {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	s := &Store{db: db, aead: aead, lock: lock, ready: make(chan struct{}, 1), limits: ledgerUsage{operations: 10000, events: 50000, bytes: 64 << 20, outstanding: 16}}
+	s := &Store{db: db, aead: aead, lock: lock, ready: make(chan struct{}, 1), pending: make(chan string, 16), limits: ledgerUsage{operations: 10000, events: 50000, bytes: 64 << 20, outstanding: 16}}
 	var version int
 	if err := db.QueryRow(`PRAGMA user_version`).Scan(&version); err != nil {
 		s.Close()
@@ -130,6 +131,7 @@ func Open(path, key string) (*Store, error) {
 	_, err = db.Exec(`PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; PRAGMA busy_timeout=5000;
 	BEGIN;
 CREATE TABLE IF NOT EXISTS tokens (id TEXT PRIMARY KEY, payload BLOB NOT NULL);
+CREATE TABLE IF NOT EXISTS approval_phone (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS catalogue (id INTEGER PRIMARY KEY CHECK(id=1), payload BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS secrets (id TEXT PRIMARY KEY, payload BLOB NOT NULL);
 CREATE TABLE IF NOT EXISTS operations (id TEXT PRIMARY KEY, status TEXT NOT NULL, created INTEGER NOT NULL, expires INTEGER NOT NULL, payload BLOB NOT NULL);
@@ -625,9 +627,18 @@ func (s *Store) Submit(ctx context.Context, o Operation) (Operation, error) {
 	}
 	if o.Status == OperationReady {
 		s.signalReady()
+	} else if o.Status == OperationPending {
+		select {
+		case s.pending <- o.ID:
+		default:
+		}
 	}
 	return o, nil
 }
+
+// Pending reports new commits only. Push delivery is best effort; the inbox
+// reads the ledger regardless of notification delivery.
+func (s *Store) Pending() <-chan string { return s.pending }
 
 // Ready coalesces post-commit wakeups for the single account worker. The worker
 // must drain ready operations at startup and after every wakeup.

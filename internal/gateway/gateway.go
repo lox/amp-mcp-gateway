@@ -101,6 +101,11 @@ type Gateway struct {
 	policyClient         policy.Client
 	watchReady           chan struct{}
 	watchTransport       http.RoundTripper
+	phoneMu              sync.Mutex
+	phone                *phoneDevice
+	pairing              *phonePair
+	challenges           map[string]time.Time
+	apns                 *apnsSender
 }
 
 // New validates and compiles the pinned tool catalogue.
@@ -118,6 +123,9 @@ func New(cfg Config, s *store.Store, b Backend) (*Gateway, error) {
 	g := &Gateway{cfg: c.cfg, store: s, backend: b, tools: c.tools, schemas: c.schemas, bindings: c.bindings}
 	g.policyClient = policy.Client{Key: os.Getenv("TYPESAFE_API_KEY")}
 	g.watchReady = make(chan struct{}, 1)
+	if err := g.initPhone(); err != nil {
+		return nil, err
+	}
 	return g, nil
 }
 
@@ -558,6 +566,9 @@ func (g *Gateway) Run(ctx context.Context) error {
 	watchCtx, cancel := context.WithCancel(ctx)
 	var watches sync.WaitGroup
 	watches.Go(func() { g.deliverWatches(watchCtx) })
+	if g.apns != nil {
+		watches.Go(func() { g.deliverPush(watchCtx) })
+	}
 	defer func() { cancel(); watches.Wait() }()
 	timer := time.NewTimer(0) // Drain persisted ready work on startup.
 	defer timer.Stop()
@@ -649,6 +660,7 @@ func (g *Gateway) UI(auth *browserauth.Auth, m *upstream.Manager) http.Handler {
 	mux.Handle("GET /assets/", http.FileServerFS(assets))
 	mux.HandleFunc("GET /events", g.ledgerEvents)
 	mux.HandleFunc("GET /notifications", g.notifications)
+	g.iphoneRoutes(mux)
 	g.upstream.Register(mux)
 	g.registerConnections(mux)
 	g.registerRelay(mux)
