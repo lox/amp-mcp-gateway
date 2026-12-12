@@ -164,8 +164,8 @@ public struct ContactsTools: ToolProvider {
                     throw ContactsError.invalid("No contact with that ID.")
                 }
                 return try Self.json(ContactRecord(contact))
-            case "contacts_create": return try Self.json(create(args))
-            default: return try Self.json(update(args))
+            case "contacts_create": return try saved(create(args))
+            default: return try saved(update(args))
             }
         } catch {
             return .init(content: [.text(String(describing: error))], isError: true)
@@ -194,7 +194,7 @@ public struct ContactsTools: ToolProvider {
         return SearchResult(contacts: Array(matches.prefix(limit)), more: matches.count > limit)
     }
 
-    func create(_ args: Arguments) throws -> ContactRecord {
+    func create(_ args: Arguments) throws -> String {
         let contact = CNMutableContact()
         contact.givenName = try args.text("given_name") ?? ""
         contact.familyName = try args.text("family_name") ?? ""
@@ -210,10 +210,10 @@ public struct ContactsTools: ToolProvider {
             throw ContactsError.invalid("Not created: these contacts share a name, phone number or email. If the new contact is someone else, repeat with their IDs in distinct_from; otherwise update one of them. \(list)")
         }
         try book.add(contact)
-        return try readBack(contact.identifier)
+        return contact.identifier
     }
 
-    func update(_ args: Arguments) throws -> ContactRecord {
+    func update(_ args: Arguments) throws -> String {
         let id = try args.required("id")
         guard let current = try book.contact(id: id, keys: Self.keys) else { throw ContactsError.invalid("No contact with that ID.") }
         guard ContactRecord(current).version == (try args.required("version")) else {
@@ -236,21 +236,29 @@ public struct ContactsTools: ToolProvider {
             }
         }
         guard changed else { throw ContactsError.invalid("Nothing to change.") }
-        try Self.requireName(contact)
+        // Cards that already lack a name can still get other fixes.
+        if Self.named(current) { try Self.requireName(contact) }
         try book.update(contact)
-        return try readBack(id)
+        return id
     }
 
-    /// Reports what Contacts saved, not what was asked for.
-    func readBack(_ id: String) throws -> ContactRecord {
-        guard let saved = try book.contact(id: id, keys: Self.keys) else { throw ContactsError.invalid("Saved, but the contact could not be read back.") }
-        return ContactRecord(saved)
+    /// Reports what Contacts saved, not what was asked for. The save has
+    /// already happened, so a failed read-back is still a success.
+    func saved(_ id: String) -> CallTool.Result {
+        do {
+            guard let contact = try book.contact(id: id, keys: Self.keys) else { throw ContactsError.invalid("it was not found") }
+            return try Self.json(ContactRecord(contact))
+        } catch {
+            return .init(content: [.text("Saved contact \(id), but reading it back failed: \(error)")], isError: false)
+        }
+    }
+
+    static func named(_ contact: CNContact) -> Bool {
+        [contact.givenName, contact.familyName, contact.organizationName].contains { !$0.trimmingCharacters(in: .whitespaces).isEmpty }
     }
 
     static func requireName(_ contact: CNContact) throws {
-        guard [contact.givenName, contact.familyName, contact.organizationName].contains(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) else {
-            throw ContactsError.invalid("A contact needs a given name, family name or organisation.")
-        }
+        guard named(contact) else { throw ContactsError.invalid("A contact needs a given name, family name or organisation.") }
     }
 
     /// Removes each value from exactly one entry, so a stale or mistyped value
@@ -271,7 +279,9 @@ public struct ContactsTools: ToolProvider {
         var result = entries
         for addition in additions {
             let value = addition.value.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let key = Handle(value), phone ? [.phone, .shortCode].contains(key.kind) : key.kind == .email else {
+            let parts = value.split(separator: "@", omittingEmptySubsequences: false)
+            let email = parts.count == 2 && parts.allSatisfy { !$0.isEmpty } && !value.contains(where: \.isWhitespace)
+            guard let key = Handle(value), phone ? [.phone, .shortCode].contains(key.kind) : key.kind == .email && email else {
                 throw ContactsError.invalid(phone ? "\(value) is not a phone number." : "\(value) is not an email address.")
             }
             if result.contains(where: { Handle(phone ? ($0.value as! CNPhoneNumber).stringValue : $0.value as! String) == key }) {
@@ -280,7 +290,8 @@ public struct ContactsTools: ToolProvider {
             let stored: V = phone ? CNPhoneNumber(stringValue: value) as! V : value as NSString as! V
             result.append(CNLabeledValue(label: Labels.constant(addition.label), value: stored))
         }
-        guard result.count <= maxEntries else { throw ContactsError.invalid("A contact can have at most \(maxEntries) phones and \(maxEntries) emails here.") }
+        // Only additions count against the cap, so oversized cards can shrink.
+        guard additions.isEmpty || result.count <= maxEntries else { throw ContactsError.invalid("A contact can have at most \(maxEntries) phones and \(maxEntries) emails here.") }
         return result
     }
 

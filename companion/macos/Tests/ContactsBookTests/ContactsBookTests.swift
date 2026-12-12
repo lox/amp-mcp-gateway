@@ -173,6 +173,8 @@ struct ContactsToolsTests {
         ["add_emails": [["value": "AVERY@example.com"]]],  // Already on the contact.
         ["given_name": "", "family_name": "", "organization": ""],
         ["add_phones": [["value": "not a number"]]],
+        ["add_emails": [["value": "alex@"]]],
+        ["add_emails": [["value": "@example.com"]]],
         [:],
         ["nickname": "Ave"],
     ] as [[String: any Sendable]])
@@ -193,6 +195,30 @@ struct ContactsToolsTests {
         #expect(try await device.record("contacts_get", ["id": id]) == current)
     }
 
+    @Test("an unnamed card with too many phones can still be fixed, but not grown")
+    func unnamedOversized() async throws {
+        let device = try await Device()
+        device.allowWrites()
+        let card = CNMutableContact()
+        card.phoneNumbers = (10...31).map { CNLabeledValue(label: nil, value: CNPhoneNumber(stringValue: "+1 555 010 01\($0)")) }
+        try device.book.add(card)
+        let read = try await device.record("contacts_get", ["id": card.identifier])
+        let fixed = try await device.record("contacts_update", ["id": read.id, "version": read.version,
+                                                               "remove_phones": ["+1 555 010 0110"], "add_emails": [["value": "desk@example.com"]]])
+        #expect(fixed.phones.count == 21 && fixed.emails.map(\.value) == ["desk@example.com"])
+        let grown = try await device.call("contacts_update", ["id": read.id, "version": fixed.version, "add_phones": [["value": "+1 555 010 0199"]]])
+        #expect(grown.isError)
+    }
+
+    @Test("a save whose read-back fails is still reported as saved")
+    func readBackFails() async throws {
+        let book = UnreadableAfterSave()
+        let result = await ContactsTools(book: book).call("contacts_create", arguments: ["given_name": "Quinn", "family_name": "Example"])
+        guard case .text(let text, _, _) = result.content.first else { Issue.record("no text"); return }
+        #expect(result.isError != true && text.hasPrefix("Saved contact"))
+        #expect(try book.inner.contacts(keys: []).count == 4)
+    }
+
     @Test("the tools list has no delete, and only create and update are writes")
     func catalogue() {
         let tools = ContactsTools(book: FixtureContactBook()).tools
@@ -200,4 +226,14 @@ struct ContactsToolsTests {
         #expect(tools.filter(\.writes).map(\.name) == ["contacts_create", "contacts_update"])
         #expect(!tools.contains { $0.name.contains("delete") })
     }
+}
+
+/// Saves, then fails to read the contact back, as when Contacts access is
+/// revoked mid-call.
+final class UnreadableAfterSave: ContactBook, @unchecked Sendable {
+    let inner = FixtureContactBook()
+    func contacts(keys: [CNKeyDescriptor]) throws -> [CNContact] { try inner.contacts(keys: keys) }
+    func contact(id: String, keys: [CNKeyDescriptor]) throws -> CNContact? { throw ContactsError.notAllowed }
+    func add(_ contact: CNMutableContact) throws { try inner.add(contact) }
+    func update(_ contact: CNMutableContact) throws { try inner.update(contact) }
 }

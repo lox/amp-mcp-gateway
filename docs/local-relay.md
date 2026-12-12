@@ -134,7 +134,8 @@ To let agents edit contacts:
    `contacts_create` and `contacts_update` to **Require approval** (or Block),
    and save. Approval shows the exact arguments before anything runs.
 2. In the app menu, switch on `contacts_create (changes data)` and
-   `contacts_update (changes data)`. Switching one off again stops it at once.
+   `contacts_update (changes data)`. Switching one off refuses later calls at
+   once; a call already running still finishes.
 
 Keep these risks in mind:
 
