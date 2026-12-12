@@ -21,14 +21,20 @@ func (g *Gateway) registerRelay(mux *http.ServeMux) {
 			http.NotFound(w, r)
 			return
 		}
-		if _, err := g.upstream.StartRelayPairing(r.PathValue("id")); err != nil {
+		// Pairing state changes under g.mu, like approval and revocation.
+		g.mu.Lock()
+		_, err := g.upstream.StartRelayPairing(r.PathValue("id"))
+		g.mu.Unlock()
+		if err != nil {
 			http.Error(w, "Could not start pairing.", http.StatusServiceUnavailable)
 			return
 		}
 		http.Redirect(w, r, "/connections/"+r.PathValue("id")+"/settings", http.StatusSeeOther)
 	})
 	mux.HandleFunc("POST /connections/{id}/relay/cancel", func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
 		g.upstream.CancelRelayPairing(r.PathValue("id"))
+		g.mu.Unlock()
 		http.Redirect(w, r, "/connections/"+r.PathValue("id")+"/settings", http.StatusSeeOther)
 	})
 	mux.HandleFunc("POST /connections/{id}/relay/approve", func(w http.ResponseWriter, r *http.Request) {
