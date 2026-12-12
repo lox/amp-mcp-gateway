@@ -4,38 +4,59 @@ import Foundation
 /// Names from the Contacts database, read once. Without Contacts access it
 /// resolves nothing and the tools show raw handles.
 public final class ContactsNames: NameResolver, @unchecked Sendable {
-    private let names: [String: String]
+    /// A handle's matching key and, for a number written with its country
+    /// code, all of its digits.
+    struct Key {
+        let match: String
+        let international: String?
+    }
+
+    private var names: [String: [(international: String?, name: String)]] = [:]
 
     public static var authorized: Bool { CNContactStore.authorizationStatus(for: .contacts) == .authorized }
 
     public init() {
-        var names: [String: String] = [:]
-        if Self.authorized {
-            let keys = [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactOrganizationNameKey, CNContactPhoneNumbersKey, CNContactEmailAddressesKey] as [CNKeyDescriptor]
-            try? CNContactStore().enumerateContacts(with: CNContactFetchRequest(keysToFetch: keys)) { contact, _ in
-                let full = [contact.givenName, contact.familyName].filter { !$0.isEmpty }.joined(separator: " ")
-                let name = full.isEmpty ? contact.organizationName : full
-                guard !name.isEmpty else { return }
-                for phone in contact.phoneNumbers { names[Self.key(phone.value.stringValue)] = name }
-                for email in contact.emailAddresses { names[Self.key(email.value as String)] = name }
-            }
+        guard Self.authorized else { return }
+        let keys = [CNContactGivenNameKey, CNContactFamilyNameKey, CNContactOrganizationNameKey, CNContactPhoneNumbersKey, CNContactEmailAddressesKey] as [CNKeyDescriptor]
+        try? CNContactStore().enumerateContacts(with: CNContactFetchRequest(keysToFetch: keys)) { contact, _ in
+            let full = [contact.givenName, contact.familyName].filter { !$0.isEmpty }.joined(separator: " ")
+            let name = full.isEmpty ? contact.organizationName : full
+            guard !name.isEmpty else { return }
+            for phone in contact.phoneNumbers { add(phone.value.stringValue, name) }
+            for email in contact.emailAddresses { add(email.value as String, name) }
         }
-        self.names = names
     }
 
     public init(names: [String: String]) {
-        self.names = Dictionary(names.map { (Self.key($0.key), $0.value) }, uniquingKeysWith: { a, _ in a })
+        for (handle, name) in names.sorted(by: { $0.key < $1.key }) { add(handle, name) }
     }
 
-    /// Emails match case-insensitively; phone numbers on their last nine
-    /// digits, which ignores country and trunk prefixes.
-    static func key(_ handle: String) -> String {
-        if handle.contains("@") { return handle.lowercased() }
-        let digits = handle.filter(\.isNumber)
-        return String(digits.suffix(9))
+    private func add(_ handle: String, _ name: String) {
+        guard let key = Self.key(handle) else { return }
+        names[key.match, default: []].append((key.international, name))
     }
 
-    public func name(for handle: String) -> String? { names[Self.key(handle)] }
+    /// Emails and alphanumeric sender IDs, such as a company name, match
+    /// exactly, ignoring case. Numbers of nine or more digits match on their
+    /// last nine, which ignores country and trunk prefixes, unless both are
+    /// written with different country codes. Shorter numbers, such as short
+    /// codes, match exactly. A handle with nothing to match has no key.
+    static func key(_ handle: String) -> Key? {
+        let trimmed = handle.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.contains("@") || trimmed.contains(where: \.isLetter) {
+            return Key(match: "id:" + trimmed.lowercased(), international: nil)
+        }
+        let digits = trimmed.filter(\.isNumber)
+        if digits.isEmpty { return nil }
+        if digits.count < 9 { return Key(match: "short:" + digits, international: nil) }
+        let international = trimmed.hasPrefix("+") ? digits : digits.hasPrefix("00") ? String(digits.dropFirst(2)) : nil
+        return Key(match: "phone:" + digits.suffix(9), international: international)
+    }
+
+    public func name(for handle: String) -> String? {
+        guard let key = Self.key(handle), let candidates = names[key.match] else { return nil }
+        return candidates.first { key.international == nil || $0.international == nil || $0.international == key.international }?.name
+    }
 }
 
 /// Follows the current Contacts permission: it reads names after access is

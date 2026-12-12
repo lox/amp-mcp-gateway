@@ -33,6 +33,60 @@ struct AttributedBodyTests {
     }
 }
 
+@Suite("Contact names")
+struct ContactsNamesTests {
+    // A phone entry with no digits, such as a vanity label, and a short code.
+    let names = ContactsNames(names: [
+        "On-call": "Riley Pager",
+        "125 111": "Short Code Fixture",
+        "+44 7700 900123": "Morgan London",
+        "0412 345 678": "Jordan Mobile",
+        "Example Bank": "Example Bank Alerts",
+        "sam@example.com": "Sam Email",
+    ])
+
+    @Test("an alphanumeric sender matches only the same name, ignoring case", arguments: [
+        ("Telstra", nil),
+        ("EXAMPLE BANK", "Example Bank Alerts"),
+        ("ExampleBank", nil),
+    ] as [(String, String?)])
+    func alphanumericSender(handle: String, expected: String?) {
+        #expect(names.name(for: handle) == expected)
+    }
+
+    @Test("a short code matches only the same short code", arguments: [
+        ("125111", "Short Code Fixture"),
+        ("25111", nil),
+        ("1125111", nil),
+    ] as [(String, String?)])
+    func shortCode(handle: String, expected: String?) {
+        #expect(names.name(for: handle) == expected)
+    }
+
+    @Test("a phone number matches with or without country and trunk prefixes", arguments: [
+        ("+61412345678", "Jordan Mobile"),
+        ("0412345678", "Jordan Mobile"),
+        ("+447700900123", "Morgan London"),
+        ("07700 900123", "Morgan London"),
+        ("SAM@example.com", "Sam Email"),
+    ] as [(String, String?)])
+    func phoneNumber(handle: String, expected: String?) {
+        #expect(names.name(for: handle) == expected)
+    }
+
+    @Test("numbers from different countries with the same ending do not match")
+    func differentCountries() {
+        // Same last nine digits as Morgan's +44 7700 900123.
+        #expect(names.name(for: "+1 7700 900123") == nil)
+        #expect(names.name(for: "+61 7700 900123") == nil)
+    }
+
+    @Test("a handle without digits or letters matches nothing", arguments: ["", "+", "()-"])
+    func emptyHandle(handle: String) {
+        #expect(ContactsNames(names: ["(  )": "Nobody"]).name(for: handle) == nil)
+    }
+}
+
 @Suite("Messages store")
 struct MessagesStoreTests {
     @Test("search finds text stored only in attributedBody, ignoring case and accents")
