@@ -18,3 +18,4 @@ gateway.json
 *.sqlite3-*
 .amp/portals/
 .amp/in/
+companion/ios/Gateway.xcodeproj/

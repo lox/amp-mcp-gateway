@@ -1,0 +1,68 @@
+# iPhone approvals
+
+The [SwiftUI companion](../companion/ios/) requires iOS 18 or later. Each gateway
+account can pair one iPhone. You can still approve in a browser, including when
+notifications are off. Standing approvals stay in the browser.
+
+1. In the signed-in gateway, choose **Approvals → iPhone approvals**. Create a
+   pairing link. Paste it into Gateway on the iPhone within ten minutes.
+2. Refresh the browser page. Check the gateway address and all 12 characters of
+   the code against the phone before confirming. If they differ, start over.
+3. Tap **Check pairing** in the app. In Settings, enable notifications if your
+   deployment has push configured. Pull down to refresh at any time.
+4. Open a request, check the project, thread, connection and exact arguments,
+   and choose **Approve once** or **Deny**. Check the receipt for the actual
+   outcome. If it says `unknown`, check the upstream before taking further action.
+   [Orb watches](dev.md#orb-approval-notifications) can resume the submitting thread.
+
+**Revoke iPhone** in the browser stops the device from reading or deciding new
+requests. Do this before replacing a phone or changing biometric enrolment.
+Forgetting on the phone deletes its local keys only. Neither action cancels
+decisions already recorded. A gateway restart cancels unconfirmed pairings.
+
+## What the gateway verifies
+
+The pairing link only permits submitting two public keys for comparison. The
+browser confirms them under the signed-in owner. The gateway stores the keys
+and optional push token encrypted in that owner's database. The owner header
+on `POST /phone` selects the database, not the authority.
+
+The app uses separate P-256 keys for reads and decisions. On hardware it creates
+both in the Secure Enclave and requires the current biometric set for the
+decision key. The gateway verifies a signature, not hardware attestation. Only
+pair an app you trust. Each signature covers a single-use one-minute challenge,
+origin, owner, device code, action and request fields. Decisions include the
+operation ID and a digest of the stored receipt and authority. They use the
+same ledger and dispatch checks as [browser approvals](dev.md#what-approval-actually-guarantees).
+The app gets status and arguments, never the upstream result or redemption URL.
+
+## Push and distribution
+
+Register `cc.ljd.gateway` with Push Notifications enabled on the Apple team in
+`project.yml`. Create a matching App Store Connect record for TestFlight.
+Configure these gateway secrets together for production APNs:
+
+- `GATEWAY_APNS_KEY`: the complete PEM contents of the APNs signing key (.p8),
+  distinct from the App Store Connect API key.
+- `GATEWAY_APNS_KEY_ID`: its Apple key ID.
+- `GATEWAY_APNS_TEAM_ID`: the Apple developer team ID.
+
+Without these settings the inbox works without delivery. Use a TestFlight or
+App Store build for production push. New pending operations trigger a best-effort
+generic alert with no operation identifiers, tool names, arguments or actions.
+Delivery can be missed or late. The phone reads current state from the gateway.
+
+## Local check
+
+On a Mac with release Xcode and XcodeGen, run `xcodegen generate --spec companion/ios/project.yml`
+and open `companion/ios/Gateway.xcodeproj`. Run on an iPhone simulator with
+normal simulator signing enabled for Keychain. Use the [local demo](dev.md#run-the-demo)
+at `http://localhost:8080`, connect notes, then pair and submit two distinct
+note requests. Approve one and deny the other. Read both with `get_operation`.
+Only the approved ID should have a fixture result. Simulator builds use software
+keys and permit that loopback origin. The demo disables APNs and orb watches.
+
+For release, archive on a non-beta Xcode with a fresh `CURRENT_PROJECT_VERSION`
+and `CODE_SIGNING_ALLOWED=NO`, then use automatic distribution signing at export
+for App Store Connect. Check the production push entitlement and verify a real
+biometric decision, delivery and thread resumption before wider distribution.
