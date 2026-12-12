@@ -460,12 +460,9 @@ func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request) {
 		fail("One of the fields is too long.")
 		return
 	}
-	relay := values["auth"] == "relay"
-	if !relay {
-		if err := upstream.ValidatePublicURL(values["url"]); err != nil {
-			fail(err.Error())
-			return
-		}
+	if err := upstream.ValidatePublicURL(values["url"]); err != nil {
+		fail(err.Error())
+		return
 	}
 	g.mu.RLock()
 	exists := g.cfg.idInUse(values["id"])
@@ -476,8 +473,6 @@ func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request) {
 	}
 	c := upstream.Connection{ID: values["id"], URL: values["url"], Account: values["account"], PublicOnly: true}
 	switch values["auth"] {
-	case "relay":
-		c = upstream.Connection{ID: values["id"], Account: values["account"], Relay: &upstream.RelayConfig{}}
 	case "none":
 		c.NoAuth = true
 	case "bearer":
@@ -510,10 +505,6 @@ func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request) {
 	g.mu.Unlock()
 	if err != nil {
 		fail(err.Error())
-		return
-	}
-	if relay {
-		http.Redirect(w, r, "/connections/"+c.ID+"/settings", http.StatusSeeOther)
 		return
 	}
 	http.Redirect(w, r, "/connections/"+c.ID+"/tools", http.StatusSeeOther)

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
 	"ampcode.com/lox/amp-mcp-gateway/internal/upstream"
@@ -13,10 +14,24 @@ import (
 //go:embed relay.html
 var relayHTML string
 
-// registerRelay adds the owner's pairing controls for local relay connections.
-// The device-facing endpoints are routed per account in cmd/mcp-gateway.
+// registerRelay adds the owner's local device pages under Integrations. Each
+// device is a relay connection, so its tools and permissions stay under
+// Connections. The device-facing endpoints are routed per account in
+// cmd/mcp-gateway.
 func (g *Gateway) registerRelay(mux *http.ServeMux) {
-	mux.HandleFunc("POST /connections/{id}/relay/pair", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /integrations/devices", func(w http.ResponseWriter, r *http.Request) { g.devicesPage(w, r, nil, "") })
+	mux.HandleFunc("POST /integrations/devices", g.addDevice)
+	mux.HandleFunc("GET /integrations/devices/{id}", func(w http.ResponseWriter, r *http.Request) {
+		id := r.PathValue("id")
+		connection := g.connectionView(id)
+		if !g.relayConnection(id) || connection == nil {
+			http.NotFound(w, r)
+			return
+		}
+		connection["Health"] = g.upstream.Health(r.Context(), id)
+		g.render(w, r, map[string]any{"Section": "integrations", "DevicePage": true, "Connection": connection})
+	})
+	mux.HandleFunc("POST /integrations/devices/{id}/pair", func(w http.ResponseWriter, r *http.Request) {
 		if !g.relayConnection(r.PathValue("id")) {
 			http.NotFound(w, r)
 			return
@@ -29,15 +44,15 @@ func (g *Gateway) registerRelay(mux *http.ServeMux) {
 			http.Error(w, "Could not start pairing.", http.StatusServiceUnavailable)
 			return
 		}
-		http.Redirect(w, r, "/connections/"+r.PathValue("id")+"/settings", http.StatusSeeOther)
+		http.Redirect(w, r, "/integrations/devices/"+r.PathValue("id"), http.StatusSeeOther)
 	})
-	mux.HandleFunc("POST /connections/{id}/relay/cancel", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /integrations/devices/{id}/cancel", func(w http.ResponseWriter, r *http.Request) {
 		g.mu.Lock()
 		g.upstream.CancelRelayPairing(r.PathValue("id"))
 		g.mu.Unlock()
-		http.Redirect(w, r, "/connections/"+r.PathValue("id")+"/settings", http.StatusSeeOther)
+		http.Redirect(w, r, "/integrations/devices/"+r.PathValue("id"), http.StatusSeeOther)
 	})
-	mux.HandleFunc("POST /connections/{id}/relay/approve", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /integrations/devices/{id}/approve", func(w http.ResponseWriter, r *http.Request) {
 		if parseForm(w, r, 4096) != nil {
 			http.Error(w, "Invalid approval.", http.StatusBadRequest)
 			return
@@ -60,7 +75,7 @@ func (g *Gateway) registerRelay(mux *http.ServeMux) {
 		g.mu.Unlock()
 		relayRedirect(w, r, id, err)
 	})
-	mux.HandleFunc("POST /connections/{id}/relay/revoke", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /integrations/devices/{id}/revoke", func(w http.ResponseWriter, r *http.Request) {
 		id := r.PathValue("id")
 		if !g.relayConnection(id) {
 			http.NotFound(w, r)
@@ -78,7 +93,59 @@ func relayRedirect(w http.ResponseWriter, r *http.Request, id string, err error)
 		http.Error(w, err.Error(), http.StatusConflict)
 		return
 	}
-	http.Redirect(w, r, "/connections/"+id+"/settings", http.StatusSeeOther)
+	http.Redirect(w, r, "/integrations/devices/"+id, http.StatusSeeOther)
+}
+
+func (g *Gateway) devicesPage(w http.ResponseWriter, r *http.Request, values map[string]string, message string) {
+	g.mu.RLock()
+	var ids []string
+	for _, c := range g.cfg.Connections {
+		if c.Relay != nil {
+			ids = append(ids, c.ID)
+		}
+	}
+	g.mu.RUnlock()
+	devices := []map[string]any{}
+	for _, id := range ids {
+		if view := g.connectionView(id); view != nil {
+			devices = append(devices, view)
+		}
+	}
+	if message != "" {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		w.WriteHeader(http.StatusBadRequest)
+	}
+	g.render(w, r, map[string]any{"Section": "integrations", "DevicesPage": true, "Devices": devices, "Values": values, "Error": message})
+}
+
+// addDevice creates a relay connection with no paired device and no tools.
+func (g *Gateway) addDevice(w http.ResponseWriter, r *http.Request) {
+	if parseForm(w, r, 4096) != nil {
+		http.Error(w, "invalid form", http.StatusBadRequest)
+		return
+	}
+	values := map[string]string{"id": strings.TrimSpace(r.PostForm.Get("id")), "account": strings.TrimSpace(r.PostForm.Get("account"))}
+	if !connectionID.MatchString(values["id"]) {
+		g.devicesPage(w, r, values, "Use 1–60 letters, numbers, dashes or underscores for the connection name.")
+		return
+	}
+	if len(values["account"]) > 200 {
+		g.devicesPage(w, r, values, "The account label is too long.")
+		return
+	}
+	g.mu.Lock()
+	err := errors.New("That connection name is already in use.")
+	if !g.cfg.idInUse(values["id"]) {
+		next := g.catalogue()
+		next.Connections = append(slices.Clone(next.Connections), upstream.Connection{ID: values["id"], Account: values["account"], Relay: &upstream.RelayConfig{}})
+		err = g.saveCatalogue(r.Context(), next)
+	}
+	g.mu.Unlock()
+	if err != nil {
+		g.devicesPage(w, r, values, err.Error())
+		return
+	}
+	http.Redirect(w, r, "/integrations/devices/"+values["id"], http.StatusSeeOther)
 }
 
 func (g *Gateway) relayConnection(id string) bool {

@@ -51,14 +51,14 @@ func TestRelayPairingIsApprovedAndRevokedOnTheDashboard(t *testing.T) {
 		t.Fatalf("submit = %+v, %v", queued, err)
 	}
 
-	if w := formRequest(h, cookie, "POST", "/connections/device/relay/pair", nil); w.Code != http.StatusSeeOther {
+	if w := formRequest(h, cookie, "POST", "/integrations/devices/device/pair", nil); w.Code != http.StatusSeeOther {
 		t.Fatalf("start pairing = %d", w.Code)
 	}
 	pairing, ok := m.PendingRelayPairing("device")
 	if !ok {
 		t.Fatal("no pairing started")
 	}
-	settings := formRequest(h, cookie, "GET", "/connections/device/settings", nil).Body.String()
+	settings := formRequest(h, cookie, "GET", "/integrations/devices/device", nil).Body.String()
 	if !strings.Contains(settings, "http://localhost/relay/pair/"+pairing.Token) {
 		t.Fatal("settings page does not show the pairing address")
 	}
@@ -82,17 +82,17 @@ func TestRelayPairingIsApprovedAndRevokedOnTheDashboard(t *testing.T) {
 	}
 	submitKey(pairing.Token)
 	code := upstream.RelayCode(public)
-	if settings := formRequest(h, cookie, "GET", "/connections/device/settings", nil).Body.String(); !strings.Contains(settings, code) || !strings.Contains(settings, "Approve device") {
+	if settings := formRequest(h, cookie, "GET", "/integrations/devices/device", nil).Body.String(); !strings.Contains(settings, code) || !strings.Contains(settings, "Approve device") {
 		t.Fatal("settings page does not ask the owner to compare the device's code")
 	}
 
-	if w := formRequest(h, cookie, "POST", "/connections/device/relay/approve", url.Values{"code": {"0000-0000"}}); w.Code != http.StatusConflict {
+	if w := formRequest(h, cookie, "POST", "/integrations/devices/device/approve", url.Values{"code": {"0000-0000"}}); w.Code != http.StatusConflict {
 		t.Fatalf("approving an unshown code = %d, want 409", w.Code)
 	}
 	if relayKey(g) != "" {
 		t.Fatal("pinned a key the owner did not approve")
 	}
-	if w := formRequest(h, cookie, "POST", "/connections/device/relay/pair", nil); w.Code != http.StatusSeeOther {
+	if w := formRequest(h, cookie, "POST", "/integrations/devices/device/pair", nil); w.Code != http.StatusSeeOther {
 		t.Fatal("could not restart pairing")
 	}
 	pairing, _ = m.PendingRelayPairing("device")
@@ -109,7 +109,7 @@ func TestRelayPairingIsApprovedAndRevokedOnTheDashboard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if w := formRequest(h, cookie, "POST", "/connections/device/relay/approve", url.Values{"code": {code}}); w.Code != http.StatusConflict {
+	if w := formRequest(h, cookie, "POST", "/integrations/devices/device/approve", url.Values{"code": {code}}); w.Code != http.StatusConflict {
 		t.Fatalf("approve during a running call = %d, want 409", w.Code)
 	}
 	if view, _ := m.PendingRelayPairing("device"); view.Code != code {
@@ -118,7 +118,7 @@ func TestRelayPairingIsApprovedAndRevokedOnTheDashboard(t *testing.T) {
 	if err := s.Finish(t.Context(), running, store.OperationUnknown, nil); err != nil {
 		t.Fatal(err)
 	}
-	if w := formRequest(h, cookie, "POST", "/connections/device/relay/approve", url.Values{"code": {code}}); w.Code != http.StatusSeeOther {
+	if w := formRequest(h, cookie, "POST", "/integrations/devices/device/approve", url.Values{"code": {code}}); w.Code != http.StatusSeeOther {
 		t.Fatalf("approve = %d %s", w.Code, w.Body)
 	}
 	if _, ok := m.PendingRelayPairing("device"); ok {
@@ -141,20 +141,20 @@ func TestRelayPairingIsApprovedAndRevokedOnTheDashboard(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	formRequest(h, cookie, "POST", "/connections/other/relay/pair", nil)
+	formRequest(h, cookie, "POST", "/integrations/devices/other/pair", nil)
 	pairing, _ = m.PendingRelayPairing("other")
 	submitKey(pairing.Token)
-	if w := formRequest(h, cookie, "POST", "/connections/other/relay/approve", url.Values{"code": {code}}); w.Code != http.StatusConflict {
+	if w := formRequest(h, cookie, "POST", "/integrations/devices/other/approve", url.Values{"code": {code}}); w.Code != http.StatusConflict {
 		t.Fatalf("pinning a key twice = %d, want 409", w.Code)
 	}
 
-	if w := formRequest(h, cookie, "POST", "/connections/device/relay/revoke", nil); w.Code != http.StatusSeeOther {
+	if w := formRequest(h, cookie, "POST", "/integrations/devices/device/revoke", nil); w.Code != http.StatusSeeOther {
 		t.Fatalf("revoke = %d", w.Code)
 	}
 	if relayKey(g) != "" {
 		t.Fatal("revoked key is still pinned")
 	}
-	if settings := formRequest(h, cookie, "GET", "/connections/device/settings", nil).Body.String(); !strings.Contains(settings, "No device is paired.") {
+	if settings := formRequest(h, cookie, "GET", "/integrations/devices/device", nil).Body.String(); !strings.Contains(settings, "No device is paired.") {
 		t.Fatal("settings page still shows a paired device")
 	}
 }
@@ -168,4 +168,36 @@ func relayKey(g *Gateway) string {
 		}
 	}
 	return ""
+}
+
+// Devices are added under Integrations, not as a kind of remote MCP server,
+// and appear under Connections for tool review.
+func TestRelayDevicesAreAddedUnderIntegrations(t *testing.T) {
+	g, s, _ := fixture(t)
+	m, err := upstream.New(g.cfg.BaseURL, g.cfg.UpstreamConnections(), s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, cookie := adminUI(t, g, m)
+	if w := formRequest(h, cookie, "POST", "/connections", url.Values{"id": {"laptop"}, "auth": {"relay"}}); w.Code != http.StatusBadRequest {
+		t.Fatalf("Add MCP accepted a relay connection: %d", w.Code)
+	}
+	if w := formRequest(h, cookie, "POST", "/integrations/devices", url.Values{"id": {"notes"}}); w.Code != http.StatusBadRequest {
+		t.Fatalf("reused connection name = %d, want 400", w.Code)
+	}
+	if w := formRequest(h, cookie, "POST", "/integrations/devices", url.Values{"id": {"laptop"}, "account": {"Work Mac"}}); w.Code != http.StatusSeeOther || w.Header().Get("Location") != "/integrations/devices/laptop" {
+		t.Fatalf("add device = %d %s", w.Code, w.Header().Get("Location"))
+	}
+	if !g.relayConnection("laptop") {
+		t.Fatal("device was not saved as a relay connection")
+	}
+	if list := formRequest(h, cookie, "GET", "/integrations/devices", nil).Body.String(); !strings.Contains(list, "/integrations/devices/laptop") || !strings.Contains(list, "Not paired") {
+		t.Fatal("devices page does not list the new device")
+	}
+	if list := formRequest(h, cookie, "GET", "/connections", nil).Body.String(); !strings.Contains(list, "laptop") || !strings.Contains(list, "Local relay") {
+		t.Fatal("connections page does not list the device's connection")
+	}
+	if settings := formRequest(h, cookie, "GET", "/connections/laptop/settings", nil).Body.String(); !strings.Contains(settings, `href="/integrations/devices/laptop"`) {
+		t.Fatal("connection settings do not link to the device")
+	}
 }

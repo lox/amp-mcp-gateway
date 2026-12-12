@@ -12,8 +12,8 @@ The first companion is the read-only [Mac Messages app](#mac-messages-companion)
 
 Pairing works like Amp Browser Bridge:
 
-1. The owner adds a connection with **Authentication: Local relay**, then chooses
-   **Pair a device** in its Settings. The gateway shows a single-use pairing
+1. The owner adds a device under Integrations › **Local devices**, which creates
+   its relay connection, then chooses **Pair a device**. The gateway shows a single-use pairing
    address that expires after 10 minutes.
 2. The companion creates a P-256 key in the Keychain and posts its public key to
    that address, signed over the gateway origin and pairing token.
@@ -102,12 +102,14 @@ ad-hoc build asks again after each rebuild. To keep grants across rebuilds, set
 
 ### Pair
 
-1. On the gateway, open Connections › **Add MCP**, name it, choose
-   **Authentication: Local relay**, and add it.
-2. In its Settings, choose **Pair a device** and copy the address.
+1. On the gateway, open Integrations › **Local devices**, name the device, and
+   add it.
+2. On its page, choose **Pair a device** and copy the address.
 3. In the menu, choose **Pair with Gateway…** and paste it. The app shows a code.
 4. On the dashboard, approve only if it shows the same code.
-5. Open **Tools & permissions**, choose **Refresh tools**, set policies and save.
+5. Follow **Tools & permissions** to the device's connection, choose
+   **Refresh tools**, set policies and save. Disable or remove it from the
+   connection's Settings.
 
 ### Develop
 

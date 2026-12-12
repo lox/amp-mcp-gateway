@@ -56,7 +56,7 @@ func (m *Manager) Health(ctx context.Context, id string) Health {
 		m.relayMu.Unlock()
 		switch {
 		case relay.PublicKey == "":
-			return Health{Status: "Not connected", Detail: "No device is paired. Pair one in Settings."}
+			return Health{Status: "Not connected", Detail: "No device is paired. Pair one under Integrations › Local devices."}
 		case !connected:
 			return Health{Status: "Device offline", Detail: "The paired device is not connected, or is paused. Calls fail without reaching it until it reconnects."}
 		case h.Status == "":

@@ -581,16 +581,6 @@
     .oauth-fields {
     @apply hidden;
   }
-  :where(html.dashboard)
-    .setup
-    form:not(:has(option[value="relay"]:checked))
-    .relay-fields,
-  :where(html.dashboard)
-    .setup
-    form:has(option[value="relay"]:checked)
-    .url-field {
-    @apply hidden;
-  }
   :where(html.dashboard) .relay-code {
     font:
       600 15px ui-monospace,
