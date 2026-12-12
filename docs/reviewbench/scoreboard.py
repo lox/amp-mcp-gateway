@@ -1,4 +1,4 @@
-"""Model scoreboard for reviewbot-v1 on the 25 ReviewBench test PRs.
+"""Model scoreboard for reviewbot-v1 on the 25 test PRs and all 219 ReviewBench PRs.
 
 Usage:
   python3 -I scoreboard.py snapshot   # copy scoring/timing/usage from $RB_RUNS (/tmp/rbruns) into ./data
@@ -10,7 +10,7 @@ from run.sh) and usage.txt ("<thread> Cost: $x", from usage.sh) are optional.
 data/golden holds ReviewBench's golden sets for these PRs (MIT, review-bench/ReviewBench),
 which give each covered golden index its own severity and true/false-positive label.
 run.sh judges against these saved copies, so indices stay valid if upstream edits its own.
-To add a model: build.sh, run.sh, usage.sh, add a RUNS row, snapshot.
+To add a model: build.sh, run.sh, usage.sh, add a RUNS or FULL_RUNS row, snapshot.
 """
 import json, os, shutil, statistics, sys
 
@@ -37,7 +37,9 @@ ESCALATION = [
 BASE = "cal-sol62-med"
 # Runs on all 219 PRs (run.sh <tag> <workers> full), in the same row format; the
 # first is the baseline for the pooled table. One round each.
-FULL_RUNS = []
+FULL_RUNS = [
+    ("full-sol62", "GPT-6.2 Sol, medium (production)", None, "219", "ChatGPT subscription"),
+]
 FULL_ESCALATION = []
 ALL = [r[0] for r in RUNS + FULL_RUNS] + [r[0] for r in ESCALATION + FULL_ESCALATION] + ["cal-glmflash"]
 
