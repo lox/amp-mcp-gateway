@@ -2,7 +2,9 @@ package gateway
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -39,15 +41,31 @@ func TestIPhonePairingUI(t *testing.T) {
 	if !strings.Contains(page(), prefix+p.Token) {
 		t.Fatal("missing owner pairing link")
 	}
+	poll := func() *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/iphone?waiting="+strconv.FormatInt(p.Expires.UnixNano(), 10), nil)
+		r.AddCookie(cookie)
+		r.Header.Set("HX-Request", "true")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w
+	}
+	if w := poll(); w.Code != http.StatusNoContent || w.Body.Len() != 0 {
+		t.Fatal("poll replaced the link while the user could be copying it")
+	}
 	const oldCode, code = "abcde0123456", "123456789abc"
 	p.Device = &phoneDevice{Code: oldCode}
-	if body := page(); strings.Contains(body, p.Token) || !strings.Contains(body, oldCode) {
-		t.Fatal("expected comparison code instead of consumed link")
+	for _, body := range []string{page(), poll().Body.String()} {
+		if strings.Contains(body, p.Token) || !strings.Contains(body, oldCode) {
+			t.Fatal("expected comparison code instead of consumed link")
+		}
 	}
 	// A second tab starts over while the first still shows the previous code.
 	post("pair", "", http.StatusSeeOther)
 	if g.pairing.Token == p.Token {
 		t.Fatal("starting over reused the pairing token")
+	}
+	if !strings.Contains(poll().Body.String(), g.pairing.Token) {
+		t.Fatal("other tab still shows the replaced link")
 	}
 	g.pairing.Device = &phoneDevice{Code: code}
 	post("confirm", oldCode, http.StatusConflict)
