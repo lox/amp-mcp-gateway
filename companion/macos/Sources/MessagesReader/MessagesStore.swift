@@ -111,6 +111,10 @@ public struct MessagesStore: Sendable {
         LEFT JOIN handle h ON h.ROWID = m.handle_id
         """
 
+    /// Messages indexes chat_message_join on (chat_id, message_date), so this
+    /// walks one chat newest first without sorting it.
+    static let chatMessages = messageColumns + " WHERE cmj.chat_id = ? ORDER BY cmj.message_date DESC LIMIT ?"
+
     func message(_ row: ReadOnlyDatabase.Row) -> Message? {
         let text = row.text(5).flatMap { $0.isEmpty ? nil : $0 } ?? row.blob(6).flatMap(AttributedBody.text(from:))
         guard let text, !text.isEmpty else { return nil }  // Attachments and reactions without text.
@@ -125,7 +129,7 @@ public struct MessagesStore: Sendable {
         let db = try ReadOnlyDatabase(path: path)
         var result: [Message] = []
         // Rows without text, such as attachments, do not count towards the limit.
-        try db.query(Self.messageColumns + " WHERE cmj.chat_id = ? ORDER BY m.date DESC LIMIT ?", [.int(chatID), .int(Int64(scanLimit))]) { row in
+        try db.query(Self.chatMessages, [.int(chatID), .int(Int64(scanLimit))]) { row in
             if let m = message(row) { result.append(m) }
             return result.count < limit
         }

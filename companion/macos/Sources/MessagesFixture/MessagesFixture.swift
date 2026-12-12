@@ -54,6 +54,7 @@ public enum MessagesFixture {
             CREATE TABLE message (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT, text TEXT, attributedBody BLOB, handle_id INTEGER DEFAULT 0, date INTEGER, is_from_me INTEGER DEFAULT 0);
             CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER, message_date INTEGER DEFAULT 0, PRIMARY KEY (chat_id, message_id));
             CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);
+            CREATE INDEX chat_message_join_idx_message_date_id_chat_id ON chat_message_join (chat_id, message_date, message_id);
             """)
         for (i, contact) in contacts.enumerated() {
             try exec("INSERT INTO handle (ROWID, id, service) VALUES (\(i + 1), '\(contact.handle)', 'iMessage')")
@@ -86,7 +87,7 @@ public enum MessagesFixture {
             sqlite3_bind_int64(statement, 6, baseDate + Int64(m.minute) * 60_000_000_000)
             sqlite3_bind_int(statement, 7, m.from == nil ? 1 : 0)
             guard sqlite3_step(statement) == SQLITE_DONE else { throw FixtureError(String(cString: sqlite3_errmsg(db))) }
-            try exec("INSERT INTO chat_message_join VALUES (\(m.chat), \(id), 0)")
+            try exec("INSERT INTO chat_message_join VALUES (\(m.chat), \(id), \(baseDate + Int64(m.minute) * 60_000_000_000))")
         }
     }
 

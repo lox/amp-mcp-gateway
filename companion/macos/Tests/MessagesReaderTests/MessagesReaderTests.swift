@@ -81,6 +81,19 @@ struct MessagesStoreTests {
         #expect(try store.search("pineapple", limit: 10).count == 1)
     }
 
+    @Test("reading a chat walks its date index instead of sorting the chat")
+    func readChatUsesIndex() throws {
+        let db = try ReadOnlyDatabase(path: try fixtureStore().path)
+        var plan: [String] = []
+        let sql = "EXPLAIN QUERY PLAN " + MessagesStore.chatMessages
+        try db.query(sql, [.int(1), .int(50)]) { row in
+            plan.append(row.text(3) ?? "")
+            return true
+        }
+        #expect(plan.contains { $0.contains("chat_message_join_idx_message_date_id_chat_id") })
+        #expect(!plan.contains { $0.contains("TEMP B-TREE") })
+    }
+
     @Test("a query stops reading rows once the caller has enough")
     func stopsEarly() throws {
         let db = try ReadOnlyDatabase(path: try fixtureStore().path)

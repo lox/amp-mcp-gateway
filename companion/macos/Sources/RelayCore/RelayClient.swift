@@ -87,6 +87,9 @@ public actor RelayClient {
     func settingsChanged() {
         if settings.paused || settings.gatewayOrigin != socketOrigin, let socket {
             socket.cancel(with: .goingAway, reason: nil)
+            // Forget the socket, so a handshake finishing late cannot report it connected.
+            self.socket = nil
+            socketOrigin = nil
             set(settings.paused ? .paused : .connecting)
         }
     }
@@ -175,6 +178,7 @@ public actor RelayClient {
         let hello = try JSONSerialization.data(withJSONObject: ["type": "hello", "signature": try identity.sign(action: "connect", origin: origin, value: nonce)])
         try await task.send(.string(String(decoding: hello, as: UTF8.self)))
         guard try await Self.json(task.receive())["type"] == "ready" else { throw RelayError.protocolViolation }
+        guard socket === task else { throw CancellationError() }  // Cancelled by settings meanwhile.
         onReady()
         set(.connected(origin))
         let router = SessionRouter(tools: tools) { frame in
