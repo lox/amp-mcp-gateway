@@ -1,0 +1,28 @@
+#!/bin/sh
+# Builds the AmpRelay.app menu bar app into .build/AmpRelay.app.
+# Set AMP_RELAY_SIGN_IDENTITY to a code signing identity (see
+# `security find-identity -v -p codesigning`) so Full Disk Access and the
+# Keychain key stay granted across rebuilds. Ad-hoc builds ask again each time.
+set -eu
+cd "$(dirname "$0")"
+swift build -c release --product AmpRelay
+app=.build/AmpRelay.app
+rm -rf "$app"
+mkdir -p "$app/Contents/MacOS"
+cp "$(swift build -c release --show-bin-path)/AmpRelay" "$app/Contents/MacOS/AmpRelay"
+cat > "$app/Contents/Info.plist" <<'PLIST'
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleIdentifier</key><string>com.ampcode.relay</string>
+<key>CFBundleName</key><string>Amp Relay</string>
+<key>CFBundleExecutable</key><string>AmpRelay</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>0.1</string>
+<key>LSMinimumSystemVersion</key><string>15.0</string>
+<key>LSUIElement</key><true/>
+<key>NSContactsUsageDescription</key><string>Shows contact names instead of phone numbers in the Messages tools you relay to your gateway.</string>
+</dict></plist>
+PLIST
+codesign --force --sign "${AMP_RELAY_SIGN_IDENTITY:--}" "$app"
+echo "Built $PWD/$app"

@@ -164,6 +164,33 @@ after an interrupted write without redispatch, and verify that no backend HTTP p
 is accidentally public. Public HTTPS deployment is authorized; attaching real upstream
 accounts still requires selecting a provider and approving its access.
 
+### 6. Mac companion relay
+
+Give Amp threads read-only access to the owner's iMessages without opening a
+port or tunnel on the Mac. A general local MCP relay connection type lets a
+paired companion dial out to the gateway over a WebSocket; the gateway's MCP
+client session runs over that socket, so policy, approvals, private connections
+and the audit ledger are unchanged. A socket that drops mid-call records
+`unknown` and is never retried. Pairing pins a P-256 Keychain key after the owner
+compares a code, every connection signs a fresh challenge, and revoking the key
+stops the device connecting. See [Local MCP relay](local-relay.md).
+
+The Swift menu bar app in `companion/macos` reads `chat.db` and Contacts
+read-only, has no send code, and offers per-tool switches and Pause. We wrote our
+own reader because an audit of an existing iMessage MCP server found its send
+tool could attach any readable file to any recipient.
+
+Evidence: Go relay tests with a fake companion over a real WebSocket (pairing,
+code mismatch, wrong-gateway signature, impostor key, offline, mid-call drop,
+revocation), a signature vector shared with the Swift tests, Swift tests against
+a synthetic `chat.db`, and a local demo where the app paired, searched through
+`call_tools`, refused a switched-off tool, failed paused calls without reaching
+the Mac, and could not reconnect after revocation.
+
+Next: validate against a real `chat.db` with Full Disk Access granted. Signal
+Desktop (SQLCipher, key wrapped by the "Signal Safe Storage" Keychain item) is a
+later slice; Messenger is out of scope.
+
 ## Verification and boundaries
 
 Every slice runs `mise run check` and `mise run build`, adds behavior-focused tests,

@@ -1,0 +1,123 @@
+# Local MCP relay
+
+A local relay connection serves MCP tools from a device the owner controls, such
+as their Mac, without opening a port or running a tunnel. A companion app on the
+device dials out to the gateway over a WebSocket and serves MCP on that socket.
+The gateway runs its normal MCP client session over it, so policies, approvals,
+private connections and the audit ledger apply exactly as for remote servers.
+
+The first companion is the read-only [Mac Messages app](#mac-messages-companion).
+
+## How a device is trusted
+
+Pairing works like Amp Browser Bridge:
+
+1. The owner adds a connection with **Authentication: Local relay**, then chooses
+   **Pair a device** in its Settings. The gateway shows a single-use pairing
+   address that expires after 10 minutes.
+2. The companion creates a P-256 key in the Keychain and posts its public key to
+   that address, signed over the gateway origin and pairing token.
+3. The dashboard and the companion both show a code derived from the key's
+   SHA-256. The owner approves only if they match.
+4. Approval pins the public key to that connection in the owner's account. Each
+   connection then signs a fresh 32-byte challenge bound to the gateway origin.
+
+![Comparing the device code before approving](images/local-relay-compare-code.png)
+
+Only the newest socket per connection stays open. Revoking the key, pairing a
+different device or removing the connection closes the socket, and the device can
+no longer connect. Approving or revoking a key denies the connection's queued
+requests and revokes its standing approvals, like reconnecting OAuth.
+
+Unauthenticated device requests only route to the account that issued the token
+or pinned the key; signature checks in that account decide access.
+
+## Failure behavior
+
+- With no live socket, such as when the device is paused, offline or revoked, a
+  call fails at the `connect` stage before anything reaches the device.
+- A socket that drops mid-call fails the call at the `request` stage. The gateway
+  records it as `unknown` and never retries it.
+
+## Wire protocol
+
+All frames are JSON text messages on `GET /relay/connect?key=<hex SHA-256 of the SPKI public key>`.
+
+| Direction | Frame |
+| --- | --- |
+| Gateway → device | `{"type":"challenge","nonce":"…","origin":"https://gateway.example"}` |
+| Device → gateway | `{"type":"hello","signature":"<base64 DER ECDSA>"}` |
+| Gateway → device | `{"type":"ready","connection":"<id>"}` |
+| Either way | `{"session":"<id>","message":<JSON-RPC message>}` |
+| Gateway → device | `{"session":"<id>","close":true}` |
+
+Signatures cover `amp-mcp-gateway local relay v1\n<action>\n<origin>\n<value>`,
+where the action is `pair` (value: pairing token) or `connect` (value: nonce).
+Each gateway MCP session has its own session ID on the shared socket.
+
+## Mac Messages companion
+
+`companion/macos` is a menu bar app that serves three read-only tools:
+`messages_list_chats`, `messages_read_chat` and `messages_search`. It reads
+`~/Library/Messages/chat.db` through SQLite opened read-only with `query_only`,
+decodes the `attributedBody` column that holds most text on modern macOS, and
+optionally reads Contacts for names. It has no send code, so it never asks for
+Automation access. It has no network listener.
+
+Its menu shows the connection state, the device code, **Pair with Gateway…**,
+**Pause** (closes the socket until resumed), an on/off switch per tool, and the
+Full Disk Access and Contacts status. A switched-off tool stays listed so the
+gateway's review stays valid, but the app refuses calls to it without running them.
+
+### Build and install
+
+Requires macOS 15 and Xcode.
+
+```sh
+companion/macos/build-app.sh
+open companion/macos/.build/AmpRelay.app
+```
+
+macOS ties Full Disk Access and the Keychain key to the app's signature. An
+ad-hoc build asks again after each rebuild. To keep grants across rebuilds, set
+`AMP_RELAY_SIGN_IDENTITY` to an identity from `security find-identity -v -p codesigning`.
+
+### Grant access
+
+1. In System Settings › Privacy & Security › Full Disk Access, click **+**, choose
+   `AmpRelay.app`, and turn it on. Quit and reopen the app. The menu then shows
+   **Messages: readable**.
+2. Optional: choose **Contacts: allow names…** in the menu and allow access.
+
+### Pair
+
+1. On the gateway, open Connections › **Add MCP**, name it, choose
+   **Authentication: Local relay**, and add it.
+2. In its Settings, choose **Pair a device** and copy the address.
+3. In the menu, choose **Pair with Gateway…** and paste it. The app shows a code.
+4. On the dashboard, approve only if it shows the same code.
+5. Open **Tools & permissions**, choose **Refresh tools**, set policies and save.
+
+### Develop
+
+```sh
+cd companion/macos
+swift test
+swift run relay-fixture /tmp/chat.db
+```
+
+`relay-fixture` writes a synthetic `chat.db` with invented contacts and messages.
+`AMP_RELAY_DB` points the app at it, and `AMP_RELAY_PROFILE` keeps a separate key
+and settings, so a demo never touches real data:
+
+```sh
+open -n --env AMP_RELAY_PROFILE=demo --env AMP_RELAY_DB=/tmp/chat.db \
+  companion/macos/.build/AmpRelay.app --args --pair '<pairing address>'
+```
+
+`--pair` submits the key without the dialog. Settings live in the
+`com.ampcode.relay[.profile]` defaults domain (`paused`, `disabledTools`,
+`gatewayOrigin`); the app applies changes immediately.
+
+Signal Desktop, whose database key is wrapped by the "Signal Safe Storage"
+Keychain item, is a later slice.

@@ -20,7 +20,9 @@ with instructions loaded only when needed.
 It is self-hosted and supports isolated owner accounts on one shared host. Each
 account has separate connections, credentials, approvals, and history. Remote
 MCP connections can use OAuth or bearer tokens; governed native tools use the
-same policy, approval, and audit path. To let agents use a local Chrome tab, use
+same policy, approval, and audit path. A [local relay](docs/local-relay.md)
+serves tools from your own computer, such as read-only iMessages from a Mac,
+without opening a port. To let agents use a local Chrome tab, use
 [Amp Browser Bridge](https://github.com/lox/amp-browser-bridge). Owners can also
 store encrypted secrets and approve access for individual Amp threads or projects.
 The Reviews integration runs GitHub App reviews for explicitly approved repositories.
@@ -57,6 +59,8 @@ it.
 
 - [Development guide](docs/dev.md): runnable examples, remote MCP setup, native
   integrations, deployment, identity, and security boundaries.
+- [Local MCP relay](docs/local-relay.md): pair a companion app, such as the
+  read-only Mac Messages app, that serves tools from your own computer.
 - [JavaScript adapters](docs/javascript.md): isolated API tools, installation,
   HTTP capabilities, resource limits and upgrade safety.
 - [Reviews](docs/reviews.md): GitHub Apps, execution credentials, review lifecycle
