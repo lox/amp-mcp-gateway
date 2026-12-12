@@ -76,5 +76,6 @@ judge() {
 }
 # Retry one at a time only if the concurrent pass failed; a successful pass
 # deletes the judge's checkpoint, so rerunning would rejudge everything.
-judge 4 || judge 1
+# Higher concurrency trips Anthropic's connection limit on most keys.
+judge "${RB_JUDGE_CONCURRENCY:-2}" || judge 1
 echo judged >> "$run/timing.txt"

@@ -20,6 +20,7 @@ SRC = os.environ.get("RB_RUNS", "/tmp/rbruns")
 # tag, label, timing/usage dir (None = same tag), usable reviews (recorded at run time), production billing
 RUNS = [
     ("cal-sol62-med", "GPT-6.2 Sol, medium (production)", None, "25", "ChatGPT subscription"),
+    ("astra63-med", "GPT-6.3 Astra, medium", None, "25", "ChatGPT subscription"),
     ("sol62-med", "GPT-6.2 Sol, medium, old rubric", None, "25", "ChatGPT subscription"),
     ("sol62-high", "GPT-6.2 Sol, high, old rubric", None, "25", "ChatGPT subscription"),
     ("opus55-med", "Claude Opus 5.5, medium, old rubric", None, "25", "Claude subscription"),
