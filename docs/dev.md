@@ -868,10 +868,12 @@ For a pending call, `gateway_review_operation` registers a thread-specific
 one watch per operation in the account database. After a terminal outcome, including
 denial or expiry, it posts just the tag to Amp. It retries temporary delivery
 failures up to five times without reissuing the operation. The plugin matches the
-tag against its local cache and asks the thread to read `get_operation` by ID.
+tag against a hash stored with the operation ID in `.amp/in/orb-backup/gateway-watches/`
+and asks the thread to read `get_operation` by ID. It removes delivered watches
+and prunes abandoned ones after eight days on reload or registration.
 
 If registration fails, reply after deciding. Also reply if the thread doesn't
-resume promptly: clearing the plugin cache, archiving the thread or pausing the
+resume promptly: clearing the watch directory, archiving the thread or pausing the
 trigger can interrupt delivery. The webhook doesn't extend credential redemption
 deadlines. Remove unused webhooks in Amp's trigger settings. The local demo
 doesn't accept watches.

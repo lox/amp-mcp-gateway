@@ -1,7 +1,7 @@
 import type { PluginAPI } from '@ampcode/plugin'
 import { execFile } from 'node:child_process'
 import { createHash, randomBytes } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { promisify } from 'node:util'
 
@@ -13,12 +13,21 @@ const operationID = /^[A-Za-z0-9_-]{8,100}$/
 
 export default async function (amp: PluginAPI) {
   const threadID = process.env.AMP_THREAD_ID
-  const dir = threadID && amp.system && join(amp.system.cacheDirectory, threadID)
+  // Orb swaps preserve this directory. Only the operation ID and a hash of the tag go here.
+  const dir = threadID && amp.system?.workspaceRoot && join(amp.helpers.filePathFromURI(amp.system.workspaceRoot), '.amp/in/orb-backup/gateway-watches', threadID)
   const delivering = new Set<string>()
   const watchFile = (tag: string) => join(dir!, createHash('sha256').update(tag).digest('hex'))
-  let webhook: Promise<{ url: string }> | undefined
-  function register() {
-    return webhook ??= amp.createWebhook({
+  async function register() {
+    if (dir && existsSync(dir)) {
+      // Maximum approval lifetime is seven days. Allow another day for delivery retries.
+      const cutoff = Date.now() - 8 * 86_400_000
+      for (const name of readdirSync(dir)) {
+        if (!/^[a-f0-9]{64}$/.test(name)) continue
+        const path = join(dir, name)
+        if (statSync(path).mtimeMs < cutoff) rmSync(path, { force: true })
+      }
+    }
+    return amp.createWebhook({
       key: `gateway-approval-${threadID}`,
       async handler(event, ctx) {
         if (ctx.thread.id !== threadID || event.body.length !== 64) return
@@ -36,9 +45,6 @@ export default async function (amp: PluginAPI) {
           delivering.delete(file)
         }
       },
-    }).catch(error => {
-      webhook = undefined
-      throw error
     })
   }
 
@@ -94,7 +100,7 @@ export default async function (amp: PluginAPI) {
         if (dir && ctx.thread.id === threadID) {
           const status = await watch(id, dir)
           const next = {
-            watching: 'Link the approval URL and end your turn. This thread will be notified. No reply or polling needed.',
+            watching: 'Link the approval URL and end your turn. This thread will be notified. For short-lived credentials, ask the user to reply immediately if the thread does not resume promptly after approval.',
             check_operation: 'The operation already finished. Read get_operation with this ID now. Never resubmit.',
             manual: 'Automatic notification unavailable. Link the approval URL and ask for a reply immediately after deciding. On reply read get_operation with the same ID.',
           }

@@ -1,5 +1,6 @@
 import { expect, test, spyOn } from 'bun:test'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import register from '../../.amp/plugins/gateway-review'
@@ -59,13 +60,14 @@ test('missing status, unknown status and substituted links fail before any dialo
 test('only a registered watch wakes its original thread, even after reload', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'gateway-test-'))
   const id = 'T-00000000-0000-0000-0000-000000000001'
-  const callback = 'https://ampcode.com/api/plugin-triggers/webhooks/' + 'x'.repeat(43)
+  let callback = 'https://ampcode.com/api/plugin-triggers/webhooks/' + 'x'.repeat(43)
   const env = { PATH: process.env.PATH, AMP_THREAD_ID: process.env.AMP_THREAD_ID }
   const messages: string[] = []
   const thread = { id, appendUserMessage: async ({content}: any) => { messages.push(content) } }
   let definition: any, hook: any, body = '', status = 204
   const amp = {
-    system: { cacheDirectory: dir },
+    system: { cacheDirectory: join(dir, 'cache'), workspaceRoot: new URL('file://' + dir) },
+    helpers: { filePathFromURI: (uri: URL) => uri.pathname },
     registerTool(value: any) { definition = value },
     async createWebhook(options: any) { hook = options; return { url: callback } },
   }
@@ -89,6 +91,7 @@ test('only a registered watch wakes its original thread, even after reload', asy
     expect(result).not.toContain(callback)
     expect(result).not.toContain(tag)
     hook = undefined
+    rmSync(amp.system.cacheDirectory, {recursive: true, force: true})
     await register(amp as any)
     expect(hook.key).toBe('gateway-approval-' + id)
     const deliver = (value: string, target = thread) => hook.handler({ body: new TextEncoder().encode(value) }, { thread: target })
@@ -101,13 +104,23 @@ test('only a registered watch wakes its original thread, even after reload', asy
     expect(messages).toHaveLength(1)
     expect(messages[0]).toContain(pending.operation_id)
     expect(messages[0]).not.toContain(tag)
+    callback = callback.replace(/x+$/, 'y'.repeat(43))
     status = 409
     expect(JSON.parse(await definition.execute(pending, { thread })).status).toBe('check_operation')
+    expect(body.split('\n')[0]).toBe(callback)
     await deliver(tag)
     expect(messages).toHaveLength(1)
     status = 503
     expect(JSON.parse(await definition.execute(pending, { thread })).status).toBe('manual')
     await deliver(body.split('\n')[1])
+    expect(messages).toHaveLength(1)
+    status = 204
+    await definition.execute(pending, { thread })
+    const abandoned = body.split('\n')[1]
+    const file = join(dir, '.amp/in/orb-backup/gateway-watches', id, createHash('sha256').update(abandoned).digest('hex'))
+    utimesSync(file, 1, 1)
+    await register(amp as any)
+    await deliver(abandoned)
     expect(messages).toHaveLength(1)
   } finally {
     post.mockRestore()
