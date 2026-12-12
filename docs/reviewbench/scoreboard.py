@@ -20,6 +20,7 @@ SRC = os.environ.get("RB_RUNS", "/tmp/rbruns")
 # tag, label, timing/usage dir (None = same tag), usable reviews (recorded at run time), production billing
 RUNS = [
     ("cal-sol62-med", "GPT-6.2 Sol, medium (production)", None, "25", "ChatGPT subscription"),
+    ("astra63-med", "GPT-6.3 Astra, medium", None, "25", "ChatGPT subscription"),
     ("sol62-med", "GPT-6.2 Sol, medium, old rubric", None, "25", "ChatGPT subscription"),
     ("sol62-high", "GPT-6.2 Sol, high, old rubric", None, "25", "ChatGPT subscription"),
     ("opus55-med", "Claude Opus 5.5, medium, old rubric", None, "25", "Claude subscription"),
@@ -34,7 +35,11 @@ ESCALATION = [
     ("esc-gem", "Sol, then Gemini 4 Hydrogen on 2+ highs"),
 ]
 BASE = "cal-sol62-med"
-ALL = [r[0] for r in RUNS] + [r[0] for r in ESCALATION] + ["cal-glmflash"]
+# Runs on all 219 PRs (run.sh <tag> <workers> full), in the same row format; the
+# first is the baseline for the pooled table. One round each.
+FULL_RUNS = []
+FULL_ESCALATION = []
+ALL = [r[0] for r in RUNS + FULL_RUNS] + [r[0] for r in ESCALATION + FULL_ESCALATION] + ["cal-glmflash"]
 
 
 def snapshot():
@@ -107,15 +112,13 @@ def pct(x):
     return f"{100 * x:.1f}"
 
 
-def main():
-    with open(os.path.join(DATA, BASE, "scoring", "results.json"), "rb") as f:
-        if f.read(40).startswith(b"version https://git-lfs"):
-            sys.exit('data/ holds Git LFS pointers; run: git lfs pull --include="docs/reviewbench/data/**" --exclude=""')
-    base_res, base_det = load(BASE)
+def section(runs, escalation, base):
+    """Prints the quality, speed and cost, and pooled second-reviewer tables for runs on one PR set."""
+    base_res, _ = load(base)
     gold = {s: base_res["macro"]["by_severity"][s]["golden_tp_count"] for s in ("high", "medium")}
     cov = {}
     quality, ops = [], []
-    for tag, label, aux, usable, billing in RUNS + [(t, l, None, "", "") for t, l in ESCALATION]:
+    for tag, label, aux, usable, billing in runs + [(t, l, None, "", "") for t, l in escalation]:
         res, det = load(tag)
         m = res["macro"]
         h, md, o = m["by_severity"]["high"], m["by_severity"]["medium"], m["overall"]
@@ -124,7 +127,7 @@ def main():
         n = {s: sum(len(v) for v in cov[tag][s].values()) for s in cov[tag]}
         fs = [f for v in det.values() for f in v]
         hi = sum(f["message"].startswith(("[high]", "[critical]")) for f in fs)  # the reviewer's own label
-        esc = tag in dict(ESCALATION)
+        esc = tag in dict(escalation)
         quality.append(f"| {label} | {pct(h['grounded_precision'])} / {pct(h['grounded_recall'])} / **{100 * f1:.1f}** "
                        f"| {pct(md['grounded_precision'])} / {pct(md['grounded_recall'])} | {pct(o['grounded_precision'])} / {pct(o['grounded_recall'])} "
                        f"| {n['high']} | {n['medium']} | {100 * hi / max(len(fs), 1):.0f}% |")
@@ -136,13 +139,27 @@ def main():
     print("| Model | Usable reviews | Median time (completed) | Credits per review | Production billing |")
     print("|---|---|---|---|---|")
     print("\n".join(ops) + "\n")
-    print(f"| Second reviewer, findings pooled with {BASE} on every PR | High found (of {gold['high']}) | Medium found (of {gold['medium']}) |")
+    if len(runs) < 2:
+        return
+    print(f"| Second reviewer, findings pooled with {base} on every PR | High found (of {gold['high']}) | Medium found (of {gold['medium']}) |")
     print("|---|---|---|")
-    for tag, label, *_ in RUNS:
-        if tag == BASE:
+    for tag, label, *_ in runs:
+        if tag == base:
             continue
-        n = {s: sum(len(cov[BASE][s].get(pr, set()) | cov[tag][s].get(pr, set())) for pr in set(cov[BASE][s]) | set(cov[tag][s])) for s in ("high", "medium")}
+        n = {s: sum(len(cov[base][s].get(pr, set()) | cov[tag][s].get(pr, set())) for pr in set(cov[base][s]) | set(cov[tag][s])) for s in ("high", "medium")}
         print(f"| + {label} | {n['high']} | {n['medium']} |")
+    print()
+
+
+def main():
+    with open(os.path.join(DATA, BASE, "scoring", "results.json"), "rb") as f:
+        if f.read(40).startswith(b"version https://git-lfs"):
+            sys.exit('data/ holds Git LFS pointers; run: git lfs pull --include="docs/reviewbench/data/**" --exclude=""')
+    print("## Test set (25 PRs)\n")
+    section(RUNS, ESCALATION, BASE)
+    if FULL_RUNS:
+        print("## Full set (219 PRs)\n")
+        section(FULL_RUNS, FULL_ESCALATION, FULL_RUNS[0][0])
 
 
 if __name__ == "__main__":
