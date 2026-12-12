@@ -38,6 +38,9 @@ See [TestRegistryWorkloadRoutingStillVerifiesSignedAccountClaims](../cmd/mcp-gat
    stale [drafts and proposals](../internal/gateway/tickets.go). A scoped change
    revokes queued and standing authority for that connection. A full save revokes
    both across the account. Discovery alone cannot authorize a tool.
+   [Store.saveCatalogue](../internal/store/store.go) rejects both kinds of save
+   while any operation in the account is running. That keeps the checked
+   configuration stable after `Gateway.Run` releases its lock to dispatch.
 2. **Record intent.** [submit](../internal/gateway/gateway.go) checks the caller,
    tool and pinned schema. It records the arguments, identity and configuration
    bindings with the operation. [Admission limits](../internal/store/admission.go)
