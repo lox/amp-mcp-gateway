@@ -20,6 +20,7 @@ struct RootView: View {
                         .task(id: receipt.status) { await model.followExecution(item.id) }
                 }
             }
+            .presentationDragIndicator(.visible)
             .interactiveDismissDisabled(model.busy)
         }
     }
@@ -31,107 +32,131 @@ private struct PairingView: View {
 
     var body: some View {
         ScrollView {
-            VStack(spacing: 24) {
-                Image(systemName: "square.3.layers.3d")
-                    .font(.system(size: 50, weight: .medium))
-                    .foregroundStyle(.white)
-                    .frame(width: 92, height: 92)
-                    .background(.indigo.gradient, in: RoundedRectangle(cornerRadius: 24))
+            VStack(spacing: 22) {
+                Image(systemName: model.code == nil ? "iphone.and.arrow.forward" : "checkmark.shield.fill")
+                    .font(.system(size: 76, weight: .medium))
+                    .foregroundStyle(.indigo.gradient)
+                    .padding(.top, 36)
                     .accessibilityHidden(true)
                 Text(model.code == nil ? "Pair this iPhone" : "Compare codes")
                     .font(.largeTitle.bold())
                     .accessibilityAddTraits(.isHeader)
                 if let code = model.code {
-                    Text(verbatim: model.address)
-                        .font(.headline)
-                    Text(verbatim: code)
-                        .font(.largeTitle.monospaced().bold())
-                        .speechSpellsOutCharacters(true)
-                        .padding()
-                        .frame(maxWidth: .infinity)
-                        .background(.indigo.opacity(0.1), in: RoundedRectangle(cornerRadius: 18))
-                    Text("Check the gateway address and compare this code with the one in your browser. Confirm in the browser only if both match.")
-                    Button("Check pairing") { Task { await model.refresh() } }
-                        .buttonStyle(.borderedProminent)
+                    VStack(spacing: 16) {
+                        Text(verbatim: model.address).font(.headline)
+                        Text(verbatim: "\(code.prefix(4)) \(code.dropFirst(4).prefix(4)) \(code.suffix(4))")
+                            .font(.title.monospaced().bold())
+                            .foregroundStyle(.indigo)
+                            .accessibilityLabel(Text(verbatim: code).speechSpellsOutCharacters(true))
+                    }
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 24)
+                    .background(.indigo.opacity(0.08), in: RoundedRectangle(cornerRadius: 24))
+                    Text("If the address and all 12 characters match, select **Confirm pairing** in your browser. Then check pairing here.")
+                    Button { Task { await model.refresh() } } label: {
+                        Text("Check pairing").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent)
                     Button("Cancel pairing", role: .cancel) { Task { await model.disconnect() } }
                 } else {
-                    Text("Review tool calls and approve or deny them with Face ID or Touch ID.")
-                        .foregroundStyle(.secondary)
-                    VStack(alignment: .leading, spacing: 16) {
-                        Label("Open /iphone on your gateway in a browser and copy the pairing link.", systemImage: "1.circle.fill")
-                        Label("Paste the link and check the gateway address before continuing.", systemImage: "2.circle.fill")
+                    VStack(alignment: .leading, spacing: 24) {
+                        instruction("safari", "Open your gateway", "In your browser, go to Approvals → iPhone approvals.")
+                        instruction("doc.on.clipboard", "Copy a pairing link", "Create a link, then paste it here within 10 minutes.")
+                        instruction("faceid", "Confirm on this iPhone", "Use Face ID or Touch ID to approve or deny each request.")
+                    }
+                    .multilineTextAlignment(.leading)
+                    .padding(.vertical, 10)
+                    VStack(spacing: 14) {
+                        if let link {
+                            Text(verbatim: link.origin).font(.headline)
+                            Text("Check this is your gateway before continuing.").font(.footnote).foregroundStyle(.secondary)
+                            Button {
+                                self.link = nil
+                                Task { await model.pair(link) }
+                            } label: {
+                                Text("Continue").frame(maxWidth: .infinity)
+                            }
+                            .buttonStyle(.borderedProminent)
+                        }
                         PasteButton(payloadType: String.self) { values in
                             guard let value = values.first else { return }
                             link = try? Phone.parseLink(value.trimmingCharacters(in: .whitespacesAndNewlines))
                             model.error = link == nil ? "Copy the full pairing link from the iPhone approvals page, then paste it again." : nil
                         }
-                        if let link {
-                            Label {
-                                Text(verbatim: link.origin).font(.headline)
-                            } icon: {
-                                Image(systemName: "link")
-                            }
-                        }
                     }
-                    .multilineTextAlignment(.leading)
-                    Button {
-                        guard let address = link else { return }
-                        link = nil
-                        Task { await model.pair(address) }
-                    } label: {
-                        Text("Continue").frame(maxWidth: .infinity)
-                    }
-                    .buttonStyle(.borderedProminent)
-                    .disabled(link == nil)
                 }
                 Feedback(model: model)
             }
             .controlSize(.large)
+            .buttonBorderShape(.capsule)
             .multilineTextAlignment(.center)
             .disabled(model.busy)
             .frame(maxWidth: 480)
             .padding(24)
             .frame(maxWidth: .infinity)
         }
-        .scrollDismissesKeyboard(.interactively)
-        .navigationTitle("Gateway")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func instruction(_ symbol: String, _ title: LocalizedStringKey, _ detail: LocalizedStringKey) -> some View {
+        HStack(spacing: 16) {
+            Image(systemName: symbol).font(.title).foregroundStyle(.tint).frame(width: 36).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(title).font(.headline)
+                Text(detail).font(.subheadline).foregroundStyle(.secondary)
+            }
+        }
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct ToolIcon: View {
+    let connection: String
+
+    var body: some View {
+        Text(verbatim: String(connection.prefix(1)).uppercased())
+            .font(.system(.title3, design: .rounded, weight: .bold))
+            .minimumScaleFactor(0.5)
+            .foregroundStyle(.white)
+            .frame(width: 44, height: 44)
+            .background(.indigo.gradient, in: RoundedRectangle(cornerRadius: 13))
+            .accessibilityHidden(true)
     }
 }
 
 private struct InboxView: View {
     let model: GatewayModel
+    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
         let groups = Dictionary(grouping: model.inbox.sorted { $0.created > $1.created }, by: \.thread)
         let threads = groups.keys.sorted { (groups[$0]?.first?.created ?? 0) > (groups[$1]?.first?.created ?? 0) }
         List {
-            Feedback(model: model)
-            if model.inbox.isEmpty && !model.busy && model.error == nil {
-                ContentUnavailableView("All caught up", systemImage: "tray", description: Text("New approval requests appear here. Pull down to refresh."))
-                    .listRowBackground(Color.clear)
-            }
+            if model.error != nil { Feedback(model: model) }
             ForEach(threads, id: \.self) { thread in
                 Section {
                     ForEach(groups[thread] ?? []) { receipt in
                         Button {
                             Task { await model.open(receipt.id) }
                         } label: {
-                            HStack {
-                                VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 12) {
+                                if !typeSize.isAccessibilitySize { ToolIcon(connection: receipt.connection) }
+                                VStack(alignment: .leading, spacing: 4) {
                                     Text(verbatim: receipt.tool).font(.headline)
-                                    Text(verbatim: receipt.id).font(.subheadline.monospaced()).foregroundStyle(.secondary)
                                     if !receipt.project.isEmpty {
                                         Text(verbatim: receipt.project).font(.subheadline)
                                     }
+                                    Text(verbatim: receipt.id).font(.caption.monospaced()).foregroundStyle(.secondary)
+                                        .lineLimit(typeSize.isAccessibilitySize ? nil : 1).truncationMode(.middle)
+                                    if typeSize.isAccessibilitySize { timestamp(receipt) }
                                     if receipt.shared {
-                                        Label("Shared thread", systemImage: "person.2.fill").font(.caption.bold())
+                                        Label("Shared thread", systemImage: "person.2.fill").font(.caption.bold()).foregroundStyle(.orange)
                                     }
-                                    Text(Date(timeIntervalSince1970: Double(receipt.created)), style: .relative)
-                                        .font(.caption).foregroundStyle(.secondary)
                                 }
-                                Spacer()
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                if !typeSize.isAccessibilitySize { timestamp(receipt) }
                                 Image(systemName: "chevron.right").foregroundStyle(.tertiary)
+                                    .font(.caption.bold())
                                     .accessibilityHidden(true)
                             }
                             .padding(.vertical, 6)
@@ -142,16 +167,46 @@ private struct InboxView: View {
                         .accessibilityHint("Opens the full request for review")
                     }
                 } header: {
-                    Text(verbatim: thread.isEmpty ? "No thread" : thread)
-                        .textCase(nil)
+                    let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading)) : AnyLayout(HStackLayout())
+                    layout {
+                        Label {
+                            Text(verbatim: thread.isEmpty ? "No thread" : "Thread · \(thread.suffix(8))")
+                                .accessibilityLabel(Text(verbatim: thread.isEmpty ? "No thread" : thread))
+                        } icon: { Image(systemName: "bubble.left.and.text.bubble.right") }
+                        if !typeSize.isAccessibilitySize { Spacer() }
+                        Text("\(groups[thread]?.count ?? 0) pending").font(.subheadline)
+                    }
+                    .textCase(nil)
+                }
+            }
+        }
+        .overlay {
+            if model.inbox.isEmpty && model.error == nil {
+                ContentUnavailableView {
+                    Label {
+                        Text("All caught up")
+                    } icon: {
+                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.indigo.gradient)
+                    }
+                } description: {
+                    Text("New requests will appear here. Pull down to refresh.")
+                } actions: {
+                    if !model.pushEnabled {
+                        Button("Enable notifications", systemImage: "bell") { Task { await model.enablePush() } }
+                            .buttonStyle(.bordered)
+                            .disabled(model.busy)
+                    }
                 }
             }
         }
         .navigationTitle("Approvals")
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Button("Refresh", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
-                    .disabled(model.busy)
+                if model.busy {
+                    ProgressView()
+                } else {
+                    Button("Refresh", systemImage: "arrow.clockwise") { Task { await model.refresh() } }
+                }
             }
             ToolbarItem(placement: .topBarTrailing) {
                 NavigationLink { GatewaySettings(model: model) } label: {
@@ -161,6 +216,12 @@ private struct InboxView: View {
         }
         .refreshable { @MainActor in if !model.busy { await model.refresh() } }
     }
+
+    private func timestamp(_ receipt: Receipt) -> some View {
+        let date = Date(timeIntervalSince1970: Double(receipt.created))
+        return Text(date, style: Calendar.current.isDateInToday(date) ? .time : .date)
+            .font(.caption).foregroundStyle(.secondary).fixedSize()
+    }
 }
 
 private struct GatewaySettings: View {
@@ -169,8 +230,16 @@ private struct GatewaySettings: View {
 
     var body: some View {
         Form {
-            Section("Gateway") { Text(verbatim: model.address).textSelection(.enabled) }
-            Section("Notifications") {
+            Section {
+                HStack(spacing: 14) {
+                    Image(systemName: "iphone.gen3").font(.largeTitle).foregroundStyle(.indigo)
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("Paired gateway").font(.headline)
+                        Text(verbatim: model.address).font(.subheadline).foregroundStyle(.secondary).textSelection(.enabled)
+                    }
+                }.padding(.vertical, 6)
+            }
+            Section {
                 if model.pushEnabled {
                     Label("Notifications enabled", systemImage: "bell.badge.fill")
                 } else {
@@ -178,8 +247,10 @@ private struct GatewaySettings: View {
                         .disabled(model.busy)
                 }
                 if let url = URL(string: UIApplication.openNotificationSettingsURLString) {
-                    Link("Notification settings on this iPhone", destination: url)
+                    Link(destination: url) { Label("Notification settings", systemImage: "arrow.up.forward.app") }
                 }
+            } footer: {
+                Text("Alerts tell you a request is waiting. Open Gateway to see the details.")
             }
             Feedback(model: model)
             Section {
@@ -207,16 +278,16 @@ private struct ReceiptView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                HStack {
-                    Text(verbatim: receipt.tool)
-                        .font(.title.bold())
-                        .accessibilityAddTraits(.isHeader)
-                    Spacer()
-                    Text(receipt.status.capitalized)
-                        .font(.subheadline.bold())
-                        .foregroundStyle(statusColor)
-                        .padding(.horizontal, 12).padding(.vertical, 6)
-                        .background(statusColor.opacity(0.12), in: Capsule())
+                HStack(spacing: 14) {
+                    ToolIcon(connection: receipt.connection)
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(verbatim: receipt.tool)
+                            .font(.title2.bold()).textSelection(.enabled)
+                            .accessibilityAddTraits(.isHeader)
+                        if !receipt.project.isEmpty {
+                            Text(verbatim: receipt.project).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                    }
                 }
                 if receipt.shared {
                     Label("Shared thread. Other people can influence this request.", systemImage: "person.2.fill")
@@ -224,34 +295,39 @@ private struct ReceiptView: View {
                         .padding()
                         .background(.orange.opacity(0.15), in: RoundedRectangle(cornerRadius: 14))
                 }
-                VStack(alignment: .leading, spacing: 14) {
-                    field("Connection", receipt.connection)
+                VStack(alignment: .leading, spacing: 12) {
+                    Label("Arguments", systemImage: "curlybraces").font(.headline).accessibilityAddTraits(.isHeader)
+                    Divider()
+                    if receipt.arguments.isEmpty {
+                        Text("Full arguments unavailable. Close this receipt and reopen the request to review it.")
+                    } else {
+                        Text(verbatim: receipt.arguments)
+                            .font(.subheadline.monospaced())
+                            .fixedSize(horizontal: false, vertical: true)
+                            .textSelection(.enabled)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding()
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22))
+                VStack(alignment: .leading, spacing: 12) {
+                    LabeledContent("Connection") {
+                        Text(verbatim: receipt.connection.isEmpty ? "Not provided" : receipt.connection).textSelection(.enabled)
+                    }
+                    Divider()
                     field("Account label · Unverified", receipt.account)
-                    if !receipt.project.isEmpty { field("Project", receipt.project) }
+                    Divider()
                     DisclosureGroup("Request details") {
                         VStack(alignment: .leading, spacing: 12) {
                             field("Thread", receipt.thread)
                             field("Request ID", receipt.id)
                             field("Created", Date(timeIntervalSince1970: Double(receipt.created)).formatted())
                             field("Approval deadline", expiration.formatted())
-                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
                     }
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
                 .padding()
-                .background(.background, in: RoundedRectangle(cornerRadius: 18))
-                Text("Arguments").font(.headline).accessibilityAddTraits(.isHeader)
-                if receipt.arguments.isEmpty {
-                    Text("Full arguments unavailable. Close this receipt and reopen the request to review it.")
-                } else {
-                    Text(verbatim: receipt.arguments)
-                        .font(.callout.monospaced())
-                        .fixedSize(horizontal: false, vertical: true)
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .padding()
-                        .background(.background, in: RoundedRectangle(cornerRadius: 18))
-                }
+                .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 22))
                 Feedback(model: model)
                 if receipt.status == "ready" || receipt.status == "running" {
                     Button("Refresh status", systemImage: "arrow.clockwise") {
@@ -273,12 +349,32 @@ private struct ReceiptView: View {
             .padding(20)
         }
         .background(Color(uiColor: .systemGroupedBackground))
-        .navigationTitle("Request receipt")
         .navigationBarTitleDisplayMode(.inline)
+        .sensoryFeedback(.success, trigger: receipt.status) { _, status in status == "succeeded" }
         .toolbar {
-            ToolbarItem(placement: .confirmationAction) {
-                Button("Done") { model.selected = nil }.disabled(model.busy)
+            ToolbarItem(placement: .cancellationAction) {
+                Button("Done", systemImage: "xmark") { model.selected = nil }.disabled(model.busy)
             }
+            ToolbarItem(placement: .principal) {
+                Label {
+                    Text(receipt.status == "pending" ? "Review request" : receipt.status.capitalized)
+                } icon: {
+                    Image(systemName: statusSymbol).foregroundStyle(statusColor)
+                        .contentTransition(.symbolEffect(.replace))
+                }
+                .labelStyle(.titleAndIcon)
+                .font(.headline)
+            }
+        }
+    }
+
+    private var statusSymbol: String {
+        switch receipt.status {
+        case "succeeded": "checkmark.circle.fill"
+        case "failed", "denied": "xmark.circle.fill"
+        case "unknown", "expired": "exclamationmark.triangle.fill"
+        case "pending": "checkmark.shield"
+        default: "clock"
         }
     }
 
@@ -292,7 +388,7 @@ private struct ReceiptView: View {
     }
 
     private func field(_ name: LocalizedStringKey, _ value: String) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
+        VStack(alignment: .leading, spacing: 4) {
             Text(name).font(.subheadline).foregroundStyle(.secondary)
             Text(verbatim: value.isEmpty ? "Not provided" : value).textSelection(.enabled)
         }
@@ -301,20 +397,29 @@ private struct ReceiptView: View {
 
     private var decisions: some View {
         VStack(spacing: 14) {
-            Text("Confirm either decision with Face ID or Touch ID.")
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 14) { decisionButtons }
+                VStack(spacing: 14) { decisionButtons }
+            }
+            Label("Confirm with Face ID or Touch ID", systemImage: "lock.fill")
                 .font(.footnote).foregroundStyle(.secondary)
-            Button { decide(true) } label: {
-                Label("Approve once", systemImage: "checkmark.shield").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.borderedProminent)
-            Button(role: .destructive) { decide(false) } label: {
-                Label("Deny", systemImage: "xmark").frame(maxWidth: .infinity)
-            }
-            .buttonStyle(.bordered)
-            .tint(.red)
         }
+        .frame(maxWidth: .infinity)
+        .buttonBorderShape(.capsule)
         .controlSize(.large)
         .disabled(model.busy)
+    }
+
+    @ViewBuilder private var decisionButtons: some View {
+        Button(role: .destructive) { decide(false) } label: {
+            Label("Deny", systemImage: "xmark").fixedSize()
+        }
+        .buttonStyle(.bordered)
+        .tint(.red)
+        Button { decide(true) } label: {
+            Label("Approve once", systemImage: "checkmark").frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
     }
 
     private func decide(_ approve: Bool) {

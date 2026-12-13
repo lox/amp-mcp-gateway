@@ -10,10 +10,11 @@ notifications are off. Standing approvals stay in the browser.
 2. Wait for the browser to show a code. If it doesn't appear, refresh the page.
    Confirm in the browser only if the gateway address and all 12 characters
    match the phone. If they differ, start over.
-3. Tap **Check pairing** in the app. In Settings, enable notifications if your
-   deployment has push configured. Pull down to refresh at any time.
-4. Open a request, check the project, thread, connection and exact arguments,
-   and choose **Approve once** or **Deny**. Check the receipt for the actual
+3. Tap **Check pairing** in the app. If your gateway supports push, enable
+   notifications from the empty inbox or Settings. Pull down to refresh at any time.
+4. Open a request and check the project, connection and exact arguments. Expand
+   **Request details** for the full thread and request IDs and approval deadline.
+   Choose **Approve once** or **Deny**. Check the receipt for the actual
    outcome. If it says `unknown`, check the upstream before taking further action.
    [Orb watches](dev.md#orb-approval-notifications) can resume the submitting thread.
 
