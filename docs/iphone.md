@@ -64,6 +64,18 @@ note requests. Approve one and deny the other. Read both with `get_operation`.
 Only the approved ID should have a fixture result. Simulator builds use software
 keys and permit that loopback origin. The demo disables APNs and orb watches.
 
+To test opening a notification, allow alerts in the simulator (the demo can't
+register for live delivery). Background Gateway, submit a new demo request and
+simulate the alert:
+
+```sh
+echo '{"aps":{"alert":"An approval is waiting in your inbox."}}' | xcrun simctl push booted cc.ljd.gateway -
+```
+
+Open the alert from Notification Centre. Gateway should stay running and show
+the new request without deciding it. Repeat with Gateway in the foreground:
+the inbox should refresh without opening the alert.
+
 For release, archive on a non-beta Xcode with a fresh `CURRENT_PROJECT_VERSION`
 and `CODE_SIGNING_ALLOWED=NO`, then use automatic distribution signing at export
 for App Store Connect. Check the production push entitlement and verify a real
