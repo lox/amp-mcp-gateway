@@ -238,21 +238,34 @@ document.getElementById('secret-form').addEventListener('submit', event => {
 {{else}}<p class="help">Disabling hides this connection's tools from agents and keeps its credentials and permissions. It denies this connection's queued requests and revokes its standing approvals; other connections are unaffected. Running calls must finish first.</p><form method="post" action="/connections/{{.Connection.ID}}/disable"><button>Disable connection</button></form>{{end}}</section>
 {{if and .Connection.JavaScript (not .Connection.ManagedJavaScript)}}<section class="card" aria-labelledby="remove-heading"><h2 id="remove-heading">Remove connection</h2><p class="help">The operator installs this JavaScript connection from gateway configuration, so it can only be removed there. Disable it to hide its tools from agents now.</p></section>{{else}}<section class="card" aria-labelledby="remove-heading"><h2 id="remove-heading">Remove connection</h2><p class="help">Deletes this connection, its saved tools and permissions, and its stored credentials. Its queued requests are denied and its standing approvals revoked. Audit history and past results are kept. To use the server again, add it and connect again.</p>
 <form method="post" action="/connections/{{.Connection.ID}}/remove"><label class="flex items-center gap-2"><input type="checkbox" name="confirm" value="remove" required> I understand removal can't be undone.</label><div class="actions"><button class="danger">Remove connection</button></div></form></section>{{end}}</div>
+{{else if .OAuthSetup}}
+<div class="setup"><a href="/connections">← Connections</a>
+{{with .Connection}}
+{{if .ReviewOAuth}}
+<h1 class="endpoint">Sign in to {{.ID}}</h1>
+<p class="sub">Check where you’re signing in. You’ll choose which tools agents can use next.</p>
+<form class="card oauth-review" method="post" action="/connections/{{.ID}}/connect">
+<dl><dt>Requested access</dt><dd>{{if .Scopes}}<strong>{{.Scopes}}</strong>{{else}}No scopes specified{{end}}</dd>
+<dt>Sign-in URL</dt><dd>{{.AuthURL}}</dd>
+<dt>Token URL</dt><dd>{{.TokenURL}}</dd></dl>
+<label class="confirm-access"><input type="checkbox" name="reviewed_endpoints" value="true" required> I trust both URLs for this provider.</label>
+<div class="actions"><button class="primary">Sign in</button><a class="button" href="/connections">Finish later</a></div></form>
+{{else}}
+<h1 class="endpoint">Choose tools for {{.ID}}</h1>
+<p class="sub">You’re signed in. Agents have no access until you save permissions.</p>
+<form method="post" action="/connections/{{.ID}}/discover"><button class="primary" name="skip_jev" value="true">Choose tools</button>
+{{if $.JevAvailable}}<button>Choose tools with Jev</button><p class="help">Jev sends tool names, descriptions and schemas to TypeSafe for suggestions.</p>{{end}}</form>
+{{end}}
+<p class="help endpoint">{{.URL}} · <a href="/connections/{{.ID}}/settings">Settings</a></p>
+{{end}}</div>
 {{else if .ToolReview}}
 <div class="permissions"><a href="/connections">← Connections</a>
 <div class="connection-heading"><h1>{{.Connection.ID}}</h1></div>
 <p class="sub endpoint">{{if .Connection.Relay}}Local relay · served by a paired device{{else}}{{.Connection.URL}}{{end}}</p>
 <nav class="tabs" aria-label="Connection pages"><a href="/connections/{{.Connection.ID}}/tools" aria-current="page">Tools &amp; permissions</a><a href="/connections/{{.Connection.ID}}/settings">Settings</a></nav>
-{{$oauthSetup := and .Connection.OAuth (not .Rows) (not .Refreshed) (not .Error) (not .Connection.Disabled) (eq .Connection.Health.Status "Not connected" "Not tested" "Healthy")}}
-{{if and $oauthSetup (not .Connection.ReviewOAuth)}}
-<form class="card" method="post" action="/connections/{{.Connection.ID}}/discover"><h2>Choose tool access</h2>
-<p>OAuth connected. Agents have no access until you save permissions.</p>
-<button class="primary" name="skip_jev" value="true">Choose tools</button>
-{{if .JevAvailable}}<button>Choose tools with Jev</button><p class="help">Jev sends tool names, descriptions and schemas to TypeSafe for suggestions.</p>{{end}}</form>
-{{else if or (not .Refreshed) (ne .Connection.Health.Status "Healthy")}}{{template "connection-health" .Connection}}{{end}}
+{{if or (not .Refreshed) (ne .Connection.Health.Status "Healthy")}}{{template "connection-health" .Connection}}{{end}}
 {{if .Connection.JavaScript}}<section class="card"><h2>Installed JavaScript bundle</h2><p class="help">Refresh tools to review this bundle; metadata review never executes JavaScript. Only tools pinned to this exact artifact can run.</p>{{if .Connection.ReviewRequired}}<p class="note" role="status">Bundle or credentials changed. Previous tool definitions are unavailable until you refresh tools and save the new review.</p>{{end}}{{if .Connection.SecretUnavailable}}<p class="error" role="alert">The referenced secret is missing, denied, disabled or unsuitable for API authentication. Tools cannot run. <a href="/secrets">Manage secrets</a>, then refresh tools and save a new review.</p>{{end}}<dl><dt>Artifact</dt><dd><code>{{.Connection.Artifact}}</code></dd><dt>HTTP origin</dt><dd>{{.Connection.URL}}</dd>{{if .Connection.SecretRef}}<dt>Stored secret</dt><dd><code>{{.Connection.SecretRef}}</code> · broker-injected; never supplied to JavaScript</dd>{{end}}</dl><details><summary>Source and HTTP capabilities</summary><h3>Source</h3><pre>{{.Connection.Source}}</pre><h3>Manifest</h3><pre>{{.Connection.Manifest}}</pre></details></section>{{end}}
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}{{if .Connection.Disabled}}<p class="note">This connection is disabled. Agents can't find or call its tools. <a href="/connections/{{.Connection.ID}}/settings">Enable it in Settings →</a></p>{{end}}
-{{if not $oauthSetup}}
 <form id="refresh-tools" method="post" action="/connections/{{.Connection.ID}}/discover"></form>
 {{if .Ticket}}
 <form id="policies" method="post" action="/connections/{{.Connection.ID}}/tools" data-pending="{{.Pending}}"><input type="hidden" name="ticket" value="{{.Ticket}}">
@@ -421,7 +434,7 @@ document.getElementById('secret-form').addEventListener('submit', event => {
  filter();
 })();
 </script>
-{{else}}<p class="help">Open <a href="/connections/{{.Connection.ID}}/tools">saved permissions</a> to edit without fetching the provider.</p><button form="refresh-tools" name="skip_jev" value="true">Refresh tools{{if .JevAvailable}} without Jev{{end}}</button>{{end}}{{end}}</div>
+{{else}}<p class="help">Open <a href="/connections/{{.Connection.ID}}/tools">saved permissions</a> to edit without fetching the provider.</p><button form="refresh-tools" name="skip_jev" value="true">Refresh tools{{if .JevAvailable}} without Jev{{end}}</button>{{end}}</div>
 {{else}}
 {{if .Operation}}{{with .Operation}}
 <section class="operation">

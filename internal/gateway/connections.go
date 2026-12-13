@@ -799,6 +799,9 @@ func (g *Gateway) connectionRows(ctx context.Context) ([]connectionRow, error) {
 		switch row.Health.Status {
 		case "Healthy", "Connected", "Not tested", "Updating credentials", "Refresh delayed":
 		case "Not connected":
+			if row.Auth == "OAuth" && row.Tools == 0 {
+				continue // Finish setup already leads to sign-in.
+			}
 			row.Attention, row.Fix = true, "Connect"
 		case "Reconnect required", "Refresh uncertain":
 			row.Attention, row.Fix = true, "Reconnect"
@@ -850,6 +853,13 @@ func (g *Gateway) toolsPage(w http.ResponseWriter, r *http.Request, id string, t
 	health := g.upstream.Health(r.Context(), id)
 	connection["Health"] = health
 	connection["ReviewOAuth"] = connection["OAuth"] == true && (health.Status == "Not connected" || health.Status == "Reconnect required" || health.Status == "Refresh uncertain")
+	if connection["OAuth"] == true && connection["Disabled"] != true && len(tools) == 0 && draft.Changes == nil && message == "" {
+		switch health.Status {
+		case "Not connected", "Not tested", "Healthy":
+			g.render(w, r, map[string]any{"OAuthSetup": true, "Connection": connection, "JevAvailable": g.policyClient.Key != ""})
+			return
+		}
+	}
 	rows := []map[string]any{}
 	added, changed := 0, 0
 	for _, tool := range tools {

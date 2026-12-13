@@ -50,7 +50,7 @@ authorizes immediately. Nothing connects to a real account.
 
 In **Connections → Add MCP**, choose **Try public sample** or **Try OAuth sample**,
 review the settings and click **Continue**. For OAuth, confirm the endpoints,
-click **Connect OAuth**, then **Choose tools**. Both samples use fixed demo settings.
+click **Sign in**, then **Choose tools**. Both samples use fixed demo settings.
 To try an update, open **reference → Refresh tools**.
 Only `count_words` is new. **All tools** shows that `echo` keeps its saved access.
 Discard to repeat the preview. The orb demo disables external policy suggestions.
@@ -218,9 +218,10 @@ For private providers, choose **Bearer token** or **OAuth**. OAuth discovers the
 provider's metadata and tries dynamic client registration. If registration is
 unavailable, expand **Use an existing OAuth client** and supply its client ID and,
 if required, secret. Register the callback shown in the form with that provider.
-Review the discovered authorization endpoint, token endpoint and scopes, check the
-review confirmation, then click **Connect OAuth** (or **Reconnect OAuth**).
-After first sign-in, click **Choose tools** to preview and save permissions.
+Review the requested access and confirm that both the sign-in and token URLs
+belong to the provider. Click **Sign in**, then **Choose tools** to preview and
+save permissions. **Finish later** leaves the connection without tool access.
+To reconnect an existing account, use **Reconnect OAuth** in **Settings**.
 **Test connection**, beside reconnect,
 initializes MCP and lists tools without executing a tool or changing permissions.
 It updates health inline, preserving unsaved tool edits. **Healthy** means that
