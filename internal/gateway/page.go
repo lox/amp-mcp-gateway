@@ -244,16 +244,35 @@ document.getElementById('secret-form').addEventListener('submit', event => {
 {{if .ReviewOAuth}}
 <h1 class="endpoint">Sign in to {{.ID}}</h1>
 <p class="sub">Check where you’re signing in. You’ll choose which tools agents can use next.</p>
-<form class="card oauth-review" method="post" action="/connections/{{.ID}}/connect">
+<form id="setup-signin" class="card oauth-review" method="post" action="/connections/{{.ID}}/connect">
 <dl><dt>Requested access</dt><dd>{{if .Scopes}}<strong>{{.Scopes}}</strong>{{else}}No scopes specified{{end}}</dd>
 <dt>Sign-in URL</dt><dd>{{.AuthURL}}</dd>
 <dt>Token URL</dt><dd>{{.TokenURL}}</dd></dl>
 <div class="actions"><button class="primary" name="reviewed_endpoints" value="true">Sign in</button><a class="button" href="/connections">Finish later</a></div></form>
+<script>
+document.getElementById('setup-signin').addEventListener('submit', () => {
+ sessionStorage.setItem('setup-tools', location.pathname);
+});
+</script>
 {{else}}
 <h1 class="endpoint">Choose tools for {{.ID}}</h1>
-<p class="sub">You’re signed in. Agents have no access until you save permissions.</p>
-<form method="post" action="/connections/{{.ID}}/discover"><button class="primary" name="skip_jev" value="true">Choose tools</button>
+<p class="sub" role="status" id="setup-status">You’re signed in. Agents have no access until you save permissions.</p>
+<form id="setup-tools" method="post" action="/connections/{{.ID}}/discover"><button class="primary" name="skip_jev" value="true">Choose tools</button>
 {{if $.JevAvailable}}<button>Choose tools with Jev</button><p class="help">Jev sends tool names, descriptions and schemas to TypeSafe for suggestions.</p>{{end}}</form>
+<script>
+if (sessionStorage.getItem('setup-tools') === location.pathname) {
+ sessionStorage.removeItem('setup-tools');
+ const form = document.getElementById('setup-tools');
+ const status = document.getElementById('setup-status');
+ const original = status.textContent;
+ status.textContent = 'Fetching tools…';
+ form.hidden = true;
+ window.addEventListener('pageshow', event => {
+  if (event.persisted) { form.hidden = false; status.textContent = original; }
+ });
+ form.requestSubmit(form.elements.skip_jev);
+}
+</script>
 {{end}}
 <p class="help endpoint">{{.URL}} · <a href="/connections/{{.ID}}/settings">Settings</a></p>
 {{end}}</div>
