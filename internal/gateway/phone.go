@@ -28,7 +28,7 @@ type phoneDevice struct {
 type phoneDelivery struct {
 	Token                               string
 	Alerts                              bool
-	UrgentUntil                         int64
+	TimeSensitive                       bool
 	StartToken, ActivityID, UpdateToken string
 	Started                             int64
 }
@@ -147,13 +147,13 @@ func (g *Gateway) phoneAction(ctx context.Context, q phoneRequest) (any, int) {
 			}
 			updated.UpdateToken = q.Token
 		case "alerts":
-			// Reuse the signed ID and digest slots for the opt-in deadline and push-to-start token.
-			until, err := strconv.ParseInt(q.ID, 10, 64)
-			if err != nil || until < 0 || (q.Digest != "" && !apnsDeviceToken.MatchString(q.Digest)) {
+			// The signed ID and digest carry the alert preference and push-to-start token.
+			timeSensitive, err := strconv.ParseBool(q.ID)
+			if err != nil || (q.Digest != "" && !apnsDeviceToken.MatchString(q.Digest)) {
 				return nil, 400
 			}
 			updated.Alerts, updated.Token, updated.StartToken = true, q.Token, q.Digest
-			updated.UrgentUntil = min(until, now.Add(time.Hour).Unix())
+			updated.TimeSensitive = timeSensitive
 		case "register":
 			updated.Token = q.Token
 		}

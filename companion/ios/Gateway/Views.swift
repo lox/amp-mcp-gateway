@@ -264,16 +264,12 @@ private struct GatewaySettings: View {
                      : "Allow Live Activities for Gateway in iPhone Settings.")
             }
             Section {
-                TimelineView(.explicit([Date.now, Date(timeIntervalSince1970: model.urgentUntil)].sorted())) { context in
-                    let enabled = model.urgentUntil > context.date.timeIntervalSince1970
-                    Toggle(isOn: Binding(get: { enabled }, set: { value in Task { await model.setUrgent(value) } })) {
-                        Label("Time Sensitive", systemImage: "clock.badge.exclamationmark")
-                        if enabled { Text("Until \(Date(timeIntervalSince1970: model.urgentUntil), style: .time)") }
-                    }
-                    .disabled(!model.pushEnabled && !enabled)
+                Toggle(isOn: Binding(get: { model.timeSensitive }, set: model.setTimeSensitive)) {
+                    Label("Time Sensitive", systemImage: "clock.badge.exclamationmark")
                 }
+                .disabled(model.busy)
             } footer: {
-                Text("For the next hour, new requests can interrupt Focus if you allow it. Requires notifications.")
+                Text("New approval alerts can interrupt Focus if you allow it in iPhone Settings. Requires notifications.")
             }
             Section("Quick access") {
                 Label("Review approval", systemImage: "checkmark.shield.fill")

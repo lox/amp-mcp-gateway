@@ -38,11 +38,12 @@ func (g *Gateway) deliverPush(ctx context.Context) {
 			continue
 		}
 		now := time.Now().Unix()
-		var expires int64
+		var expires, freshUntil int64
 		if id != "" {
 			o, err := g.store.Get(ctx, id)
 			if err == nil && o.Status == store.OperationPending && o.Expires > now {
 				expires = o.Expires
+				freshUntil = o.Created + 3600
 			}
 		}
 		if !d.Alerts {
@@ -61,9 +62,9 @@ func (g *Gateway) deliverPush(ctx context.Context) {
 		if expires != 0 && n > 0 {
 			aps["alert"] = approvalAlert
 			payload["review"] = g.store.PhoneReference(d.Code, id)
-			if d.UrgentUntil > now {
+			if d.TimeSensitive && now < freshUntil {
 				aps["interruption-level"] = "time-sensitive"
-				expires = min(expires, d.UrgentUntil)
+				expires = min(expires, freshUntil)
 			}
 		} else if !changed {
 			payload = nil

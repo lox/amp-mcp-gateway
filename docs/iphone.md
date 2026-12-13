@@ -32,7 +32,9 @@ under **Settings → Action Button → Controls** on supported phones. None of t
 shortcuts approve or deny a request.
 
 The badge counts pending requests. In Gateway Settings, **Time Sensitive** lets
-new approvals interrupt Focus for one hour if iOS permits it. **Live Activities**
+new approval alerts interrupt Focus if iOS permits it. It stays on until you turn
+it off or forget the phone. Each Time Sensitive push expires after an hour or at
+the approval deadline, whichever comes first. **Live Activities**
 shows the count on the Lock Screen and Dynamic Island. Tap it to review the next
 request. Both options start off. Without push, a Live Activity starts locally
 when you view pending requests and only updates when the app checks the gateway.

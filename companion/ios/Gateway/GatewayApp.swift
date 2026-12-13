@@ -75,7 +75,7 @@ final class GatewayModel {
     private var deviceToken: Data?
     private var registering = false
     private var registrationChanged = false
-    var urgentUntil = UserDefaults.standard.double(forKey: "urgentUntil")
+    var timeSensitive = UserDefaults.standard.bool(forKey: "timeSensitive")
     var live = UserDefaults.standard.bool(forKey: "live")
     private var phone: Phone?
     var address: String { phone?.origin ?? "" }
@@ -139,9 +139,9 @@ final class GatewayModel {
             try phone?.forget()
             UIApplication.shared.unregisterForRemoteNotifications()
             UserDefaults.standard.removeObject(forKey: "notify")
-            UserDefaults.standard.removeObject(forKey: "urgentUntil")
+            UserDefaults.standard.removeObject(forKey: "timeSensitive")
             UserDefaults.standard.removeObject(forKey: "live")
-            urgentUntil = 0
+            timeSensitive = false
             live = false
             deviceToken = nil
             phone = nil
@@ -252,10 +252,10 @@ private extension Data {
 }
 
 extension GatewayModel {
-    func setUrgent(_ enabled: Bool) async {
-        urgentUntil = enabled ? Date.now.timeIntervalSince1970 + 3600 : 0
-        UserDefaults.standard.set(urgentUntil, forKey: "urgentUntil")
-        await register()
+    func setTimeSensitive(_ enabled: Bool) {
+        timeSensitive = enabled
+        UserDefaults.standard.set(enabled, forKey: "timeSensitive")
+        Task { await register() }
     }
 
     func setLive(_ enabled: Bool) async {
@@ -275,7 +275,7 @@ extension GatewayModel {
             guard let phone, paired, let deviceToken else { return }
             let start = live && ActivityAuthorizationInfo().areActivitiesEnabled ? ApprovalActivity.pushToStartToken?.hex : nil
             do {
-                try await phone.register(deviceToken.hex, start: start ?? "", urgentUntil: Int64(urgentUntil))
+                try await phone.register(deviceToken.hex, start: start ?? "", timeSensitive: timeSensitive)
                 if self.phone === phone { pushEnabled = true }
             } catch {
                 if self.phone === phone {

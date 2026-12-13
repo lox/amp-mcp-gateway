@@ -98,7 +98,14 @@ func TestPhoneApproval(t *testing.T) {
 		return signRequest(action, id, digest, "", k)
 	}
 	g.apns, _ = testAPNS(t)
-	post(signRequest("alerts", "0", "bb", "aa", read), 204)
+	post(signRequest("alerts", "true", "bb", "aa", read), 204)
+	if err := g.initPhone(); err != nil || !g.phone.TimeSensitive {
+		t.Fatal("Time Sensitive preference did not survive reload")
+	}
+	post(signRequest("alerts", "false", "bb", "aa", read), 204)
+	if g.phone.TimeSensitive {
+		t.Fatal("Time Sensitive stayed on after opt-out")
+	}
 	post(signRequest("activity", "old-session", "", "cc", read), 409)
 	if !g.phone.Alerts || g.phone.StartToken != "bb" || g.phone.Token != "aa" || g.phone.UpdateToken != "" {
 		t.Fatal("late activity token changed the registered destinations")
@@ -189,7 +196,7 @@ func TestApprovalIndicators(t *testing.T) {
 	g, s, _ := fixture(t)
 	ctx := agentCtx(t, g)
 	g.apns, _ = testAPNS(t)
-	g.phone = &phoneDevice{Code: "paired", phoneDelivery: phoneDelivery{Token: "aaaa", Alerts: true, StartToken: "bbbb", UrgentUntil: time.Now().Add(time.Hour).Unix()}}
+	g.phone = &phoneDevice{Code: "paired", phoneDelivery: phoneDelivery{Token: "aaaa", Alerts: true, StartToken: "bbbb", TimeSensitive: true}}
 	type notification struct {
 		Review string
 		APS    struct {
@@ -202,7 +209,7 @@ func TestApprovalIndicators(t *testing.T) {
 			Timestamp  int64
 			Dismissal  int64 `json:"dismissal-date"`
 		}
-		path string
+		path, expiration string
 	}
 	pushes := make(chan notification, 16)
 	g.apns.client.Transport = apnsTransport(func(r *http.Request) (*http.Response, error) {
@@ -216,6 +223,7 @@ func TestApprovalIndicators(t *testing.T) {
 			t.Error("wrong activity headers")
 		}
 		p.path = r.URL.Path
+		p.expiration = r.Header.Get("apns-expiration")
 		pushes <- p
 		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 	})
@@ -246,10 +254,18 @@ func TestApprovalIndicators(t *testing.T) {
 	runWorker(t, g)
 	read("", "aaaa", 0)
 	for i, id := range []string{"private-request-1", "private-request-2"} {
-		if _, err := g.submit(ctx, input(id, "private text")); err != nil {
+		o, err := g.submit(ctx, input(id, "private text"))
+		if err != nil {
 			t.Fatal(err)
 		}
 		p := read("", "aaaa", i+1)
+		want := o.Expires
+		if i == 0 {
+			want = o.Created + 3600
+		}
+		if p.expiration != fmt.Sprint(want) {
+			t.Fatalf("alert expiration %s, want %d", p.expiration, want)
+		}
 		if got, err := s.ResolvePhoneReference("paired", p.Review); err != nil || got != id || p.APS.Alert != approvalAlert || (p.APS.Level == "time-sensitive") != (i == 0) {
 			t.Fatal("wrong alert or reference")
 		}
@@ -257,7 +273,7 @@ func TestApprovalIndicators(t *testing.T) {
 			start := read("start", "bbbb", 1)
 			g.phoneMu.Lock()
 			d := *g.phone
-			d.UpdateToken, d.UrgentUntil = "cccc", 0
+			d.UpdateToken, d.TimeSensitive = "cccc", false
 			err := g.savePhone(ctx, &d, "")
 			g.phoneMu.Unlock()
 			if err != nil || d.ActivityID == "" || d.ActivityID != start.APS.Attributes.Session {

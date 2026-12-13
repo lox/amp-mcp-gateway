@@ -84,8 +84,8 @@ final class Phone: Sendable {
         return try Self.decode(Receipt.self, from: data)
     }
 
-    func register(_ token: String, start: String, urgentUntil: Int64) async throws {
-        _ = try await request(.alerts, id: String(urgentUntil), digest: start, token: token)
+    func register(_ token: String, start: String, timeSensitive: Bool) async throws {
+        _ = try await request(.alerts, id: String(timeSensitive), digest: start, token: token)
     }
 
     func registerActivity(_ session: String, token: String) async throws {
