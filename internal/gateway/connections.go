@@ -373,6 +373,7 @@ func (g *Gateway) registerConnections(mux *http.ServeMux) {
 	mux.HandleFunc("GET /policy-proposals/{ticket}", g.reviewPolicies)
 	mux.HandleFunc("POST /policy-proposals/{ticket}/{decision}", g.decidePolicies)
 	mux.HandleFunc("GET /connections/new", func(w http.ResponseWriter, r *http.Request) { g.addPage(w, r, nil, "", false) })
+	mux.HandleFunc("POST /connections/detect", g.detectConnection)
 	mux.HandleFunc("POST /connections", g.addConnection)
 	mux.HandleFunc("GET /connections/{id}/tools", g.connectionTools)
 	mux.HandleFunc("POST /connections/{id}/discover", g.discoverTools)
@@ -430,24 +431,56 @@ func (g *Gateway) registerConnections(mux *http.ServeMux) {
 	})
 }
 
-func (g *Gateway) addPage(w http.ResponseWriter, r *http.Request, values map[string]string, message string, existingClientRequired bool) {
-	if values == nil {
-		values = map[string]string{"auth": "oauth"}
-		if g.cfg.DemoServer != "" {
-			values = map[string]string{"auth": "none", "url": g.cfg.DemoServer, "id": "sample"}
+func (g *Gateway) detectConnection(w http.ResponseWriter, r *http.Request) {
+	if parseForm(w, r, 16<<10) != nil {
+		http.Error(w, "invalid form", 400)
+		return
+	}
+	raw := strings.TrimSpace(r.PostForm.Get("url"))
+	values := map[string]string{"url": raw}
+	if r.PostForm.Has("edit") {
+		g.addPage(w, r, values, "", false)
+		return
+	}
+	switch {
+	case g.cfg.DemoOAuth != nil && raw == g.cfg.DemoOAuth.URL:
+		values["auth"], values["id"] = "oauth", "notes"
+	case g.cfg.DemoServer != "" && raw == g.cfg.DemoServer:
+		values["auth"], values["id"] = "none", "sample"
+	default:
+		if err := upstream.ValidatePublicURL(raw); err != nil || len(raw) > 2048 {
+			message := "The server URL is too long."
+			if err != nil {
+				message = err.Error()
+			}
+			w.WriteHeader(400)
+			g.addPage(w, r, values, message, false)
+			return
+		}
+		values["auth"] = upstream.DetectAuthentication(r.Context(), upstream.Connection{URL: raw, PublicOnly: true})
+		u, _ := url.Parse(raw)
+		values["id"] = "server"
+		for _, part := range strings.Split(strings.ToLower(u.Hostname()), ".") {
+			if part != "www" && part != "api" && part != "mcp" && connectionID.MatchString(part) {
+				values["id"] = part
+				break
+			}
 		}
 	}
+	base := values["id"]
 	g.mu.RLock()
-	var taken []string
-	for _, c := range g.cfg.Connections {
-		taken = append(taken, c.ID)
-	}
-	for _, i := range g.cfg.Integrations {
-		taken = append(taken, i.ID)
+	for i := 2; g.cfg.idInUse(values["id"]); i++ {
+		suffix := "-" + strconv.Itoa(i)
+		values["id"] = base[:min(len(base), 60-len(suffix))] + suffix
 	}
 	g.mu.RUnlock()
+	g.addPage(w, r, values, "", false)
+}
+
+func (g *Gateway) addPage(w http.ResponseWriter, r *http.Request, values map[string]string, message string, existingClientRequired bool) {
+	_, settings := values["auth"]
 	g.render(w, r, map[string]any{
-		"AddConnection": true, "DemoServer": g.cfg.DemoServer, "Taken": taken, "JevAvailable": g.policyClient.Key != "",
+		"AddConnection": true, "DemoServer": g.cfg.DemoServer, "DemoOAuth": g.cfg.DemoOAuth, "Settings": settings, "JevAvailable": g.policyClient.Key != "",
 		"Values": values, "Error": message, "BaseURL": g.cfg.BaseURL, "ExistingOAuthClientRequired": existingClientRequired,
 	})
 }
@@ -476,7 +509,8 @@ func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	sample := g.cfg.DemoServer != "" && values["url"] == g.cfg.DemoServer && values["auth"] == "none"
-	if !sample {
+	demoOAuth := g.cfg.DemoOAuth != nil && values["url"] == g.cfg.DemoOAuth.URL && values["auth"] == "oauth"
+	if !sample && !demoOAuth {
 		if err := upstream.ValidatePublicURL(values["url"]); err != nil {
 			fail(err.Error())
 			return
@@ -500,6 +534,11 @@ func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "oauth":
+		if demoOAuth {
+			c.PublicOnly = false
+			c.OAuth = g.cfg.DemoOAuth.OAuth
+			break
+		}
 		var err error
 		c.OAuth, err = upstream.DiscoverOAuth(r.Context(), c.URL, g.cfg.BaseURL+"/connections/"+c.ID+"/callback", values["client_id"], strings.TrimSpace(r.PostForm.Get("client_secret")))
 		if err != nil {

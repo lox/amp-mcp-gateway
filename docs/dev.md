@@ -48,8 +48,10 @@ On your machine, open `http://localhost:8080`. Sign in with **demo-only** and cl
 **Connect / reconnect OAuth** before submitting a notes request. The fake provider
 authorizes immediately. Nothing connects to a real account.
 
-To try setup, open **Connections → Add MCP** and choose **Add and review tools**
-on the prefilled sample. To try an update, open **reference → Refresh tools**.
+In **Connections → Add MCP**, choose **Try public sample → Add and review tools**
+or **Try OAuth sample → Add and review OAuth**. For OAuth, confirm the endpoints,
+click **Connect OAuth**, then **Choose tools**. Both samples use fixed demo settings.
+To try an update, open **reference → Refresh tools**.
 Only `count_words` is new. **All tools** shows that `echo` keeps its saved access.
 Discard to repeat the preview. The orb demo disables external policy suggestions.
 
@@ -192,9 +194,12 @@ operation invalidation. Jev is never called during tool execution.
 ## Connect a remote MCP
 
 After signing in, open **Connections → Add MCP** and paste the server URL.
-The browser suggests a name from the hostname, adding a suffix if needed. Expand
-**Connection name** to override the tool prefix or add an account label for approval
-requests. The name also sets the OAuth callback. As a public read-only example:
+Click **Detect settings**. The gateway tries to list tools anonymously and checks
+OAuth metadata if challenged. It doesn't call tools, register a client or save a
+connection at this step. Review the suggested authentication method or choose one
+manually if detection fails. You can edit the name suggested from the hostname
+and optionally label the account for approval requests. The name sets the tool
+prefix and OAuth callback. As a public read-only example:
 
 - Connection name: `public-docs`
 - MCP server URL: `https://mcp.deepwiki.com/mcp`
@@ -215,6 +220,7 @@ unavailable, expand **Use an existing OAuth client** and supply its client ID an
 if required, secret. Register the callback shown in the form with that provider.
 Review the discovered authorization endpoint, token endpoint and scopes, check the
 review confirmation, then click **Connect OAuth** (or **Reconnect OAuth**).
+After first sign-in, click **Choose tools** to preview and save permissions.
 **Test connection**, beside reconnect,
 initializes MCP and lists tools without executing a tool or changing permissions.
 It updates health inline, preserving unsaved tool edits. **Healthy** means that

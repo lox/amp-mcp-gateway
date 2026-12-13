@@ -27,7 +27,7 @@ var page = template.Must(template.New("page").Funcs(auditTemplateFuncs).Funcs(re
 {{define "connection-health"}}<section class="connection-status" aria-label="Connection health">
 <div id="health-{{.ID}}" class="connection-health" role="status">{{template "health" .Health}}</div>
 <form class="connection-test {{if .ReviewOAuth}}oauth-connect{{else}}actions{{end}}" method="post" action="/connections/{{.ID}}/test">{{if .ReviewOAuth}}<div class="oauth-review"><h2>OAuth</h2><dl><dt>Authorization endpoint</dt><dd>{{.AuthURL}}</dd><dt>Token endpoint</dt><dd>{{.TokenURL}}</dd><dt>Requested scopes</dt><dd><code>{{.Scopes}}</code></dd></dl><label><input type="checkbox" name="reviewed_endpoints" value="true" required> I reviewed both OAuth endpoints.</label><p class="help">Confirm that both endpoints belong to the provider. No code, PKCE verifier or client secret is sent until you connect.</p></div><div class="actions">{{end}}<button hx-post="/connections/{{.ID}}/test" hx-target="#health-{{.ID}}" hx-headers='{"Accept":"text/vnd.gateway.health+html"}' hx-disabled-elt="this" hx-sync="closest section:drop" formnovalidate>Test connection</button>
-{{if .ReviewOAuth}}<button formaction="/connections/{{.ID}}/connect">{{if and .Health (eq .Health.Status "Not connected")}}Connect OAuth{{else}}Reconnect OAuth{{end}}</button></div>{{end}}</form>
+{{if .ReviewOAuth}}<button class="primary" formaction="/connections/{{.ID}}/connect">{{if and .Health (eq .Health.Status "Not connected")}}Connect OAuth{{else}}Reconnect OAuth{{end}}</button></div>{{end}}</form>
 <p class="help test-error" role="alert" hidden></p></section>{{end}}
 {{define "trust-covers"}}{{if .}}<span class="trust-covers">+{{.}}</span>{{end}}{{end}}
 {{define "operation-status"}}{{with .Operation}}<div id="operation-live" role="status" {{if or (eq .Status "ready") (eq .Status "running")}}data-live hx-get="/operations/{{.ID}}" hx-trigger="live-update from:body queue:last" hx-swap="outerHTML"{{end}}>
@@ -126,55 +126,47 @@ document.getElementById('secret-form').addEventListener('submit', event => {
 <p class="note">Installing does not execute code or call the API. Tools remain unavailable until you refresh tools and save Tools &amp; permissions. Installing cancels queued requests and standing approvals; running operations must finish first.</p>
 <div class="actions"><form method="post" action="/integration-proposals/{{.Ticket}}/install"><button class="primary">{{if .IntegrationDraft.Replace}}Replace integration{{else}}Install integration{{end}}</button></form><form method="post" action="/integration-proposals/{{.Ticket}}/discard"><button>Discard proposal</button></form></div></div>
 {{else if .AddConnection}}
-<div class="setup"><a href="/connections">← Connections</a><h1>Add MCP server</h1>
-<p class="sub">Add the server, fetch its tools, then save permissions. <a href="/integrations/devices">Pair a local device instead →</a></p>
-{{if .DemoServer}}<p class="note">Try the prefilled sample server. It has two disposable tools and needs no credentials.</p>{{end}}
+<div class="setup"><a href="/connections">← Connections</a>
+{{if not .Settings}}
+<h1>Add MCP server</h1>
+<p class="sub">Check the server, review its settings, then choose which tools agents can use.</p>
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
-<form method="post" action="/connections" autocomplete="off"><div class="card">
-<div class="field"><label for="connection-url">MCP server URL</label><input id="connection-url" type="url" name="url" value="{{.Values.url}}" placeholder="https://mcp.example.com/mcp" maxlength="2048" required><small>Streamable HTTP over public HTTPS{{if .DemoServer}} or the sample server{{end}}.</small></div>
-<details id="connection-naming" open><summary>Connection name: <strong class="endpoint" id="name-preview">{{or .Values.id "Automatic"}}</strong></summary>
+<form method="post" action="/connections/detect" id="detect"><div class="card">
+<div class="field"><label for="connection-url">MCP server URL</label><input id="connection-url" type="url" name="url" value="{{.Values.url}}" placeholder="https://mcp.example.com/mcp" maxlength="2048" required><small>Use a public HTTPS endpoint for Streamable HTTP. Leave credentials out of the URL.</small></div>
+<div class="actions"><button class="primary">Detect settings</button><a href="/integrations/devices">Pair a local device instead</a></div></div></form>
+{{if .DemoServer}}<p class="help">Demo only. Use a disposable server, never a real account.</p><form method="post" action="/connections/detect" class="actions"><button name="url" value="{{.DemoServer}}">Try public sample</button>{{with .DemoOAuth}}<button name="url" value="{{.URL}}">Try OAuth sample</button>{{end}}</form>{{end}}
+<script>
+const detect = document.getElementById('detect');
+detect.addEventListener('submit', () => { detect.querySelector('button').textContent = 'Checking server…'; });
+window.addEventListener('pageshow', () => { detect.querySelector('button').textContent = 'Detect settings'; });
+</script>
+{{else}}
+<h1>Review settings</h1>
+<form method="post" action="/connections/detect" class="actions"><input type="hidden" name="url" value="{{.Values.url}}"><span class="endpoint">{{.Values.url}}</span><button name="edit">Edit URL</button></form>
+{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+<form method="post" action="/connections" autocomplete="off"><input type="hidden" name="url" value="{{.Values.url}}"><div class="card">
 <div class="field"><label for="connection-id">Connection name</label><input id="connection-id" name="id" value="{{.Values.id}}" pattern="[a-zA-Z0-9_\-]{1,60}" maxlength="60" required><small>Used in tool IDs and the OAuth callback. Use letters, numbers, dashes or underscores.</small></div>
+<details {{if .Values.account}}open{{end}}><summary>Account label (optional)</summary>
 <div class="field"><label for="connection-account">Account label <small>(optional)</small></label><input id="connection-account" name="account" value="{{.Values.account}}" maxlength="200" placeholder="Work account"><small>Helps distinguish accounts on approval requests. This label isn’t verified.</small></div></details>
-<div class="field"><label for="connection-auth">Authentication</label><select id="connection-auth" name="auth"><option value="oauth" {{if eq .Values.auth "oauth"}}selected{{end}}>OAuth — sign in with the provider</option><option value="bearer" {{if eq .Values.auth "bearer"}}selected{{end}}>Bearer token</option><option value="none" {{if eq .Values.auth "none"}}selected{{end}}>None — public server</option></select></div>
+<div class="field"><label for="connection-auth">Authentication</label><select id="connection-auth" name="auth" required>{{if not .Values.auth}}<option value="">Choose a method</option>{{end}}<option value="oauth" {{if eq .Values.auth "oauth"}}selected{{end}}>OAuth — sign in with the provider</option><option value="bearer" {{if eq .Values.auth "bearer"}}selected{{end}}>Bearer token</option><option value="none" {{if eq .Values.auth "none"}}selected{{end}}>None — public server</option></select>
+{{if not .Error}}<small>{{if eq .Values.auth "none"}}Public tools available without signing in.{{else if eq .Values.auth "oauth"}}OAuth available. Review access before signing in.{{else if .Values.auth}}The server requested a bearer token.{{else}}Couldn’t confirm authentication. Check the URL or choose a method manually.{{end}}</small>{{end}}</div>
 <div class="bearer-fields field"><label for="connection-token">Bearer token</label><input id="connection-token" name="token" type="password" autocomplete="new-password"><small>Stored encrypted. Never shown again.</small></div>
-<div class="oauth-fields"><p class="help">We discover OAuth settings and try to register a client. You’ll review both OAuth endpoints and the requested scopes before signing in.</p><details {{if .ExistingOAuthClientRequired}}open{{end}}><summary>Use an existing OAuth client</summary><div class="field"><label for="client-id">Client ID</label><input id="client-id" name="client_id" value="{{.Values.client_id}}" maxlength="1024"></div><div class="field"><label for="client-secret">Client secret <small>(if required)</small></label><input id="client-secret" name="client_secret" type="password" autocomplete="new-password"></div><p class="help endpoint">Register this callback with the provider:<br><code>{{.BaseURL}}/connections/{{if .Values.id}}{{.Values.id}}{{else}}CONNECTION-NAME{{end}}/callback</code></p></details></div>
+{{if and .DemoOAuth (eq .Values.url .DemoOAuth.URL)}}<p class="help oauth-fields">This sample signs in with a disposable notes account.</p>{{else}}
+<div class="oauth-fields"><p class="help">The gateway will try to register a client. You’ll review the endpoints and scopes next.</p><details {{if .ExistingOAuthClientRequired}}open{{end}}><summary>Use an existing OAuth client</summary><div class="field"><label for="client-id">Client ID</label><input id="client-id" name="client_id" value="{{.Values.client_id}}" maxlength="1024"></div><div class="field"><label for="client-secret">Client secret <small>(if required)</small></label><input id="client-secret" name="client_secret" type="password" autocomplete="new-password"></div><p class="help endpoint">Register this callback with the provider:<br><code>{{.BaseURL}}/connections/{{if .Values.id}}{{.Values.id}}{{else}}CONNECTION-NAME{{end}}/callback</code></p></details></div>{{end}}
 {{if .JevAvailable}}<label class="direct-review"><input type="checkbox" name="use_jev"> Send tool names, descriptions and schemas to TypeSafe for Jev suggestions on first review</label>{{end}}
 </div><p class="note">Tools stay off until you save permissions. Adding a connection cancels queued requests. Wait for running calls to finish.</p>
-<div class="actions"><button class="primary direct-review" name="review">Add and review tools</button><button class="primary oauth-fields">Add and connect OAuth</button><button class="direct-review">Add without fetching</button><a class="button" href="/connections">Cancel</a></div></form></div>
+<div class="actions"><button class="primary direct-review" name="review">Add and review tools</button><button class="primary oauth-fields">Add and review OAuth</button><button class="direct-review">Add without fetching</button><a class="button" href="/connections">Cancel</a></div></form>
 <script>
 (() => {
- const url = document.getElementById('connection-url');
  const name = document.getElementById('connection-id');
- const naming = document.getElementById('connection-naming');
- const taken = new Set({{.Taken}});
- const sample = {{.DemoServer}};
- let custom = Boolean({{.Error}} && name.value);
- function suggest() {
-  if (!URL.canParse(url.value)) return '';
-  const host = new URL(url.value).hostname;
-  const labels = host.split('.').slice(0, -1);
-  const label = labels.find(part => !['mcp', 'api', 'www'].includes(part));
-  const base = url.value === sample ? 'sample' : (label || labels[0] || 'server').slice(0, 60);
-  let candidate = base;
-  for (let i = 2; taken.has(candidate); i++) {
-   const suffix = '-' + i;
-   candidate = base.slice(0, 60 - suffix.length) + suffix;
-  }
-  return candidate;
- }
- function updateName() {
-  if (!custom) name.value = suggest();
-  document.getElementById('name-preview').textContent = name.value || 'Automatic';
-  name.form.querySelector('.oauth-fields code').textContent = {{.BaseURL}} + '/connections/' + (name.value || 'CONNECTION-NAME') + '/callback';
- }
- naming.open = Boolean({{.Error}});
- url.addEventListener('input', updateName);
- name.addEventListener('input', () => { custom = true; updateName(); });
- name.addEventListener('blur', () => { if (!name.value) { custom = false; updateName(); } });
- name.addEventListener('invalid', () => { naming.open = true; });
- updateName();
+ const callback = name.form.querySelector('.oauth-fields code');
+ if (!callback) return;
+ name.addEventListener('input', () => {
+  callback.textContent = {{.BaseURL}} + '/connections/' + (name.value || 'CONNECTION-NAME') + '/callback';
+ });
 })();
 </script>
+{{end}}</div>
 {{else if .PolicyProposal}}
 <div class="permissions"><a href="/connections">← Connections</a><h1>Review policy proposal</h1>
 <p class="note">An agent proposed these changes. Nothing has been applied. Only you can apply or discard this entire batch. Tool names are not safety classifications.</p>
@@ -204,9 +196,16 @@ document.getElementById('secret-form').addEventListener('submit', event => {
 <div class="connection-heading"><h1>{{.Connection.ID}}</h1></div>
 <p class="sub endpoint">{{if .Connection.Relay}}Local relay · served by a paired device{{else}}{{.Connection.URL}}{{end}}</p>
 <nav class="tabs" aria-label="Connection pages"><a href="/connections/{{.Connection.ID}}/tools" aria-current="page">Tools &amp; permissions</a><a href="/connections/{{.Connection.ID}}/settings">Settings</a></nav>
-{{if or (not .Refreshed) (ne .Connection.Health.Status "Healthy")}}{{template "connection-health" .Connection}}{{end}}
+{{$oauthSetup := and .Connection.OAuth (not .Rows) (not .Refreshed) (not .Error) (not .Connection.Disabled) (eq .Connection.Health.Status "Not connected" "Not tested" "Healthy")}}
+{{if and $oauthSetup (not .Connection.ReviewOAuth)}}
+<form class="card" method="post" action="/connections/{{.Connection.ID}}/discover"><h2>Choose tool access</h2>
+<p>OAuth connected. Agents have no access until you save permissions.</p>
+<button class="primary" name="skip_jev" value="true">Choose tools</button>
+{{if .JevAvailable}}<button>Choose tools with Jev</button><p class="help">Jev sends tool names, descriptions and schemas to TypeSafe for suggestions.</p>{{end}}</form>
+{{else if or (not .Refreshed) (ne .Connection.Health.Status "Healthy")}}{{template "connection-health" .Connection}}{{end}}
 {{if .Connection.JavaScript}}<section class="card"><h2>Installed JavaScript bundle</h2><p class="help">Refresh tools to review this bundle; metadata review never executes JavaScript. Only tools pinned to this exact artifact can run.</p>{{if .Connection.ReviewRequired}}<p class="note" role="status">Bundle or credentials changed. Previous tool definitions are unavailable until you refresh tools and save the new review.</p>{{end}}{{if .Connection.SecretUnavailable}}<p class="error" role="alert">The referenced secret is missing, denied, disabled or unsuitable for API authentication. Tools cannot run. <a href="/secrets">Manage secrets</a>, then refresh tools and save a new review.</p>{{end}}<dl><dt>Artifact</dt><dd><code>{{.Connection.Artifact}}</code></dd><dt>HTTP origin</dt><dd>{{.Connection.URL}}</dd>{{if .Connection.SecretRef}}<dt>Stored secret</dt><dd><code>{{.Connection.SecretRef}}</code> · broker-injected; never supplied to JavaScript</dd>{{end}}</dl><details><summary>Source and HTTP capabilities</summary><h3>Source</h3><pre>{{.Connection.Source}}</pre><h3>Manifest</h3><pre>{{.Connection.Manifest}}</pre></details></section>{{end}}
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}{{if .Connection.Disabled}}<p class="note">This connection is disabled. Agents can't find or call its tools. <a href="/connections/{{.Connection.ID}}/settings">Enable it in Settings →</a></p>{{end}}
+{{if not $oauthSetup}}
 <form id="refresh-tools" method="post" action="/connections/{{.Connection.ID}}/discover"></form>
 {{if .Ticket}}
 <form id="policies" method="post" action="/connections/{{.Connection.ID}}/tools" data-pending="{{.Pending}}"><input type="hidden" name="ticket" value="{{.Ticket}}">
@@ -375,7 +374,7 @@ document.getElementById('secret-form').addEventListener('submit', event => {
  filter();
 })();
 </script>
-{{else}}<p class="help">Open <a href="/connections/{{.Connection.ID}}/tools">saved permissions</a> to edit without fetching the provider.</p><button form="refresh-tools" name="skip_jev" value="true">Refresh tools{{if .JevAvailable}} without Jev{{end}}</button>{{end}}</div>
+{{else}}<p class="help">Open <a href="/connections/{{.Connection.ID}}/tools">saved permissions</a> to edit without fetching the provider.</p><button form="refresh-tools" name="skip_jev" value="true">Refresh tools{{if .JevAvailable}} without Jev{{end}}</button>{{end}}{{end}}</div>
 {{else}}
 {{if .Operation}}{{with .Operation}}
 <section class="operation">
