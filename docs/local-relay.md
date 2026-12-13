@@ -6,8 +6,7 @@ device dials out to the gateway over a WebSocket and serves MCP on that socket.
 The gateway runs its normal MCP client session over it, so policies, approvals,
 private connections and the audit ledger apply exactly as for remote servers.
 
-The first companion is the [Mac app](#mac-companion), which serves read-only
-Messages tools and Contacts tools.
+The [Mac app](#mac-companion) serves Messages, Contacts, Reminders and Notes.
 
 ## How a device is trusted
 
@@ -67,13 +66,35 @@ Each gateway MCP session has its own session ID on the shared socket.
 
 ## Mac companion
 
-`companion/macos` is a menu bar app that serves three read-only Messages tools,
-`messages_list_chats`, `messages_read_chat` and `messages_search`, and the
-[Contacts tools](#contacts-tools). It reads
+`companion/macos` is a menu bar app with no network listener. After upgrading,
+choose **Tools & permissions › Refresh tools** on the device's connection, review
+each policy and save. No new pairing is needed. **Gateway history retains call
+arguments and results**, including message and note text, attachment bytes and
+reminder details. Only enable tools whose results you want to share.
+
+### Messages
+
+`messages_list_chats` lists recent conversations. The companion reads
 `~/Library/Messages/chat.db` through SQLite opened read-only with `query_only`,
 decodes the `attributedBody` column that holds most text on modern macOS, and
-optionally reads Contacts for names. It has no send code, so it never asks for
-Automation access. It has no network listener.
+optionally reads Contacts for names. It cannot send, mark messages read or ask
+for Automation access to Messages.
+
+`messages_read_chat`, `messages_search` and the two inbox tools accept `since`
+(inclusive) and `before` (exclusive), e.g. `2026-01-03T10:00:00+11:00`. Supply
+seconds and an offset or `Z`. `person` matches the sender by handle, part of a
+contact name or `Me`. To include both sides, find the chat and read by `chat_id`.
+Search accepts text, person or dates alone or together. Reads scan at most the
+newest 200,000 rows, so older matches can be missing.
+
+- `messages_unread` returns the newest matching incoming message marked unread
+  on this Mac per chat. Sync and manually marking a chat unread can make the
+  Messages badge differ. Missing `is_read` produces an error.
+- `messages_unanswered` returns the last ordinary message per chat if incoming,
+  even if read. A later outgoing message counts even outside the filters. Both
+  inboxes ignore recognized reactions and system events and show an empty `text`
+  when the message archive can't be decoded. This heuristic can't
+  tell whether a reply is expected, especially in groups or threaded replies.
 
 Search and chat reads return the original `sender_handle` (which can be a phone
 number or email) even when `sender` shows a contact name. `sender_kind` describes
@@ -89,14 +110,46 @@ Numbers the parser can't interpret require an exact match after formatting is
 removed. Missing Contacts access or ambiguous matches leave the handle unnamed.
 
 The reader returns rows with decodable text, including reactions and system
-events with text. It skips attachment-only rows and rows marked retracted by
+events with text, and flagged attachment-only rows. It skips rows retracted by
 `date_retracted`. The `kind`, `edited`, `reply`, `has_attachments` and `service`
 fields reflect available database metadata. Older schemas may lack those markers;
-the reader doesn't reconstruct edit histories or retrieve attachments.
+the reader doesn't reconstruct edit histories.
+
+Both attachment switches start off. `messages_list_attachments` takes `message_id`
+and lists up to 50 names and IDs. `messages_get_attachment` requires that message
+and its `attachment_id`. It returns base64 for a local regular file up to 1 MiB
+under Messages/Attachments. No paths, links or cloud downloads. The gateway
+stores the result, so consider **Require approval** even for reads.
+
+### Reminders and Notes
+
+Ask Amp to find a commitment in a conversation, confirm the title and time,
+then call `reminders_create` with `title` and `due` (same timestamp format as
+Messages). Nothing scans conversations in the background. `reminders_list`
+lists up to 50 incomplete reminders across lists; `query` searches titles.
+
+Choose **Reminders: allow access…** locally. EventKit grants read and write
+access together. Before switching on `reminders_create (changes data)`, set its
+gateway policy to **Require approval** and check for standing connection grants.
+Use **Approve once**. Each new reminder has an alarm at the due time. Notification
+delivery depends on macOS settings. Existing all-day reminders show a date only,
+and floating times have no offset. Saves go to the default list and may sync. If a save
+is uncertain, check the list before trying again to avoid duplicates.
+
+Open Notes and choose **Notes: check or allow access…** locally. Only Notes
+receives Apple events. Tool calls cannot prompt. `notes_search` scans titles and
+plain text in the first 250 notes in app order and returns up to 20 IDs and titles.
+It skips notes removed during sync and stops starting new reads after 30 seconds.
+`incomplete: true` means a limit stopped the search; `matches` keeps the hits so far.
+`notes_get` reads up to 32,000 plain-text characters by ID. Both exclude password-
+protected notes, even when unlocked. No edits, formatting or attachments.
+Manage grants under **Privacy & Security › Automation** and **Reminders**.
+
+### Local switches
 
 The app menu shows the connection state, the device code, **Pair with Gateway…**,
 **Pause** (closes the socket until resumed), an on/off switch per tool, and the
-Full Disk Access and Contacts status. A switched-off tool stays listed so the
+local permission controls. A switched-off tool stays listed so the
 gateway's review stays valid, but the app refuses calls to it without running them.
 Tools not marked read-only, shown as **(changes data)**, start switched off,
 including when an upgrade adds them, and stay off until switched on in the menu.
@@ -198,8 +251,8 @@ swift run relay-fixture /tmp/fixture-chat.db
 
 `relay-fixture` writes a synthetic `chat.db` with invented contacts and messages.
 It only creates new files and refuses a path that already exists.
-`AMP_RELAY_DB` points the app at it, `AMP_RELAY_CONTACTS=fixture` serves invented
-in-memory contacts instead of the Mac's Contacts, and `AMP_RELAY_PROFILE` keeps a
+`AMP_RELAY_DB` points the app at it, `AMP_RELAY_CONTACTS=fixture` uses invented
+Contacts, Notes and Reminders without live name lookup, and `AMP_RELAY_PROFILE` keeps a
 separate key and settings, so a demo never touches real data:
 
 ```sh
@@ -210,7 +263,7 @@ open -n --env AMP_RELAY_PROFILE=demo --env AMP_RELAY_DB=/tmp/fixture-chat.db \
 
 `--pair` submits the key without the dialog. Settings live in the
 `com.ampcode.relay[.profile]` defaults domain (`paused`, `disabledTools`,
-`enabledWriteTools`, `gatewayOrigin`); the app applies changes immediately. Changing or clearing
+`enabledWriteTools`, `enabledSensitiveReads`, `gatewayOrigin`); the app applies changes immediately. Changing or clearing
 `gatewayOrigin` closes the socket to the previous gateway.
 
 Signal Desktop, whose database key is wrapped by the "Signal Safe Storage"

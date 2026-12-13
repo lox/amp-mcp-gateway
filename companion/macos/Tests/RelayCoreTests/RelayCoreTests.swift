@@ -68,42 +68,42 @@ struct RelayIdentityTests {
 @Suite("Tool switches")
 struct SwitchedToolsTests {
     @Test("a switched-off tool is refused on the device without running")
-    func switchedOff() async {
+    func switchedOff() async throws {
         let provider = CountingTools()
         let settings = freshSettings()
         let tools = SwitchedTools(provider: provider, settings: settings)
         settings.setEnabled("read", false)
-        let refused = await tools.call("read", arguments: [:])
+        let refused = try await tools.call("read", arguments: [:])
         #expect(refused.isError)
         #expect(provider.calls == 0)
         #expect(tools.tools.map(\.name) == ["read", "write"])  // Still listed: the gateway's review stays valid.
         settings.setEnabled("read", true)
-        #expect(!(await tools.call("read", arguments: [:])).isError)
+        #expect(!(try await tools.call("read", arguments: [:])).isError)
         #expect(provider.calls == 1)
     }
 
     @Test("a tool not marked read-only stays off until switched on, including over older settings")
-    func writesOptIn() async {
+    func writesOptIn() async throws {
         let provider = CountingTools()
         let settings = freshSettings()
         let tools = SwitchedTools(provider: provider, settings: settings)
-        #expect(await tools.call("write", arguments: [:]).isError)
+        #expect(try await tools.call("write", arguments: [:]).isError)
         // Settings saved by a version that only knew switched-off tools.
         settings.disabledTools = ["read"]
         settings.setEnabled("read", true)
-        #expect(await tools.call("write", arguments: [:]).isError)
+        #expect(try await tools.call("write", arguments: [:]).isError)
         #expect(provider.calls == 0)
         settings.setEnabled("write", true, writes: true)
-        #expect(!(await tools.call("write", arguments: [:])).isError)
+        #expect(!(try await tools.call("write", arguments: [:])).isError)
         settings.setEnabled("write", false, writes: true)
-        #expect(await tools.call("write", arguments: [:]).isError)
+        #expect(try await tools.call("write", arguments: [:]).isError)
         #expect(provider.calls == 1)
     }
 
     @Test("an unknown tool is refused")
-    func unknown() async {
+    func unknown() async throws {
         let provider = CountingTools()
-        #expect(await SwitchedTools(provider: provider, settings: freshSettings()).call("send", arguments: [:]).isError)
+        #expect(try await SwitchedTools(provider: provider, settings: freshSettings()).call("send", arguments: [:]).isError)
         #expect(provider.calls == 0)
     }
 }
