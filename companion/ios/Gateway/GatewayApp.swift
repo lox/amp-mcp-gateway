@@ -35,13 +35,26 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         model.error = "Notifications unavailable. Pull down to refresh your inbox."
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, willPresent notification: UNNotification) async -> UNNotificationPresentationOptions {
-        Task { @MainActor in await model.refresh() }
-        return [.banner, .list]
+    // UIKit runs UI work in these completions. The async delegate bridge can
+    // invoke them off the main thread even when the refresh runs on MainActor.
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, willPresent notification: UNNotification,
+        withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void
+    ) {
+        Task { @MainActor in
+            completionHandler([.banner, .list])
+            await model.refresh()
+        }
     }
 
-    nonisolated func userNotificationCenter(_ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse) async {
-        Task { @MainActor in await model.refresh() }
+    nonisolated func userNotificationCenter(
+        _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
+        withCompletionHandler completionHandler: @escaping @Sendable () -> Void
+    ) {
+        Task { @MainActor in
+            completionHandler()
+            await model.refresh()
+        }
     }
 }
 
