@@ -51,7 +51,7 @@ public enum MessagesFixture {
             PRAGMA journal_mode = WAL;
             CREATE TABLE handle (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, id TEXT NOT NULL, service TEXT);
             CREATE TABLE chat (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT, chat_identifier TEXT, display_name TEXT, service_name TEXT);
-            CREATE TABLE message (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT, text TEXT, attributedBody BLOB, handle_id INTEGER DEFAULT 0, date INTEGER, is_from_me INTEGER DEFAULT 0);
+            CREATE TABLE message (ROWID INTEGER PRIMARY KEY AUTOINCREMENT, guid TEXT, text TEXT, attributedBody BLOB, handle_id INTEGER DEFAULT 0, date INTEGER, is_from_me INTEGER DEFAULT 0, is_read INTEGER DEFAULT 1);
             CREATE TABLE chat_message_join (chat_id INTEGER, message_id INTEGER, message_date INTEGER DEFAULT 0, PRIMARY KEY (chat_id, message_id));
             CREATE TABLE chat_handle_join (chat_id INTEGER, handle_id INTEGER);
             CREATE INDEX chat_message_join_idx_message_date_id_chat_id ON chat_message_join (chat_id, message_date, message_id);
@@ -89,6 +89,8 @@ public enum MessagesFixture {
             guard sqlite3_step(statement) == SQLITE_DONE else { throw FixtureError(String(cString: sqlite3_errmsg(db))) }
             try exec("INSERT INTO chat_message_join VALUES (\(m.chat), \(id), \(baseDate + Int64(m.minute) * 60_000_000_000))")
         }
+        // The report is unread on this device despite a later outgoing reply.
+        try exec("UPDATE message SET is_read=0 WHERE ROWID=4")
     }
 
     /// Serializes text the way Messages fills `attributedBody`.

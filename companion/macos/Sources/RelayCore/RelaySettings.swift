@@ -4,13 +4,15 @@ import Foundation
 /// them; the relay observes them, including changes made by `defaults write`,
 /// so Pause and the tool switches apply immediately.
 public final class RelaySettings: NSObject, @unchecked Sendable {
-    public static let keys = ["gatewayOrigin", "paused", "disabledTools", "enabledWriteTools"]
+    public static let keys = ["gatewayOrigin", "paused", "disabledTools", "enabledWriteTools", "enabledSensitiveReads"]
+    private let optInReads: Set<String>
 
     public let defaults: UserDefaults
     private let lock = NSLock()
     private var observers: [@Sendable () -> Void] = []
 
-    public init(suiteName: String) {
+    public init(suiteName: String, optInReads: Set<String> = []) {
+        self.optInReads = optInReads
         // A suite named after the app's own bundle ID is refused (nil); the
         // standard defaults are that same domain.
         defaults = UserDefaults(suiteName: suiteName) ?? .standard
@@ -51,7 +53,9 @@ public final class RelaySettings: NSObject, @unchecked Sendable {
     }
 
     public func isEnabled(_ tool: String, writes: Bool = false) -> Bool {
-        writes ? enabledWriteTools.contains(tool) : !disabledTools.contains(tool)
+        if writes { return enabledWriteTools.contains(tool) }
+        if optInReads.contains(tool) { return defaults.stringArray(forKey: "enabledSensitiveReads")?.contains(tool) == true }
+        return !disabledTools.contains(tool)
     }
 
     public func setEnabled(_ tool: String, _ enabled: Bool, writes: Bool = false) {
@@ -59,6 +63,10 @@ public final class RelaySettings: NSObject, @unchecked Sendable {
             var tools = enabledWriteTools
             if enabled { tools.insert(tool) } else { tools.remove(tool) }
             enabledWriteTools = tools
+        } else if optInReads.contains(tool) {
+            var tools = Set(defaults.stringArray(forKey: "enabledSensitiveReads") ?? [])
+            if enabled { tools.insert(tool) } else { tools.remove(tool) }
+            defaults.set(tools.sorted(), forKey: "enabledSensitiveReads")
         } else {
             var disabled = disabledTools
             if enabled { disabled.remove(tool) } else { disabled.insert(tool) }

@@ -24,6 +24,8 @@ cat > "$app/Contents/Info.plist" <<'PLIST'
 <key>LSMinimumSystemVersion</key><string>15.0</string>
 <key>LSUIElement</key><true/>
 <key>NSContactsUsageDescription</key><string>Shows contact names in the Messages tools, and lets the Contacts tools you switch on search, read, add and edit contacts for your gateway.</string>
+<key>NSRemindersFullAccessUsageDescription</key><string>Lists reminders for your gateway and creates reminders only when you switch on creation.</string>
+<key>NSAppleEventsUsageDescription</key><string>Searches and reads unlocked notes in Apple Notes for your gateway.</string>
 </dict></plist>
 PLIST
 codesign --force --sign "${AMP_RELAY_SIGN_IDENTITY:--}" "$app"

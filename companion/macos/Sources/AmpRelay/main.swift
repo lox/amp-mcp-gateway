@@ -1,12 +1,12 @@
 import AppKit
 import Contacts
 import ContactsBook
+import EventKit
 import MessagesReader
+import PersonalTools
 import RelayCore
 
-/// A menu bar app that relays read-only Messages tools and Contacts tools to
-/// a paired gateway. It only dials out; it has no listener and no send code.
-/// Contacts writes stay switched off until the owner turns them on.
+/// Outbound only. Writes and attachment reads require local opt-in.
 ///
 /// AMP_RELAY_PROFILE keeps a separate key and settings (for demos),
 /// AMP_RELAY_DB reads another chat.db, such as the synthetic fixture, and
@@ -16,11 +16,12 @@ import RelayCore
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     let environment = ProcessInfo.processInfo.environment
     lazy var profile = environment["AMP_RELAY_PROFILE"].map { ".\($0)" } ?? ""
-    lazy var settings = RelaySettings(suiteName: "com.ampcode.relay\(profile)")
+    lazy var settings = RelaySettings(suiteName: "com.ampcode.relay\(profile)", optInReads: Set(MessagesTools.attachmentTools))
     let names = LiveContactsNames()
-    lazy var store = MessagesStore(path: environment["AMP_RELAY_DB"] ?? MessagesStore.defaultPath, names: names)
-    lazy var book: ContactBook = environment["AMP_RELAY_CONTACTS"] == "fixture" ? FixtureContactBook() : LiveContactBook()
-    lazy var tools = CombinedTools([MessagesTools(store: store), ContactsTools(book: book)])
+    lazy var fixture = environment["AMP_RELAY_CONTACTS"] == "fixture"
+    lazy var store = MessagesStore(path: environment["AMP_RELAY_DB"] ?? MessagesStore.defaultPath, names: fixture ? NoNames() : names)
+    lazy var book: ContactBook = fixture ? FixtureContactBook() : LiveContactBook()
+    lazy var tools = CombinedTools([MessagesTools(store: store), ContactsTools(book: book), fixture ? PersonalTools.fixture() : PersonalTools()])
     var identity: RelayIdentity!
     var client: RelayClient!
     var state: RelayState = .unpaired
@@ -111,16 +112,30 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         menu.addItem(.separator())
         let readable = store.isReadable()
         menu.addItem(item(readable ? "Messages: readable" : "Messages: needs Full Disk Access…", readable ? nil : #selector(openFullDiskAccess)))
-        switch CNContactStore.authorizationStatus(for: .contacts) {
-        case .authorized: menu.addItem(withTitle: "Contacts: allowed", action: nil, keyEquivalent: "")
-        case .notDetermined: menu.addItem(item("Contacts: allow access…", #selector(requestContacts)))
-        default: menu.addItem(withTitle: "Contacts: not allowed, numbers shown", action: nil, keyEquivalent: "")
+        if fixture {
+            menu.addItem(withTitle: "Contacts, Reminders and Notes: demo data", action: nil, keyEquivalent: "")
+        } else {
+            addPermissions(to: menu)
         }
         menu.addItem(.separator())
         if settings.gatewayOrigin != nil {
             menu.addItem(item("Forget Gateway", #selector(forgetGateway)))
         }
         menu.addItem(item("Quit Amp Relay", #selector(NSApplication.terminate(_:)), key: "q"))
+    }
+
+    func addPermissions(to menu: NSMenu) {
+        switch CNContactStore.authorizationStatus(for: .contacts) {
+        case .authorized: menu.addItem(withTitle: "Contacts: allowed", action: nil, keyEquivalent: "")
+        case .notDetermined: menu.addItem(item("Contacts: allow access…", #selector(requestContacts)))
+        default: menu.addItem(withTitle: "Contacts: not allowed, numbers shown", action: nil, keyEquivalent: "")
+        }
+        switch EKEventStore.authorizationStatus(for: .reminder) {
+        case .fullAccess: menu.addItem(withTitle: "Reminders: allowed", action: nil, keyEquivalent: "")
+        case .notDetermined: menu.addItem(item("Reminders: allow access…", #selector(requestReminders)))
+        default: menu.addItem(withTitle: "Reminders: not allowed", action: nil, keyEquivalent: "")
+        }
+        menu.addItem(item("Notes: check or allow access…", #selector(requestNotes)))
     }
 
     func item(_ title: String, _ action: Selector?, key: String = "") -> NSMenuItem {
@@ -185,6 +200,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc func requestContacts() {
         CNContactStore().requestAccess(for: .contacts) { [names] _, _ in names.reset() }
+    }
+
+    @objc func requestReminders() {
+        EKEventStore().requestFullAccessToReminders { allowed, _ in
+            if !allowed { Task { @MainActor in self.show("Reminders unavailable", "Check Privacy & Security › Reminders.") } }
+        }
+    }
+
+    @objc func requestNotes() {
+        Task {
+            let allowed = await Task.detached { AppleNotes.requestAccess() }.value
+            show("Notes", allowed ? "Access allowed." : "Open Notes, then try again. Check Privacy & Security › Automation › Amp Relay.")
+        }
     }
 }
 

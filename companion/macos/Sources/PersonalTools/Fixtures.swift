@@ -1,0 +1,29 @@
+import Foundation
+
+extension PersonalTools {
+    public static func fixture() -> PersonalTools {
+        PersonalTools(reminders: FixtureReminders(), notes: FixtureNotes())
+    }
+}
+
+private actor FixtureReminders: ReminderStore {
+    var items: [Reminder] = []
+    func openItems() -> [Reminder] { items }
+    func create(title: String, due: Date) -> Reminder {
+        let item = Reminder(id: "r\(items.count + 1)", title: title, due: due.ISO8601Format())
+        items.append(item)
+        return item
+    }
+}
+
+private struct FixtureNotes: NoteStore {
+    func ids() -> [String] { ["locked", "n1"] }
+    func isProtected(_ id: String) -> Bool { id == "locked" }
+    func read(_ id: String) throws -> Note {
+        switch id {
+        case "n1": return Note(id: id, title: "Saturday menu", text: "Fixture cake needs pineapple.")
+        case "locked": return Note(id: id, title: "Private cake", text: "Locked fixture")
+        default: throw AccessError.notes
+        }
+    }
+}
