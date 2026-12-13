@@ -581,6 +581,17 @@
     .oauth-fields {
     @apply hidden;
   }
+  :where(html.dashboard) .setup form:has(option[value="oauth"]:checked) .direct-review {
+    @apply hidden;
+  }
+  :where(html.dashboard) label.direct-review,
+  :where(html.dashboard) .confirm-access {
+    @apply flex gap-2 items-start text-[14px] mb-3;
+  }
+  :where(html.dashboard) label.direct-review input,
+  :where(html.dashboard) .confirm-access input {
+    @apply w-4 h-4 shrink-0;
+  }
   :where(html.dashboard) .relay-code {
     font:
       600 15px ui-monospace,
@@ -754,6 +765,27 @@
   :where(html.dashboard) .permissions .note {
     @apply m-[24px_0];
   }
+  :where(html.dashboard) .tool-overview {
+    @apply my-4 p-5;
+  }
+  :where(html.dashboard) .review-heading {
+    @apply flex flex-wrap items-center justify-between gap-3;
+  }
+  :where(html.dashboard) .tool-overview h2 {
+    @apply m-0 text-[18px];
+  }
+  :where(html.dashboard) .tool-overview p,
+  :where(html.dashboard) .tool-overview details {
+    @apply mt-2 mb-0 text-[14px];
+    overflow-wrap: anywhere;
+  }
+  :where(html.dashboard) .access-settings summary,
+  :where(html.dashboard) .tool-overview summary {
+    @apply text-[14px] cursor-pointer;
+  }
+  :where(html.dashboard) #default-summary {
+    @apply inline-block ml-1 text-[13px] text-[#226a4d];
+  }
   :where(html.dashboard) .exceptions-card {
     @apply rounded-[7px] p-[22px] m-[24px_0];
   }
@@ -859,9 +891,6 @@
     top: auto;
     bottom: calc(100% + 6px);
   }
-  :where(html.dashboard) .suggestion-disclosure {
-    @apply text-[12px] m-[8px_0_16px];
-  }
   :where(html.dashboard) .refresh-options {
     @apply relative inline-block align-top ml-1 text-left;
   }
@@ -887,7 +916,10 @@
   }
   :where(html.dashboard) .bulk-mode .policy-columns,
   :where(html.dashboard) .bulk-mode .policy-row {
-    @apply grid-cols-[20px_minmax(0,1fr)_210px_32px];
+    @apply grid-cols-[20px_minmax(0,1fr)_230px];
+  }
+  :where(html.dashboard) .bulk-mode .policy-columns span:last-child {
+    @apply hidden;
   }
   :where(html.dashboard) .bulk-mode .tool-select {
     @apply block;
@@ -902,7 +934,7 @@
     @apply mr-auto;
   }
   :where(html.dashboard) .tool-navigation {
-    @apply flex flex-wrap items-center gap-4 mt-[18px] text-[13px];
+    @apply flex flex-wrap items-center gap-4 mt-2 text-[13px];
   }
   :where(html.dashboard) .text-button {
     border: 0;
@@ -911,14 +943,14 @@
     color: #226a4d;
     @apply underline text-[13px];
   }
-  :where(html.dashboard) .tool-navigation .help {
-    @apply m-0 mr-auto text-[12px];
+  :where(html.dashboard) #permission-counts {
+    @apply mb-3 text-[14px] font-medium;
   }
   :where(html.dashboard) .policy-footer .help {
-    @apply text-[12px];
+    @apply my-1 text-[12px];
   }
   :where(html.dashboard) .policy-footer .actions {
-    @apply mt-7;
+    @apply mt-0 flex-wrap;
   }
   :where(html.dashboard) .visually-hidden {
     @apply absolute w-[1px] h-[1px] p-0 m-[-1px] overflow-hidden;
@@ -960,14 +992,11 @@
     }
     :where(html.dashboard) .bulk-mode .policy-columns,
     :where(html.dashboard) .bulk-mode .policy-row {
-      @apply grid-cols-[20px_minmax(0,1fr)_32px];
+      @apply grid-cols-[20px_minmax(0,1fr)];
     }
     :where(html.dashboard) .bulk-mode .policy-row details,
     :where(html.dashboard) .bulk-mode .policy-row .policy-choice {
       grid-column: 2;
-    }
-    :where(html.dashboard) .bulk-mode .policy-row .remove-exception {
-      grid-column: 3;
     }
     :where(html.dashboard) .exception-search {
       @apply flex-wrap;
@@ -979,10 +1008,10 @@
       @apply text-[12px];
     }
     :where(html.dashboard) .exceptions-heading {
-      @apply gap-2;
+      @apply gap-2 flex-wrap;
     }
-    :where(html.dashboard) .refresh-tools {
-      @apply max-w-[55%];
+    :where(html.dashboard) .tool-overview.card {
+      @apply p-4;
     }
   }
   :where(html.dashboard) .connection-status {

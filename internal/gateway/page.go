@@ -21,7 +21,7 @@ var page = template.Must(template.New("page").Funcs(auditTemplateFuncs).Funcs(re
 {{define "connection-row"}}<tr id="connection-{{.ID}}" class="connection-row{{if .Attention}} attention{{end}}" data-filter="{{.ID}} {{.Account}} {{.Auth}}">
 <td><div class="connection-identity"><a class="connection-name" href="/connections/{{.ID}}/tools">{{.ID}}</a><span class="chip">{{.Auth}}</span>{{if .Private}}<span class="chip">Private threads</span>{{end}}{{if .Disabled}}<span class="chip">Disabled</span>{{end}}</div>{{if .Account}}<span class="sub">{{.Account}}</span>{{end}}</td>
 <td><div class="connection-health" role="status">{{with .Health}}<span class="badge {{if or (eq .Status "Healthy") (eq .Status "Connected")}}succeeded{{else if $.Attention}}pending{{else}}neutral{{end}}">{{.Status}}</span>{{if and (eq .Status "Healthy") (not .CheckedAt.IsZero)}}<p class="help">Tested <time datetime="{{.CheckedAt.UTC.Format "2006-01-02T15:04:05Z07:00"}}" title="{{.CheckedAt.UTC.Format "02 Jan 2006 15:04 UTC"}}">{{ago .CheckedAt}}</time></p>{{else if ne .Status "Not tested"}}<p class="help">{{.Detail}}{{if $.Fix}} <a class="connection-fix" href="/connections/{{$.ID}}/settings">{{$.Fix}} →</a>{{end}}</p>{{end}}{{end}}</div><p class="help test-error" role="alert" hidden></p></td>
-<td>{{if .Tools}}{{.Tools}} tool{{if ne .Tools 1}}s{{end}}<span class="sub">{{.Policies}}</span>{{else}}<span class="sub">No tools saved</span>{{end}}</td>
+<td>{{if .Tools}}{{.Tools}} tool{{if ne .Tools 1}}s{{end}}<span class="sub">{{.Policies}}</span>{{else}}<span class="sub">No tools saved</span>{{if not .Disabled}}<a class="connection-fix" href="/connections/{{.ID}}/tools">Finish setup →</a>{{end}}{{end}}</td>
 <td>{{if .LastCall}}<time datetime="{{.LastCallAt.UTC.Format "2006-01-02T15:04:05Z07:00"}}" title="{{.LastCallAt.UTC.Format "02 Jan 2006 15:04 UTC"}}">{{ago .LastCallAt}}</time><span class="sub call-{{.LastCall}}">{{if eq .LastCall "succeeded"}}Succeeded{{else if eq .LastCall "failed"}}Tool returned an error{{else}}Outcome unknown{{end}}</span>{{else}}<span class="sub">No recent calls</span>{{end}}</td>
 <td><form class="connection-test" method="post" action="/connections/{{.ID}}/test"><button class="icon-button" hx-post="/connections/{{.ID}}/test" hx-target="#connection-{{.ID}}" hx-swap="outerHTML" hx-headers='{"Accept":"text/vnd.gateway.connection-row+html"}' hx-disabled-elt="this" hx-sync="this:drop" aria-label="Test {{.ID}} connection" title="Test connection"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 0 0-14.9-3.5M4 5v3h3M4 13a8 8 0 0 0 14.9 3.5M20 19v-3h-3"/></svg></button></form></td></tr>{{end}}
 {{define "connection-health"}}<section class="connection-status" aria-label="Connection health">
@@ -126,16 +126,20 @@ document.getElementById('secret-form').addEventListener('submit', event => {
 <p class="note">Installing does not execute code or call the API. Tools remain unavailable until you refresh tools and save Tools &amp; permissions. Installing cancels queued requests and standing approvals; running operations must finish first.</p>
 <div class="actions"><form method="post" action="/integration-proposals/{{.Ticket}}/install"><button class="primary">{{if .IntegrationDraft.Replace}}Replace integration{{else}}Install integration{{end}}</button></form><form method="post" action="/integration-proposals/{{.Ticket}}/discard"><button>Discard proposal</button></form></div></div>
 {{else if .AddConnection}}
-<div class="setup"><a href="/connections">← Connections</a><h1>Add MCP</h1><p class="sub">Connect a remote server, then choose which tools agents can use.</p>
+<div class="setup"><a href="/connections">← Connections</a><h1>Add MCP server</h1>
+<p class="sub">Add the server, fetch its tools, then save permissions. <a href="/integrations/devices">Pair a local device instead →</a></p>
+{{if .DemoServer}}<p class="note">Try the prefilled sample server. It has two disposable tools and needs no credentials.</p>{{end}}
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 <form method="post" action="/connections" autocomplete="off"><div class="card">
 <div class="field"><label for="connection-id">Connection name</label><input id="connection-id" name="id" value="{{.Values.id}}" placeholder="github" pattern="[a-zA-Z0-9_-]{1,60}" maxlength="60" required><small>Used in tool IDs, such as github.create_issue. Letters, numbers, dashes and underscores.</small></div>
-<div class="field"><label for="connection-url">MCP server URL</label><input id="connection-url" type="url" name="url" value="{{.Values.url}}" placeholder="https://mcp.example.com/mcp" maxlength="2048" required><small>Remote Streamable HTTP, public HTTPS only. Local command-based servers are not supported.</small></div>
+<div class="field"><label for="connection-url">MCP server URL</label><input id="connection-url" type="url" name="url" value="{{.Values.url}}" placeholder="https://mcp.example.com/mcp" maxlength="2048" required><small>Streamable HTTP over public HTTPS{{if .DemoServer}} or the sample server{{end}}.</small></div>
 <div class="field"><label for="connection-account">Account label <small>(optional)</small></label><input id="connection-account" name="account" value="{{.Values.account}}" maxlength="200" placeholder="Personal account"><small>A label for approval pages, not a verified account identity.</small></div>
 <div class="field"><label for="connection-auth">Authentication</label><select id="connection-auth" name="auth"><option value="oauth" {{if eq .Values.auth "oauth"}}selected{{end}}>OAuth — sign in with the provider</option><option value="bearer" {{if eq .Values.auth "bearer"}}selected{{end}}>Bearer token</option><option value="none" {{if eq .Values.auth "none"}}selected{{end}}>None — public server</option></select></div>
 <div class="bearer-fields field"><label for="connection-token">Bearer token</label><input id="connection-token" name="token" type="password" autocomplete="new-password"><small>Stored encrypted. Never shown again.</small></div>
 <div class="oauth-fields"><p class="help">We discover OAuth settings and try to register a client. You’ll review both OAuth endpoints and the requested scopes before signing in.</p><details {{if .ExistingOAuthClientRequired}}open{{end}}><summary>Use an existing OAuth client</summary><div class="field"><label for="client-id">Client ID</label><input id="client-id" name="client_id" value="{{.Values.client_id}}" maxlength="1024"></div><div class="field"><label for="client-secret">Client secret <small>(if required)</small></label><input id="client-secret" name="client_secret" type="password" autocomplete="new-password"></div><p class="help endpoint">Register this callback with the provider:<br><code>{{.BaseURL}}/connections/{{if .Values.id}}{{.Values.id}}{{else}}CONNECTION-NAME{{end}}/callback</code></p></details></div>
-</div><p class="note">No tools are enabled when you add a server. Adding a connection or saving policies cancels queued requests; running calls must finish first.</p><div class="actions"><button class="primary">Add server</button><a class="button" href="/connections">Cancel</a></div></form></div>
+{{if .JevAvailable}}<label class="direct-review"><input type="checkbox" name="use_jev"> Send tool names, descriptions and schemas to TypeSafe for Jev suggestions on first review</label>{{end}}
+</div><p class="note">Tools stay off until you save permissions. Adding a connection cancels queued requests. Wait for running calls to finish.</p>
+<div class="actions"><button class="primary direct-review" name="review">Add and review tools</button><button class="primary oauth-fields">Add and connect OAuth</button><button class="direct-review">Add without fetching</button><a class="button" href="/connections">Cancel</a></div></form></div>
 {{else if .PolicyProposal}}
 <div class="permissions"><a href="/connections">← Connections</a><h1>Review policy proposal</h1>
 <p class="note">An agent proposed these changes. Nothing has been applied. Only you can apply or discard this entire batch. Tool names are not safety classifications.</p>
@@ -165,28 +169,54 @@ document.getElementById('secret-form').addEventListener('submit', event => {
 <div class="connection-heading"><h1>{{.Connection.ID}}</h1></div>
 <p class="sub endpoint">{{if .Connection.Relay}}Local relay · served by a paired device{{else}}{{.Connection.URL}}{{end}}</p>
 <nav class="tabs" aria-label="Connection pages"><a href="/connections/{{.Connection.ID}}/tools" aria-current="page">Tools &amp; permissions</a><a href="/connections/{{.Connection.ID}}/settings">Settings</a></nav>
-{{template "connection-health" .Connection}}
+{{if or (not .Refreshed) (ne .Connection.Health.Status "Healthy")}}{{template "connection-health" .Connection}}{{end}}
 {{if .Connection.JavaScript}}<section class="card"><h2>Installed JavaScript bundle</h2><p class="help">Refresh tools to review this bundle; metadata review never executes JavaScript. Only tools pinned to this exact artifact can run.</p>{{if .Connection.ReviewRequired}}<p class="note" role="status">Bundle or credentials changed. Previous tool definitions are unavailable until you refresh tools and save the new review.</p>{{end}}{{if .Connection.SecretUnavailable}}<p class="error" role="alert">The referenced secret is missing, denied, disabled or unsuitable for API authentication. Tools cannot run. <a href="/secrets">Manage secrets</a>, then refresh tools and save a new review.</p>{{end}}<dl><dt>Artifact</dt><dd><code>{{.Connection.Artifact}}</code></dd><dt>HTTP origin</dt><dd>{{.Connection.URL}}</dd>{{if .Connection.SecretRef}}<dt>Stored secret</dt><dd><code>{{.Connection.SecretRef}}</code> · broker-injected; never supplied to JavaScript</dd>{{end}}</dl><details><summary>Source and HTTP capabilities</summary><h3>Source</h3><pre>{{.Connection.Source}}</pre><h3>Manifest</h3><pre>{{.Connection.Manifest}}</pre></details></section>{{end}}
-{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}{{if .Connection.Disabled}}<p class="note">This connection is disabled. Agents can't find or call its tools. <a href="/connections/{{.Connection.ID}}/settings">Enable it in Settings →</a></p>{{end}}{{if .Saved}}<p class="success" role="status">Policies saved. {{if .Connection.SecretUnavailable}}Tools remain unavailable until the secret is usable and you save a fresh review.{{else if .Connection.Disabled}}They apply once you enable the connection.{{else}}Enabled tools are available to agents now.{{end}}</p>{{end}}
+{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}{{if .Connection.Disabled}}<p class="note">This connection is disabled. Agents can't find or call its tools. <a href="/connections/{{.Connection.ID}}/settings">Enable it in Settings →</a></p>{{end}}
 <form id="refresh-tools" method="post" action="/connections/{{.Connection.ID}}/discover"></form>
 {{if .Ticket}}
-<form id="policies" method="post" action="/connections/{{.Connection.ID}}/tools"><input type="hidden" name="ticket" value="{{.Ticket}}">
+<form id="policies" method="post" action="/connections/{{.Connection.ID}}/tools" data-pending="{{.Pending}}"><input type="hidden" name="ticket" value="{{.Ticket}}">
+<section class="tool-overview card">
+{{$firstReview := and .Added (eq .Added (len .Rows)) (not .Draft.Removed)}}
+<div class="review-heading"><div role="status">
+{{if .Saved}}<h2>Permissions saved</h2>
+{{else if $firstReview}}<h2>Choose permissions</h2>
+<p>{{.Added}} new tool{{if ne .Added 1}}s{{end}} · No access until you save</p>
+{{else if or .Draft.Changes .Draft.Removed}}<h2>Review changes</h2>
+<p>{{.Added}} new · {{.Changed}} changed · {{len .Draft.Removed}} removed · {{.Unchanged}} unchanged</p>
+{{else if not .Rows}}<h2>{{if .Refreshed}}No tools found{{else}}No tools saved{{end}}</h2>
+{{else if and .Refreshed (not .Error)}}<h2>Tools up to date</h2>
+{{else}}<h2>Tool access</h2>{{end}}
+{{if not .Pending}}<p class="help" id="saved-counts"></p>{{end}}
+</div>
+{{if and .Connection.Relay (not .Connection.RelayCode)}}<a class="button primary" href="/integrations/devices/{{.Connection.ID}}">Pair device</a>
+{{else if not .Connection.ReviewOAuth}}
+<div class="refresh-tools"><button type="submit" formnovalidate class="{{if not .Rows}}primary{{end}}" formaction="/connections/{{.Connection.ID}}/discover">Refresh tools</button>{{if .JevAvailable}}<details class="refresh-options" name="policy-explanation"><summary aria-label="Refresh options">⋯</summary><div class="suggestion-popover"><button type="submit" formnovalidate name="skip_jev" value="true" formaction="/connections/{{.Connection.ID}}/discover">Refresh without Jev</button><p class="help">Keep tool metadata here. New tools require approval.</p></div></details>{{end}}</div>
+{{end}}</div>
+{{if $firstReview}}<p class="help">Allow runs without asking. Require approval asks before a call. Block hides the tool.</p>
+{{else if .Pending}}<p class="help">Preview only. Save to apply these permissions.{{if .Changed}} Changed tools require approval again unless blocked.{{end}}</p>
+{{else if not .Rows}}<p class="help">Agents have no access. {{if .Refreshed}}The server returned an empty list.{{else if .Connection.ReviewOAuth}}Connect your account first.{{else if and .Connection.Relay (not .Connection.RelayConnected)}}Connect the device first.{{else}}Refresh tools, choose permissions and save to finish setup.{{end}}</p>{{end}}
+{{if .Draft.Removed}}<details open><summary>Removed on save</summary><ul>{{range .Draft.Removed}}<li><code>{{.}}</code></li>{{end}}</ul></details>{{end}}
+{{if .JevAvailable}}<p class="help">On refresh, Jev classifies new tools via TypeSafe using their names, descriptions and schemas.</p>{{else if .Added}}<details><summary>About suggested permissions</summary><p class="help">Automatic suggestions unavailable: TYPESAFE_API_KEY is not set. New tools require approval unless blocked.</p></details>{{end}}
+</section>
+<details class="access-settings"><summary>Thread access &amp; default permission <span id="default-summary"></span></summary>
 <fieldset class="connection-access"><legend>Thread access</legend><label><input type="checkbox" name="private_connection" value="true" {{if .Draft.Private}}checked{{end}}><span><strong>Private connection</strong><small>Only expose this connection in your private, non-multiplayer threads where no non-owner can influence the call.</small></span></label></fieldset>
 {{if .Connection.InheritedPrivate}}<p class="note">The stored secret requires private solo threads regardless of this connection's thread setting.</p>{{end}}
 <fieldset class="permission-default"><legend>Default permission for tools</legend><p class="help">Applies to tools without an exception.</p>
 <div class="default-options"><label><input type="radio" name="default_policy" value="deny" {{if eq .Draft.Default "deny"}}checked{{end}}><span>Block</span></label><label><input type="radio" name="default_policy" value="require_approval" {{if eq .Draft.Default "require_approval"}}checked{{end}}><span>Require approval</span></label><label><input type="radio" name="default_policy" value="allow" {{if eq .Draft.Default "allow"}}checked{{end}}><span>Allow</span></label></div>
 <p id="default-warning" class="default-warning" {{if ne .Draft.Default "allow"}}hidden{{end}}>Allow permits calls without approval for tools using the connection default. New tools get explicit reviewable policies. Tool names and read-only hints are not a safety guarantee.</p></fieldset>
-<p class="note">Changed blocked tools stay blocked. Other changed tools require approval again.</p>
-{{if .Draft.Removed}}<details><summary>Removed tools</summary><ul>{{range .Draft.Removed}}<li><code>{{.}}</code></li>{{end}}</ul></details>{{end}}
-<div id="exceptions-card" class="card exceptions-card"><div class="exceptions-heading"><h2 id="tools-heading">Tools</h2><div class="refresh-tools"><button type="submit" formaction="/connections/{{.Connection.ID}}/discover">Refresh tools</button>{{if .JevAvailable}}<details class="refresh-options" name="policy-explanation"><summary aria-label="Refresh options">⋯</summary><div class="suggestion-popover"><button type="submit" name="skip_jev" value="true" formaction="/connections/{{.Connection.ID}}/discover">Refresh without Jev</button><p class="help">Keep tool metadata here. New tools require approval.</p></div></details>{{end}}{{if or .Draft.Changes .Draft.Removed}}<p class="help">{{.Added}} new · {{.Changed}} changed · {{len .Draft.Removed}} removed<br>Preview only · save to apply</p>{{end}}</div></div>
-<p class="help suggestion-disclosure">{{if .JevAvailable}}Jev classifies new tools via TypeSafe using their names, descriptions and schemas.{{else}}Automatic suggestions unavailable: TYPESAFE_API_KEY is not set. New tools require approval unless blocked.{{end}}</p>
+</details>
+<div id="exceptions-card" class="card exceptions-card" {{if not .Rows}}hidden{{end}}><div class="exceptions-heading"><h2 id="tools-heading">Tools</h2>
+<div id="tool-navigation" class="tool-navigation" hidden><button type="button" class="text-button" data-view="all">All tools</button>{{if .Draft.Changes}}<button type="button" class="text-button" data-view="changes">New or changed</button>{{end}}<button type="button" class="text-button" data-view="exceptions">Exceptions</button></div></div>
 <div class="exception-search" id="exception-search" hidden><label class="visually-hidden" for="tool-search">Search tools</label><input type="search" id="tool-search" placeholder="Search tools…"><button type="button" id="add-exception">Add exception</button></div>
 <div id="bulk-actions" class="bulk-actions" hidden><span id="selection-count">0 selected</span><button type="button" data-policy="allow">Allow</button><button type="button" data-policy="require_approval">Require approval</button><button type="button" data-policy="deny" class="danger">Block</button><button type="button" data-policy="inherit">Use default</button><button type="button" class="text-button" id="clear-selection">Clear</button></div>
 <div class="policy-columns"><input id="select-visible" class="tool-select" type="checkbox" aria-label="Select visible tools"><span>Tool</span><span class="permission-column">Permission</span><span></span></div>
 {{range $i,$row := .Rows}}<div class="policy-row" data-change="{{$row.Change}}"><input type="checkbox" class="tool-select" aria-label="Select {{$row.Tool.ID}}"><details><summary>{{$row.Tool.Name}} {{if $row.Change}}<span class="badge">{{$row.Change}}</span>{{end}}</summary><p><code>{{$row.Tool.ID}}</code></p><p>{{$row.Tool.Description}}</p><p class="help">Provider description · not a safety guarantee</p><pre>{{$row.Schema}}</pre></details><div class="policy-choice"><label class="visually-hidden" for="policy-{{$i}}">Permission for {{$row.Tool.Name}}</label><select class="tool-policy" id="policy-{{$i}}" name="policy_{{$i}}"><option value="inherit" {{if eq $row.Tool.Policy ""}}selected{{end}}>Use connection default</option><option value="deny" {{if eq $row.Tool.Policy "deny"}}selected{{end}}>Block</option><option value="require_approval" {{if eq $row.Tool.Policy "require_approval"}}selected{{end}}>Require approval</option><option value="allow" {{if eq $row.Tool.Policy "allow"}}selected{{end}}>Allow</option></select>{{template "suggestion" $row}}</div><button type="button" class="remove-exception" aria-label="Remove exception for {{$row.Tool.Name}}" title="Use connection default" hidden><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" aria-hidden="true"><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 10v7m4-7v7"/></svg></button></div>{{end}}
 <p id="no-matches" class="help" hidden></p>
-<div id="tool-navigation" class="tool-navigation" hidden><p id="tool-count" class="help"></p><button type="button" class="text-button" data-view="exceptions">Exceptions</button><button type="button" class="text-button" data-view="all">All tools</button><button type="button" class="text-button" data-view="changes">New or changed</button></div>
-</div><div class="policy-footer"><div class="actions"><button class="primary">Save changes</button><a class="button" href="/connections/{{.Connection.ID}}/tools">Discard</a></div><p id="edit-status" role="status" class="help"></p><p class="help">Nothing changes until you save. Saving cancels queued requests; running calls must finish first. Edits expire in ten minutes.</p></div></form>
+<p id="tool-count" class="help"></p></div>
+<div class="policy-footer">
+<p id="permission-counts"></p>
+{{if .Draft.Changes}}<label class="confirm-access"><input type="checkbox" required> I reviewed which new or changed tools can run without approval.</label>{{end}}
+<div class="actions"><button class="primary">Save changes</button><a class="button" href="/connections/{{.Connection.ID}}/tools">Discard</a><p id="edit-status" role="status" class="help"></p></div><p class="help">Saving cancels queued requests. Wait for running calls to finish. Edits expire in ten minutes.</p></div></form>
 <script>
 (() => {
  const form = document.getElementById('policies');
@@ -196,8 +226,12 @@ document.getElementById('secret-form').addEventListener('submit', event => {
  const selectAll = document.getElementById('select-visible');
  const status = document.getElementById('edit-status');
  const defaults = form.querySelectorAll('input[name="default_policy"]');
- let view = 'exceptions';
- let dirty = false;
+ let view = rows.some(row => row.dataset.change) ? 'changes' : 'all';
+ let dirty = form.dataset.pending === 'true';
+ const footer = form.querySelector('.policy-footer');
+ const confirmAccess = form.querySelector('.confirm-access input');
+ footer.hidden = !dirty;
+ if (dirty) status.textContent = 'Unsaved changes';
  form.querySelectorAll('.policy-suggestion, .refresh-options').forEach(explanation => explanation.addEventListener('toggle', () => {
   if (!explanation.open) return;
   explanation.classList.remove('above');
@@ -218,17 +252,32 @@ document.getElementById('secret-form').addEventListener('submit', event => {
  });
  function filter() {
   const query = search.value.toLowerCase().trim();
-  const activeView = query ? 'all' : view;
+  const activeView = query && view !== 'changes' ? 'all' : view;
   const defaultPolicy = form.querySelector('input[name="default_policy"]:checked').value;
   const defaultLabel = { deny: 'Block', require_approval: 'Require approval', allow: 'Allow' }[defaultPolicy];
+  const access = form.elements.private_connection.checked ? 'Private · ' : '';
+  document.getElementById('default-summary').textContent = access + defaultLabel;
+  const counts = {allow: 0, require_approval: 0, deny: 0};
+  let newAllows = 0;
   for (const row of rows) {
    const policy = row.querySelector('.tool-policy');
    policy.querySelector('option[value="inherit"]').textContent = 'Default: ' + defaultLabel;
    const exception = policy.value !== 'inherit';
+   const effective = exception ? policy.value : defaultPolicy;
+   counts[effective]++;
+   if (row.dataset.change && effective === 'allow') newAllows++;
    row.hidden = !row.querySelector('details').textContent.toLowerCase().includes(query) || (activeView === 'exceptions' && !exception) || (activeView === 'changes' && !row.dataset.change);
-   row.querySelector('.remove-exception').hidden = !exception;
+   row.querySelector('.remove-exception').hidden = activeView !== 'exceptions' || !exception;
    if (row.hidden) row.querySelector('.tool-select').checked = false;
   }
+  if (confirmAccess) {
+   confirmAccess.required = newAllows > 0;
+   confirmAccess.parentElement.hidden = !newAllows;
+  }
+  const summary = counts.allow + ' allowed · ' + counts.require_approval + ' by approval · ' + counts.deny + ' blocked';
+  document.getElementById('permission-counts').textContent = 'After saving: ' + summary;
+  const saved = document.getElementById('saved-counts');
+  if (saved && rows.length && !saved.textContent) saved.textContent = summary;
   const visible = rows.filter(row => !row.hidden);
   const selected = visible.filter(row => row.querySelector('.tool-select').checked).length;
   const exceptions = rows.filter(row => row.querySelector('.tool-policy').value !== 'inherit').length;
@@ -236,23 +285,32 @@ document.getElementById('secret-form').addEventListener('submit', event => {
   selectAll.indeterminate = selected > 0 && selected < visible.length;
   card.classList.toggle('bulk-mode', activeView !== 'exceptions');
   document.getElementById('tools-heading').textContent = query ? 'Search results (' + visible.length + ')' : view === 'exceptions' ? 'Exceptions (' + exceptions + ')' : view === 'all' ? 'All tools (' + rows.length + ')' : 'New or changed tools';
+  search.placeholder = view === 'changes' ? 'Search new or changed tools…' : 'Search tools…';
   document.getElementById('add-exception').hidden = activeView !== 'exceptions';
-  document.getElementById('bulk-actions').hidden = activeView === 'exceptions';
+  document.getElementById('exception-search').hidden = rows.length < 6 && view !== 'exceptions';
+  document.getElementById('bulk-actions').hidden = !selected;
   document.getElementById('selection-count').textContent = selected + ' selected';
-  document.querySelectorAll('[data-policy]').forEach(button => { button.disabled = selected === 0; });
   document.querySelectorAll('[data-view]').forEach(button => { button.hidden = !query && button.dataset.view === view; });
   document.getElementById('tool-count').textContent = activeView === 'exceptions' ? (rows.length - exceptions) + ' tools use the default' : visible.length + ' of ' + rows.length + ' tools shown';
   document.getElementById('no-matches').hidden = visible.length !== 0;
-  document.getElementById('no-matches').textContent = rows.length === 0 ? 'No tools yet. Refresh tools to discover what this server offers.' : query ? 'No matching tools.' : view === 'exceptions' ? 'No exceptions. All tools use the connection default.' : 'No new or changed tools in this review.';
+  document.getElementById('no-matches').textContent = query ? 'No matching tools.' : 'No exceptions. All tools use the connection default.';
  }
- function edited() { dirty = true; status.textContent = 'Unsaved changes'; filter(); }
+ function edited() {
+  dirty = true;
+  footer.hidden = false;
+  if (confirmAccess) confirmAccess.checked = false;
+  status.textContent = 'Unsaved changes';
+  filter();
+ }
  function show(viewName) {
   view = viewName; search.value = '';
   rows.forEach(row => { row.querySelector('.tool-select').checked = false; });
   filter();
   search.focus();
  }
- document.getElementById('exception-search').hidden = false;
+ footer.querySelector('a').addEventListener('click', event => {
+  if (!event.ctrlKey && !event.metaKey && !event.shiftKey) dirty = false;
+ });
  document.getElementById('tool-navigation').hidden = false;
  search.addEventListener('input', filter);
  document.querySelectorAll('[data-view]').forEach(button => button.addEventListener('click', () => show(button.dataset.view)));
@@ -270,16 +328,19 @@ document.getElementById('secret-form').addEventListener('submit', event => {
  document.querySelectorAll('[data-policy]').forEach(button => button.addEventListener('click', () => {
   const selected = rows.filter(row => !row.hidden && row.querySelector('.tool-select').checked);
   selected.forEach(row => { row.querySelector('.tool-policy').value = button.dataset.policy; });
-  edited(); status.textContent = selected.length + ' tools updated. Save changes to apply.';
+  edited();
  }));
  defaults.forEach(input => input.addEventListener('change', () => { document.getElementById('default-warning').hidden = input.value !== 'allow'; edited(); }));
  form.querySelector('input[name="private_connection"]')?.addEventListener('change', edited);
- form.addEventListener('submit', () => { dirty = false; });
+ form.addEventListener('submit', event => {
+  dirty = false;
+  if (event.submitter?.hasAttribute('formaction')) event.submitter.textContent = 'Fetching tools…';
+ });
  window.addEventListener('beforeunload', event => { if (dirty) { event.preventDefault(); event.returnValue = ''; } });
  filter();
 })();
 </script>
-{{else}}<p class="help">Open <a href="/connections/{{.Connection.ID}}/tools">saved permissions</a> to edit without fetching the provider.</p><button form="refresh-tools">Refresh tools</button>{{end}}</div>
+{{else}}<p class="help">Open <a href="/connections/{{.Connection.ID}}/tools">saved permissions</a> to edit without fetching the provider.</p><button form="refresh-tools" name="skip_jev" value="true">Refresh tools{{if .JevAvailable}} without Jev{{end}}</button>{{end}}</div>
 {{else}}
 {{if .Operation}}{{with .Operation}}
 <section class="operation">

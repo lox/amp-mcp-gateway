@@ -161,6 +161,10 @@ func TestAddConnectionPersistsWithoutPublishingTools(t *testing.T) {
 	if len(g.tools) != 1 {
 		t.Fatal("add published tools")
 	}
+	rows, err := g.connectionRows(t.Context())
+	if err != nil || len(rows) != 2 || rows[0].ID != "new-server" || !rows[0].Attention {
+		t.Fatalf("new server should need setup ahead of configured connections: %+v, %v", rows, err)
+	}
 	var restored Config
 	if err := LoadCatalogue(t.Context(), &restored, s); err != nil {
 		t.Fatal(err)
@@ -190,6 +194,34 @@ func TestAddConnectionPersistsWithoutPublishingTools(t *testing.T) {
 	values.Set("url", "https://127.0.0.1/mcp")
 	if w := formRequest(h, cookie, "POST", "/connections", values); w.Code != 400 {
 		t.Fatal("private URL accepted")
+	}
+}
+
+func TestAddAndReviewLeavesToolsUnpublished(t *testing.T) {
+	g, s, _ := fixture(t)
+	remote := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil)
+	remote.AddTool(&mcp.Tool{Name: "count", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		t.Error("review executed a tool")
+		return nil, nil
+	})
+	server := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return remote }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true}))
+	defer server.Close()
+	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, cookie := adminUI(t, g, m)
+	values := url.Values{"id": {"sample"}, "url": {server.URL}, "auth": {"none"}, "review": {""}}
+	if w := formRequest(h, cookie, "POST", "/connections", values); w.Code != 400 {
+		t.Fatal("accepted a loopback server outside the demo")
+	}
+	g.cfg.DemoServer = server.URL
+	w := formRequest(h, cookie, "POST", "/connections", values)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "sample.count") {
+		t.Fatalf("add did not open the tool review: %d", w.Code)
+	}
+	if _, ok := g.tools["sample.count"]; ok {
+		t.Fatal("added a tool before the owner saved permissions")
 	}
 }
 
@@ -339,7 +371,11 @@ func TestRefreshDefaultsExceptionsAndOfflineEditing(t *testing.T) {
 		}
 		return match[1]
 	}
-	ticket := ticketFrom(formRequest(h, cookie, "POST", "/connections/notes/discover", nil))
+	review := formRequest(h, cookie, "POST", "/connections/notes/discover", nil)
+	if !strings.Contains(review.Body.String(), "1 new · 3 changed · 1 removed · 1 unchanged") {
+		t.Fatal("refresh did not distinguish preserved tools from changes")
+	}
+	ticket := ticketFrom(review)
 	draft := g.drafts[ticket]
 	if len(draft.Removed) != 1 || draft.Removed[0] != "notes.gone" || draft.Changes["notes.new"] != "New" || draft.Changes["notes.changed"] != "Changed" {
 		t.Fatal("wrong change summary", draft.Changes, draft.Removed)

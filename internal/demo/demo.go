@@ -64,15 +64,28 @@ func Start(ctx context.Context, baseURL, token string) (gateway.Config, http.Han
 		{ID: "reference.echo", Connection: "reference", Name: "echo", Description: "Read back reference text", Policy: "allow", InputSchema: schema},
 		{ID: "notes.create", Connection: "notes", Name: "create_note", Description: "Create a disposable note", Policy: "require_approval", InputSchema: schema},
 	}}}
+	cfg.DemoServer = endpoint + "/sample"
 	mux := http.NewServeMux()
 	for _, spec := range []struct{ path, name string }{{"/read", "echo"}, {"/write", "create_note"}} {
 		s := mcp.NewServer(&mcp.Implementation{Name: "demo-fixture", Version: "1"}, nil)
-		mcp.AddTool(s, &mcp.Tool{Name: spec.name, InputSchema: schema}, func(ctx context.Context, r *mcp.CallToolRequest, in struct {
+		tool := &mcp.Tool{Name: spec.name, InputSchema: schema}
+		if spec.path == "/read" {
+			tool.Description = "Read back reference text"
+			mcp.AddTool(s, &mcp.Tool{Name: "count_words", Description: "Count words in the supplied text", InputSchema: schema}, func(ctx context.Context, r *mcp.CallToolRequest, in struct {
+				Text string `json:"text"`
+			}) (*mcp.CallToolResult, map[string]any, error) {
+				return nil, map[string]any{"words": len(strings.Fields(in.Text))}, nil
+			})
+		}
+		mcp.AddTool(s, tool, func(ctx context.Context, r *mcp.CallToolRequest, in struct {
 			Text string `json:"text"`
 		}) (*mcp.CallToolResult, map[string]any, error) {
 			return nil, map[string]any{"text": in.Text, "fixture": true}, nil
 		})
 		h := mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return s }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})
+		if spec.path == "/read" {
+			mux.Handle("/sample", h)
+		}
 		mux.Handle(spec.path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("Authorization") != "Bearer "+token {
 				http.Error(w, "unauthorized", 401)

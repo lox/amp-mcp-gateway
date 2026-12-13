@@ -60,7 +60,7 @@ func (m *Manager) Health(ctx context.Context, id string) Health {
 		case !connected:
 			return Health{Status: "Device offline", Detail: "The paired device is not connected, or is paused. Calls fail without reaching it until it reconnects."}
 		case h.Status == "":
-			return Health{Status: "Connected", Detail: "The paired device is connected. Test the connection to list its tools."}
+			return Health{Status: "Connected", Detail: "The paired device is online. Refresh tools to check for updates."}
 		}
 	}
 	if h.Status == "" {

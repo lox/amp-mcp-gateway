@@ -433,8 +433,11 @@ func (g *Gateway) registerConnections(mux *http.ServeMux) {
 func (g *Gateway) addPage(w http.ResponseWriter, r *http.Request, values map[string]string, message string, existingClientRequired bool) {
 	if values == nil {
 		values = map[string]string{"auth": "oauth"}
+		if g.cfg.DemoServer != "" {
+			values = map[string]string{"auth": "none", "url": g.cfg.DemoServer, "id": "sample"}
+		}
 	}
-	g.render(w, r, map[string]any{"AddConnection": true, "Values": values, "Error": message, "BaseURL": g.cfg.BaseURL, "ExistingOAuthClientRequired": existingClientRequired})
+	g.render(w, r, map[string]any{"AddConnection": true, "DemoServer": g.cfg.DemoServer, "JevAvailable": g.policyClient.Key != "", "Values": values, "Error": message, "BaseURL": g.cfg.BaseURL, "ExistingOAuthClientRequired": existingClientRequired})
 }
 
 func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request) {
@@ -460,9 +463,12 @@ func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request) {
 		fail("One of the fields is too long.")
 		return
 	}
-	if err := upstream.ValidatePublicURL(values["url"]); err != nil {
-		fail(err.Error())
-		return
+	sample := g.cfg.DemoServer != "" && values["url"] == g.cfg.DemoServer && values["auth"] == "none"
+	if !sample {
+		if err := upstream.ValidatePublicURL(values["url"]); err != nil {
+			fail(err.Error())
+			return
+		}
 	}
 	g.mu.RLock()
 	exists := g.cfg.idInUse(values["id"])
@@ -471,7 +477,7 @@ func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request) {
 		fail("That connection name is already in use.")
 		return
 	}
-	c := upstream.Connection{ID: values["id"], URL: values["url"], Account: values["account"], PublicOnly: true}
+	c := upstream.Connection{ID: values["id"], URL: values["url"], Account: values["account"], PublicOnly: !sample}
 	switch values["auth"] {
 	case "none":
 		c.NoAuth = true
@@ -505,6 +511,10 @@ func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request) {
 	g.mu.Unlock()
 	if err != nil {
 		fail(err.Error())
+		return
+	}
+	if c.OAuth == nil && r.PostForm.Has("review") {
+		g.reviewTools(w, r, c.ID, "", r.PostForm.Has("use_jev"))
 		return
 	}
 	http.Redirect(w, r, "/connections/"+c.ID+"/tools", http.StatusSeeOther)
@@ -639,6 +649,7 @@ func (g *Gateway) connectionView(id string) map[string]any {
 			}
 			if c.Relay != nil {
 				g.relayView(connection, c)
+				connection["HasTools"] = slices.ContainsFunc(g.cfg.Tools, func(t Tool) bool { return t.Connection == id })
 			}
 			if c.OAuth != nil {
 				connection["AuthURL"], connection["TokenURL"], connection["Scopes"] = c.OAuth.AuthURL, c.OAuth.TokenURL, strings.Join(c.OAuth.Scopes, " ")
@@ -733,6 +744,7 @@ func (g *Gateway) connectionRows(ctx context.Context) ([]connectionRow, error) {
 		if row.Disabled {
 			continue // Agents cannot use it, so its health needs no action.
 		}
+		row.Attention = row.Tools == 0
 		switch row.Health.Status {
 		case "Healthy", "Connected", "Not tested", "Updating credentials", "Refresh delayed":
 		case "Not connected":
@@ -773,12 +785,20 @@ func (g *Gateway) toolsPage(w http.ResponseWriter, r *http.Request, id string, t
 	connection := g.connectionView(id)
 	g.mu.RLock()
 	draft := g.drafts[ticket]
+	pending := draft.Default != g.cfg.defaultPolicy(id) || draft.Private != g.cfg.PrivateConnections[id] || len(draft.Changes)+len(draft.Removed) > 0
+	for _, tool := range tools {
+		if tool.Policy != g.tools[tool.ID].Policy {
+			pending = true
+		}
+	}
 	g.mu.RUnlock()
 	if connection == nil {
 		http.NotFound(w, nil)
 		return
 	}
-	connection["Health"] = g.upstream.Health(r.Context(), id)
+	health := g.upstream.Health(r.Context(), id)
+	connection["Health"] = health
+	connection["ReviewOAuth"] = connection["OAuth"] == true && (health.Status == "Not connected" || health.Status == "Reconnect required" || health.Status == "Refresh uncertain")
 	rows := []map[string]any{}
 	added, changed := 0, 0
 	for _, tool := range tools {
@@ -791,7 +811,11 @@ func (g *Gateway) toolsPage(w http.ResponseWriter, r *http.Request, id string, t
 		schema, _ := json.Marshal(tool.InputSchema)
 		rows = append(rows, map[string]any{"Tool": tool, "Schema": prettyJSON(schema), "Change": draft.Changes[tool.ID], "Suggestion": draft.Suggestions[tool.ID]})
 	}
-	g.render(w, r, map[string]any{"ToolReview": true, "Connection": connection, "Rows": rows, "Ticket": ticket, "Draft": draft, "JevAvailable": g.policyClient.Key != "", "Added": added, "Changed": changed, "Error": message, "Saved": saved})
+	g.render(w, r, map[string]any{
+		"ToolReview": true, "Connection": connection, "Rows": rows, "Ticket": ticket, "Draft": draft,
+		"JevAvailable": g.policyClient.Key != "", "Added": added, "Changed": changed, "Unchanged": len(tools) - added - changed,
+		"Refreshed": draft.Changes != nil, "Pending": pending, "Error": message, "Saved": saved,
+	})
 }
 
 func (g *Gateway) connectionTools(w http.ResponseWriter, r *http.Request) {
@@ -817,11 +841,14 @@ func (g *Gateway) discoverTools(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid form", 400)
 		return
 	}
-	id := r.PathValue("id")
-	previousTicket := r.PostForm.Get("ticket")
+	g.reviewTools(w, r, r.PathValue("id"), r.PostForm.Get("ticket"), !r.PostForm.Has("skip_jev"))
+}
+
+func (g *Gateway) reviewTools(w http.ResponseWriter, r *http.Request, id, previousTicket string, useJev bool) {
 	var previous toolDraft
 	g.mu.Lock()
 	revision := digest(g.catalogue())
+	previous.Private = g.cfg.PrivateConnections[id]
 	if previousTicket != "" {
 		var ok bool
 		previous, ok = g.drafts[previousTicket]
@@ -841,6 +868,9 @@ func (g *Gateway) discoverTools(w http.ResponseWriter, r *http.Request) {
 	}
 	g.mu.Unlock()
 	failed := func(message string) {
+		if r.URL.Path == "/connections" {
+			message = "Server added. " + message
+		}
 		g.toolsPage(w, r, id, previous.Tools, previousTicket, message, false)
 	}
 	discovered, err := g.upstream.ListTools(r.Context(), id)
@@ -923,7 +953,7 @@ func (g *Gateway) discoverTools(w http.ResponseWriter, r *http.Request) {
 	g.mu.Unlock()
 	// Classification is advisory and may be slow. Never hold the catalogue lock
 	// over a provider request, or publish its result without rechecking the snapshot.
-	draft.suggestPolicies(r.Context(), !r.PostForm.Has("skip_jev"), g.policyClient, previous.Tools)
+	draft.suggestPolicies(r.Context(), useJev, g.policyClient, previous.Tools)
 	// Keep explanations alongside preserved choices when refreshing an unsaved review.
 	for _, tool := range draft.Tools {
 		for _, old := range previous.Tools {

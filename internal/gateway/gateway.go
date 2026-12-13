@@ -49,8 +49,9 @@ type Config struct {
 	Settings
 	Database    string
 	AmpUserID   string
-	AccountPage bool `json:"-"`
-	Demo        bool `json:"-"`
+	AccountPage bool   `json:"-"`
+	Demo        bool   `json:"-"`
+	DemoServer  string `json:"-"`
 	Catalogue
 }
 

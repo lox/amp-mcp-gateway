@@ -48,7 +48,12 @@ On your machine, open `http://localhost:8080`. Sign in with **demo-only** and cl
 **Connect / reconnect OAuth** before submitting a notes request. The fake provider
 authorizes immediately. Nothing connects to a real account.
 
-The two loopback fixtures on port 8091 are `reference.echo` (allowed) and
+To try setup, open **Connections → Add MCP** and choose **Add and review tools**
+on the prefilled sample. To try an update, open **reference → Refresh tools**.
+Only `count_words` is new. **All tools** shows that `echo` keeps its saved access.
+Discard to repeat the preview. The orb demo disables external policy suggestions.
+
+The two preconfigured loopback tools on port 8091 are `reference.echo` (allowed) and
 `notes.create` (approval required). Both return the supplied text; the notes fixture
 does not maintain a separate notes database. Demo keys are generated once in
 `.local/demo-secrets.json`, mode 0600, and never printed by the helper client.
@@ -147,8 +152,9 @@ and approval rules for any local execution; a remote skill cannot grant it.
 ## Suggest approval policies with Jev
 
 Supply `TYPESAFE_API_KEY` to the gateway process to enable dashboard suggestions.
-In **Connections → Add MCP**, add the server and connect OAuth if needed, then
-open **Tools & permissions** and click **Refresh tools**. Jev automatically
+In **Connections → Add MCP**, opt in to Jev for **Add and review tools** or
+add the server without fetching. For OAuth, review the endpoints and connect first.
+On **Tools & permissions → Refresh tools**, Jev automatically
 classifies newly discovered tools and preselects suggested permissions. Click the
 info icon beside a permission for its explanation. Override any choice and click
 **Save changes** to apply the batch to the live catalogue. No CLI or config-file
@@ -191,7 +197,8 @@ After signing in, open **Connections → Add MCP**. As a public read-only exampl
 - MCP server URL: `https://mcp.deepwiki.com/mcp`
 - Authentication: **None — public server**
 
-Add the server, set the connection default to **Block**, then click **Refresh tools**.
+Choose **Add without fetching**, open **Thread access & default permission**,
+set the connection default to **Block**, then click **Refresh tools**.
 Choose **All tools**, and set `read_wiki_structure` to
 **Allow**. Other tools remain explicitly blocked. Save, then check discovery:
 
@@ -388,14 +395,16 @@ IP allowlisting and provider execution have not been validated.
 
 ### Defaults, exceptions and refreshes
 
-The suggested connection default is **Require approval**. The page starts with
-**Exceptions**. **Add exception** opens the full tool list; choose a permission
-for any tool you want to override. Searching from any view searches all tools in
-the connection. Clearing the query restores that view. Inherited permissions show
+The suggested connection default is **Require approval**. Saved permissions open
+on **All tools**. Refresh focuses on **New or changed** when there are definitions
+to review. Search and bulk selection there stay within those changes. Switch to
+**All tools** to include unchanged tools. **Exceptions** shows overrides, and
+searching there searches the whole connection. Inherited permissions show
 **Default: Require approval**, **Default: Allow** or **Default: Block**, reflecting
 the current draft default. Explicit exceptions keep their own permission.
 Select visible tools and click a bulk permission button. Edits are staged until
-**Save changes**. Filtering clears hidden selections. The remove button or the
+**Save changes**. Confirm any new or changed tools set to run without approval.
+Filtering clears hidden selections. The remove button in **Exceptions** or the
 **Default: …** option removes an exception; **Use default** does the same in bulk.
 Expand a tool to read its description and schema; names and read-only annotations
 never grant permissions.
