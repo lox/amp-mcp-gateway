@@ -51,9 +51,11 @@ for w in $(seq 0 $((workers-1))); do
       valid "$key" "$head" && continue
       rm -f "$run/findings/$key.json"
       t0=$(date +%s)
-      (cd "$run" && TRY_AGENT_WORK=$run/.work-$w "$src/scripts/try-agent.sh" "amp-review-bench:$tag" --set "$set" --pr "$i" -e AMP_API_KEY) >> "$run/w$w.log" 2>&1
+      (cd "$run" && TRY_AGENT_WORK=$run/.work-$w "$src/scripts/try-agent.sh" "amp-review-bench:$tag" --set "$set" --pr "$i" -e AMP_API_KEY) 2>&1 |
+        tee -a "$run/w$w.log" |
+        awk -v i="$i" '/^agent: retries transient=[012] repair=(true|false) success=(true|false)$/ {print "retries", i, $3, $4, $5}' >> "$run/timing.txt"
       # One line per attempt: PR index, exit code, seconds. scoreboard.py keeps the last.
-      echo "$i $? $(( $(date +%s) - t0 ))" >> "$run/timing.txt"
+      echo "$i ${PIPESTATUS[0]} $(( $(date +%s) - t0 ))" >> "$run/timing.txt"
       # The full set clones 187 repositories; keep only one at a time per worker.
       rm -rf "$run/.work-$w/repos"
     done <<< "$prs" ) &

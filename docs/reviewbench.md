@@ -25,8 +25,12 @@ docker build --platform linux/amd64 -f cmd/reviewbench-agent/Dockerfile -t amp-r
 scripts/try-agent.sh amp-review-bench --pr 0 -e AMP_API_KEY
 ```
 
-The key must belong to an account that may run `reviewbot-v1` threads. Threads
-are private and archived after each review.
+The key must belong to an account that may run `reviewbot-v1` threads. The agent
+keeps the thread private and archives it after the last attempt. It shares the
+gateway's limit of three calls in one thread under one deadline. It retries
+explicit transient failures after 5 then 20 seconds. If a completed answer fails
+validation and a call remains, it asks once for corrected JSON without another
+review. It never retries a truncated stream or accepts a different thread.
 
 To score locally, follow ReviewBench's
 [offline evaluation](https://github.com/review-bench/ReviewBench/blob/main/docs/OFFLINE_EVAL.md)
@@ -56,6 +60,13 @@ python3 -I docs/reviewbench/scoreboard.py snapshot && python3 -I docs/reviewbenc
 
 One round of 25 PRs has 35 high and 128 medium golden issues, so high-severity
 recall differences below about 15 points are noise.
+
+`run.sh` saves the agent's retry summary in `timing.txt` alongside each timed
+run. For example, `retries 7 transient=1 repair=true success=true` means PR
+index 7 needed one transient retry and one JSON resend before the agent wrote
+valid findings. Count `repair=true success=true` for successful repairs. A
+fresh container run adds a separate record. Older images and interrupted runs
+may have no summary, which is different from zero retries.
 
 `run.sh <tag> <workers> full` reviews all 219 PRs instead; add those runs to
 `FULL_RUNS`. One round of a production-priced model is roughly 9 times a 25-PR

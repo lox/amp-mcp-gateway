@@ -103,43 +103,54 @@ func (c CLI) command(ctx context.Context, key string, args ...string) (*exec.Cmd
 	return cmd, cleanup, nil
 }
 
-// Execute retries only explicit terminal transient errors in the same known
-// thread. A truncated stream or launch without a thread ID is never replayed.
-// A completed review whose answer is not valid review JSON is asked once, in
-// the same thread, to resend it.
 func (c CLI) Execute(ctx context.Context, key, mode string, j Job, onThread func(string) error, onUsage func(string, StreamUsage)) (string, error) {
-	thread, next, invalidAnswer, repaired := "", "", "", false
-	for attempt := 0; attempt < 3; attempt++ {
+	return ReviewWithRetries(ctx, prompt(j), func(a ReviewAttempt) (string, string, error) {
 		args := []string{}
-		text := prompt(j)
-		if thread != "" {
-			args = append(args, "threads", "continue", thread)
-			text = next
+		if a.Thread != "" {
+			args = append(args, "threads", "continue", a.Thread)
 		}
 		args = append(args, "--execute", "--stream-json", "--orb-execute", "--mode", mode, "--no-archive-after-execute", "--log-file", "/dev/null")
-		if thread == "" {
+		if a.Thread == "" {
 			args = append(args, "--project", j.Project, "--title", launchTitle(j, mode), "--visibility", j.Visibility, "--label", "reviewbot")
 		}
-		result, id, err := c.execute(ctx, key, mode, args, text, thread, onThread, onUsage)
-		if repaired && err != nil && ctx.Err() == nil {
+		return c.execute(ctx, key, mode, args, a.Prompt, a.Thread, onThread, onUsage)
+	})
+}
+
+// ReviewAttempt starts a review when Thread is empty, otherwise it continues it.
+type ReviewAttempt struct {
+	Thread, Prompt   string
+	TransientRetries int
+	Repair           bool
+}
+
+// ReviewWithRetries continues a known thread after a terminal transient error
+// or, once, to resend invalid JSON. Both runners validate the stream identity.
+func ReviewWithRetries(ctx context.Context, text string, run func(ReviewAttempt) (answer, id string, err error)) (string, error) {
+	a := ReviewAttempt{Prompt: text}
+	var invalidAnswer string
+	for attempt := 0; attempt < 3; attempt++ {
+		result, id, err := run(a)
+		if a.Repair && err != nil && ctx.Err() == nil {
 			// The review itself completed: a failed resend fails it as
 			// invalid JSON, as before, rather than leaving it unknown.
 			return invalidAnswer, nil
 		}
 		if err == nil {
 			_, invalid := ParseResult(result)
-			if invalid == nil || repaired || attempt == 2 {
+			if invalid == nil || a.Repair || attempt == 2 || id == "" {
 				return result, nil
 			}
-			repaired, thread, invalidAnswer = true, id, result
-			next = "Your final answer was not valid review JSON (" + invalid.Error() + "). Do not review again. Return only the final review JSON in the required schema, with no other text."
+			a.Repair, a.Thread, invalidAnswer = true, id, result
+			a.Prompt = "Your final answer was not valid review JSON (" + invalid.Error() + "). Do not review again. Return only the final review JSON in the required schema, with no other text."
 			continue
 		}
 		if !errors.Is(err, errTransient) || id == "" || attempt == 2 {
 			return "", err
 		}
-		thread = id
-		next = "Complete the review if necessary, then return only final review JSON in the required schema."
+		a.TransientRetries++
+		a.Thread = id
+		a.Prompt = "Complete the review if necessary, then return only final review JSON in the required schema."
 		if err := sleep(ctx, []time.Duration{5 * time.Second, 20 * time.Second}[attempt]); err != nil {
 			return "", err
 		}
@@ -233,12 +244,7 @@ func (c CLI) execute(ctx context.Context, key, mode string, args []string, promp
 				result = message.Result
 				outcome = nil
 			} else {
-				outcome = errors.New("Amp review failed; inspect the linked thread")
-				if regexp.MustCompile(`(?i)user cancel(?:l)?ed|cancel(?:l)?ed by (?:the )?user`).MatchString(message.Error) {
-					outcome = errCancelled
-				} else if regexp.MustCompile(`(?i)websocket closed|HTTP (408|429|5\d\d)|overload|temporar(?:y|ily) unavailable`).MatchString(message.Error) {
-					outcome = errTransient
-				}
+				outcome = TerminalError(message.Error)
 			}
 		}
 		if finished {
@@ -262,6 +268,20 @@ func (c CLI) execute(ctx context.Context, key, mode string, args []string, promp
 	}
 	return result, thread, outcome
 }
+
+// TerminalError classifies a failed Amp result without exposing provider text.
+func TerminalError(message string) error {
+	if regexp.MustCompile(`(?i)user cancel(?:l)?ed|cancel(?:l)?ed by (?:the )?user`).MatchString(message) {
+		return errCancelled
+	}
+	if regexp.MustCompile(`(?i)websocket closed|HTTP (408|429|5\d\d)|overload|temporar(?:y|ily) unavailable`).MatchString(message) {
+		return errTransient
+	}
+	return errors.New("Amp review failed; inspect the linked thread")
+}
+
+// ValidThreadID reports whether id identifies an Amp thread.
+func ValidThreadID(id string) bool { return threadPattern.MatchString(id) }
 
 type boundedBuffer struct {
 	bytes.Buffer
