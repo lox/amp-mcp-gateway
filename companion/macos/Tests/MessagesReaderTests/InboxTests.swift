@@ -10,7 +10,7 @@ func inbox() async throws {
         ALTER TABLE message ADD COLUMN item_type INTEGER DEFAULT 0;
         UPDATE message SET associated_message_type=2001 WHERE ROWID=8;
         UPDATE message SET item_type=1 WHERE ROWID=7;
-        UPDATE message SET attributedBody=x'01' WHERE ROWID=5;
+        UPDATE message SET attributedBody=x'01' WHERE ROWID IN (5,6);
         """)
     let tools = MessagesTools(store: store)
     func ids(_ name: String, _ args: [String: Value] = [:]) async throws -> [Int64] {
@@ -21,6 +21,7 @@ func inbox() async throws {
     }
     #expect(try await ids("messages_unread") == [4])
     #expect(try await ids("messages_unanswered") == [6, 3])
+    #expect(try await ids("messages_read_chat", ["chat_id": 3]) == [7, 8])
     #expect(try await ids("messages_search", ["person": "blake@example.com", "since": "2026-01-01T00:10:00Z", "before": "2026-01-01T00:20:00Z"]) == [4])
     #expect(try await ids("messages_unanswered", ["before": "2026-01-01T00:11:00Z"]) == [3])
     #expect(await tools.call("messages_search", arguments: ["query": "cake", "since": "yesterday"]).isError)

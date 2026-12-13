@@ -78,6 +78,7 @@ func commitment() async throws {
     #expect(try await call("reminders_list", ["query": "cake"]) == "[\(saved)]")
     #expect(try await call("reminders_list", ["query": "bread"]) == "[]")
     let matches = try await call("notes_search", ["query": "cake"])
+    #expect(matches.contains("\"incomplete\":false"))
     #expect(matches.contains("n1"))
     #expect(!matches.contains("locked"))
     try await call("notes_get", ["id": "locked"], error: true)

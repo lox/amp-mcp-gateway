@@ -92,7 +92,8 @@ newest 200,000 rows, so older matches can be missing.
   Messages badge differ. Missing `is_read` produces an error.
 - `messages_unanswered` returns the last ordinary message per chat if incoming,
   even if read. A later outgoing message counts even outside the filters. Both
-  inboxes ignore recognized reactions and system events. This heuristic can't
+  inboxes ignore recognized reactions and system events and show an empty `text`
+  when the message archive can't be decoded. This heuristic can't
   tell whether a reply is expected, especially in groups or threaded replies.
 
 Search and chat reads return the original `sender_handle` (which can be a phone
@@ -139,6 +140,7 @@ Open Notes and choose **Notes: check or allow access…** locally. Only Notes
 receives Apple events. Tool calls cannot prompt. `notes_search` scans titles and
 plain text in the first 250 notes in app order and returns up to 20 IDs and titles.
 It skips notes removed during sync and stops starting new reads after 30 seconds.
+`incomplete: true` means a limit stopped the search; `matches` keeps the hits so far.
 `notes_get` reads up to 32,000 plain-text characters by ID. Both exclude password-
 protected notes, even when unlocked. No edits, formatting or attachments.
 Manage grants under **Privacy & Security › Automation** and **Reminders**.

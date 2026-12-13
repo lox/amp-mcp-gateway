@@ -63,22 +63,28 @@ public struct PersonalTools: ToolProvider {
                 return try json(await reminders.create(title: title, due: due))
             case "notes_search":
                 guard arguments.count == 1, let query = field("query", max: 200) else { return error("Supply a search query.") }
-                var results: [[String: String]] = []
+                struct Search: Encodable {
+                    var matches: [[String: String]] = []
+                    var incomplete = false
+                }
+                var results = Search()
                 // Leave room for the last note's three bounded Apple events
                 // before the gateway's 45-second deadline. Check protection by
                 // ID rather than joining separate lists that can reorder on sync.
                 let deadline = ContinuousClock.now + .seconds(30)
-                for id in try notes.ids().prefix(250) {
+                for (index, id) in try notes.ids().enumerated() {
                     try Task.checkCancellation()
-                    guard ContinuousClock.now < deadline else { return error("Notes search timed out before finishing.") }
+                    guard index < 250, results.matches.count < 20, ContinuousClock.now < deadline else {
+                        results.incomplete = true
+                        break
+                    }
                     let note: Note
                     do {
                         if try notes.isProtected(id) { continue }
                         note = try notes.read(id)
                     } catch AccessError.missingNote { continue }
                     if note.title.localizedStandardContains(query) || note.text.localizedStandardContains(query) {
-                        results.append(["id": id, "title": String(note.title.prefix(500))])
-                        if results.count == 20 { break }
+                        results.matches.append(["id": id, "title": String(note.title.prefix(500))])
                     }
                 }
                 return try json(results)

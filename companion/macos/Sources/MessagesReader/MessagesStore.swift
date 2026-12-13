@@ -177,7 +177,8 @@ public struct MessagesStore: Sendable {
                 if inbox == .unanswered, !seen.insert(chat).inserted || stored.fromMe { return true }
                 if inbox == .unread, stored.unread != true || seen.contains(chat) { return true }
             }
-            guard stored.hasAttachments || !stored.text.isEmpty, filter.matches(stored, names: names) else { return true }
+            if inbox == .all, !stored.hasAttachments, stored.text.isEmpty { return true }
+            guard filter.matches(stored, names: names) else { return true }
             if inbox == .unread, let chat = stored.chatID { seen.insert(chat) }
             result.append(message(stored))
             return result.count < limit
