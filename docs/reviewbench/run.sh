@@ -59,12 +59,12 @@ for w in $(seq 0 $((workers-1))); do
         tee -a "$log" |
         awk -v i="$i" '/^agent: retries transient=[012] repair=(true|false) success=(true|false)$/ {print "retries", i, $3, $4, $5}' >> "$run/timing.txt"
       status=("${PIPESTATUS[@]}")
-      if (( status[1] || status[2] )); then
+      # A resume must not reuse findings whose logs or timing were lost.
+      if (( status[1] || status[2] )) || ! echo "$i ${status[0]} $(( $(date +%s) - t0 ))" >> "$run/timing.txt"; then
+        rm -f "$run/findings/$key.json"
         echo "could not record worker $w logs for PR $i; not judging" >&2
         exit 1
       fi
-      # One line per attempt: PR index, exit code, seconds. scoreboard.py keeps the last.
-      echo "$i ${status[0]} $(( $(date +%s) - t0 ))" >> "$run/timing.txt" || exit 1
       # The full set clones 187 repositories; keep only one at a time per worker.
       rm -rf "$run/.work-$w/repos"
     done <<< "$prs" ) &
