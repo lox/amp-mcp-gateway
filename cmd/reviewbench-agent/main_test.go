@@ -27,13 +27,17 @@ func TestReviewContinuation(t *testing.T) {
 			t.Setenv("SCENARIO", tc.name)
 			t.Setenv("CALLS", filepath.Join(dir, "calls"))
 			t.Setenv("AMP_API_KEY", "fixture")
+			t.Setenv("HTTPS_PROXY", "http://proxy.invalid:8080")
 			script := `#!/bin/sh
 set -eu
 id=T-00000000-0000-0000-0000-000000000123
 other=T-00000000-0000-0000-0000-000000000456
 case "$*" in
   'threads export '*) echo '{"meta":{"threadAgent":{"pluginAgentModeKey":"reviewbot-v1"}}}'; exit;;
-  'threads archive '*) exit 0;;
+  'threads archive '*)
+    while [ "$1" != --settings-file ]; do shift; done
+    grep -Fq '"amp.proxy":"http://proxy.invalid:8080"' "$2"
+    touch "$CALLS.archived"; exit;;
 esac
 echo "$*" >> "$CALLS"
 prompt=$(cat)
@@ -66,6 +70,9 @@ echo '{"type":"result","is_error":true,"error":"User cancelled"}'
 				t.Fatal(err)
 			}
 			err := run()
+			if _, err := os.Stat(os.Getenv("CALLS") + ".archived"); err != nil {
+				t.Fatal("thread was not archived using the benchmark proxy")
+			}
 			calls, _ := os.ReadFile(os.Getenv("CALLS"))
 			_, stat := os.Stat(os.Getenv("RB_OUT"))
 			if (err == nil) != tc.ok || (stat == nil) != tc.ok || strings.Count(string(calls), "\n") != tc.calls {

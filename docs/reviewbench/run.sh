@@ -42,8 +42,12 @@ valid() {
 }
 
 start=$(date +%s)
+pids=()
 for w in $(seq 0 $((workers-1))); do
   ( set +e
+    log="$run/w$w.log"
+    : >> "$log" || exit 1
+    : >> "$run/timing.txt" || exit 1
     i=-1
     while read -r key head; do
       i=$((i+1))
@@ -52,15 +56,23 @@ for w in $(seq 0 $((workers-1))); do
       rm -f "$run/findings/$key.json"
       t0=$(date +%s)
       (cd "$run" && TRY_AGENT_WORK=$run/.work-$w "$src/scripts/try-agent.sh" "amp-review-bench:$tag" --set "$set" --pr "$i" -e AMP_API_KEY) 2>&1 |
-        tee -a "$run/w$w.log" |
+        tee -a "$log" |
         awk -v i="$i" '/^agent: retries transient=[012] repair=(true|false) success=(true|false)$/ {print "retries", i, $3, $4, $5}' >> "$run/timing.txt"
+      status=("${PIPESTATUS[@]}")
+      if (( status[1] || status[2] )); then
+        echo "could not record worker $w logs for PR $i; not judging" >&2
+        exit 1
+      fi
       # One line per attempt: PR index, exit code, seconds. scoreboard.py keeps the last.
-      echo "$i ${PIPESTATUS[0]} $(( $(date +%s) - t0 ))" >> "$run/timing.txt"
+      echo "$i ${status[0]} $(( $(date +%s) - t0 ))" >> "$run/timing.txt" || exit 1
       # The full set clones 187 repositories; keep only one at a time per worker.
       rm -rf "$run/.work-$w/repos"
     done <<< "$prs" ) &
+  pids+=("$!")
 done
-wait
+failed=0
+for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+if (( failed )); then exit 1; fi
 echo "reviews done in $(( $(date +%s) - start ))s" >> "$run/timing.txt"
 
 # Judge only a complete run: the judge scores whatever findings exist, so a

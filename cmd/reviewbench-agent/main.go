@@ -72,11 +72,25 @@ func run() (err error) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	home, err := os.MkdirTemp("", "amp-home-*")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(home)
+	settings := map[string]any{"amp.dangerouslyAllowAll": true}
+	if proxy := cmp(env("HTTPS_PROXY"), env("https_proxy")); proxy != "" {
+		settings["amp.proxy"] = proxy
+	}
+	settingsFile := filepath.Join(home, "settings.json")
+	config, _ := json.Marshal(settings)
+	if err := os.WriteFile(settingsFile, config, 0o600); err != nil {
+		return err
+	}
 	var thread string
 	var last reviews.ReviewAttempt
 	out, err := reviews.ReviewWithRetries(ctx, text, func(a reviews.ReviewAttempt) (string, string, error) {
 		last = a
-		result, id, err := execute(ctx, repo, a.Prompt, a.Thread)
+		result, id, err := execute(ctx, repo, settingsFile, a)
 		if thread == "" {
 			thread = id
 		}
@@ -84,12 +98,15 @@ func run() (err error) {
 	})
 	defer func() {
 		fmt.Fprintf(os.Stderr, "agent: retries transient=%d repair=%t success=%t\n", last.TransientRetries, last.Repair, err == nil)
-	}()
-	if thread != "" {
-		if err := (reviews.CLI{}).Archive(context.WithoutCancel(ctx), env("AMP_API_KEY"), thread); err != nil {
+		if thread == "" {
+			return
+		}
+		archiveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+		defer stop()
+		if err := exec.CommandContext(archiveCtx, "amp", "threads", "archive", thread, "--settings-file", settingsFile, "--log-file", "/dev/null").Run(); err != nil {
 			fmt.Fprintln(os.Stderr, "agent: could not archive review thread")
 		}
-	}
+	}()
 	if err != nil {
 		return err
 	}
@@ -121,25 +138,11 @@ const shutdownGrace = 10 * time.Second
 
 // execute runs the Amp CLI locally in the checkout: the benchmark container is
 // the sandbox, and it has no GitHub access an orb could clone from.
-func execute(ctx context.Context, repo, prompt, expected string) (string, string, error) {
-	home, err := os.MkdirTemp("", "amp-home-*")
-	if err != nil {
-		return "", "", err
-	}
-	defer os.RemoveAll(home)
-	settings := map[string]any{"amp.dangerouslyAllowAll": true}
-	if proxy := cmp(os.Getenv("HTTPS_PROXY"), os.Getenv("https_proxy")); proxy != "" {
-		settings["amp.proxy"] = proxy
-	}
-	settingsFile := filepath.Join(home, "settings.json")
-	b, _ := json.Marshal(settings)
-	if err := os.WriteFile(settingsFile, b, 0o600); err != nil {
-		return "", "", err
-	}
+func execute(ctx context.Context, repo, settingsFile string, a reviews.ReviewAttempt) (string, string, error) {
 	// The image installs the pinned mode plugin in /root/.config/amp/plugins.
 	var args []string
-	if expected != "" {
-		args = append(args, "threads", "continue", expected)
+	if a.Thread != "" {
+		args = append(args, "threads", "continue", a.Thread)
 	}
 	args = append(args, "--execute", "--stream-json", "--mode", mode, "--visibility", "private", "--no-archive-after-execute",
 		"--settings-file", settingsFile, "--log-file", cmp(os.Getenv("RB_AMP_LOG_FILE"), "/dev/null"), "--no-ide", "--plugin-ready-timeout", "30")
@@ -150,7 +153,7 @@ func execute(ctx context.Context, repo, prompt, expected string) (string, string
 	cmd.WaitDelay = 10 * time.Second
 	cmd.Dir = repo
 	cmd.Env = append(os.Environ(), "NO_COLOR=1")
-	cmd.Stdin = strings.NewReader(prompt)
+	cmd.Stdin = strings.NewReader(a.Prompt)
 	// Keep provider diagnostics out of the worker's retry and usage records.
 	cmd.Stderr = io.Discard
 	stdout, err := cmd.StdoutPipe()
@@ -186,7 +189,7 @@ func execute(ctx context.Context, repo, prompt, expected string) (string, string
 		}
 		switch {
 		case m.Type == "system" && m.Subtype == "init":
-			if thread != "" || !reviews.ValidThreadID(m.SessionID) || expected != "" && expected != m.SessionID {
+			if thread != "" || !reviews.ValidThreadID(m.SessionID) || a.Thread != "" && a.Thread != m.SessionID {
 				_ = cmd.Process.Kill()
 				_ = cmd.Wait()
 				return "", thread, errors.New("unexpected Amp thread")
@@ -194,13 +197,15 @@ func execute(ctx context.Context, repo, prompt, expected string) (string, string
 			thread = m.SessionID
 			// Locally executed plugin modes report their base mode here
 			// ("medium"), so check the plugin mode the thread recorded.
-			got, err := threadMode(ctx, m.SessionID)
+			got, err := threadMode(ctx, m.SessionID, settingsFile)
 			fmt.Fprintf(os.Stderr, "agent: thread %s mode=%s\n", m.SessionID, got)
 			if err != nil || got != mode {
 				_ = cmd.Process.Kill()
 				_ = cmd.Wait()
 				return "", thread, fmt.Errorf("Amp mode mismatch: got %q, want %s: %v", got, mode, err)
 			}
+		case m.Type == "result" && ctx.Err() != nil:
+			outcome = ctx.Err()
 		case m.Type == "result" && (thread == "" || m.SessionID != thread):
 			outcome = errors.New("unverified Amp result thread")
 		case m.Type == "result" && m.IsError:
@@ -228,20 +233,19 @@ func execute(ctx context.Context, repo, prompt, expected string) (string, string
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "agent: Amp CLI after result: %v\n", err)
 		}
-	}
-	if ctx.Err() != nil {
+	} else if ctx.Err() != nil {
 		return "", thread, ctx.Err()
 	}
 	return result, thread, outcome
 }
 
 // threadMode reads the plugin agent mode Amp recorded for the thread.
-func threadMode(ctx context.Context, thread string) (string, error) {
+func threadMode(ctx context.Context, thread, settingsFile string) (string, error) {
 	var err error
 	for attempt := 0; attempt < 5; attempt++ {
 		var out []byte
 		exportCtx, cancel := context.WithTimeout(ctx, 30*time.Second) // An export can hang; never block the stream reader.
-		out, err = exec.CommandContext(exportCtx, "amp", "threads", "export", thread, "--log-file", "/dev/null").Output()
+		out, err = exec.CommandContext(exportCtx, "amp", "threads", "export", thread, "--settings-file", settingsFile, "--log-file", "/dev/null").Output()
 		cancel()
 		if err == nil {
 			var t struct {
