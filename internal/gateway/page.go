@@ -127,23 +127,17 @@ document.getElementById('secret-form').addEventListener('submit', event => {
 <div class="actions"><form method="post" action="/integration-proposals/{{.Ticket}}/install"><button class="primary">{{if .IntegrationDraft.Replace}}Replace integration{{else}}Install integration{{end}}</button></form><form method="post" action="/integration-proposals/{{.Ticket}}/discard"><button>Discard proposal</button></form></div></div>
 {{else if .AddConnection}}
 <div class="setup"><a href="/connections">← Connections</a>
-{{if not .Settings}}
 <h1>Add MCP server</h1>
-<p class="sub">Check the server, review its settings, then choose which tools agents can use.</p>
-{{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+<p class="sub">Paste a URL to check the server automatically. Review its settings, then choose tools.</p>
 <form method="post" action="/connections/detect" id="detect"><div class="card">
-<div class="field"><label for="connection-url">MCP server URL</label><input id="connection-url" type="url" name="url" value="{{.Values.url}}" placeholder="https://mcp.example.com/mcp" maxlength="2048" required><small>Use a public HTTPS endpoint for Streamable HTTP. Leave credentials out of the URL.</small></div>
-<div class="actions"><button class="primary">Detect settings</button></div></div></form>
-{{if .DemoServer}}<p class="help">Demo only. Use a disposable server, never a real account.</p><form method="post" action="/connections/detect" class="actions"><button name="url" value="{{.DemoServer}}">Try public sample</button>{{with .DemoOAuth}}<button name="url" value="{{.URL}}">Try OAuth sample</button>{{end}}</form>{{end}}
-<script>
-const detect = document.getElementById('detect');
-detect.addEventListener('submit', () => { detect.querySelector('button').textContent = 'Checking server…'; });
-window.addEventListener('pageshow', () => { detect.querySelector('button').textContent = 'Detect settings'; });
-</script>
-{{else}}
-<h1>Review settings</h1>
-<form method="post" action="/connections/detect" class="actions"><input type="hidden" name="url" value="{{.Values.url}}"><span class="endpoint">{{.Values.url}}</span><button name="edit">Edit URL</button></form>
+<div class="field"><label for="connection-url">MCP server URL</label><input id="connection-url" type="url" name="url" value="{{.Values.url}}" placeholder="https://mcp.example.com/mcp" maxlength="2048" required {{if .Settings}}readonly{{end}}><small>Use a public HTTPS endpoint for Streamable HTTP. Leave credentials out of the URL.</small></div>
+<noscript><button class="primary" {{if .Settings}}name="edit"{{end}}>{{if .Settings}}Edit URL{{else}}Detect settings{{end}}</button></noscript>
+<div role="status" id="detect-status"></div>
+</div></form>
+{{if .DemoServer}}<p class="help">Demo only. Use a disposable server, never a real account.</p><form id="samples" {{if .Settings}}hidden{{end}} method="post" action="/connections/detect" class="actions"><button name="url" value="{{.DemoServer}}">Try public sample</button>{{with .DemoOAuth}}<button name="url" value="{{.URL}}">Try OAuth sample</button>{{end}}</form>{{end}}
+<div id="detected-settings">
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
+{{if .Settings}}
 <form method="post" action="/connections" autocomplete="off"><input type="hidden" name="url" value="{{.Values.url}}"><div class="card">
 <div class="field"><label for="connection-id">Connection name</label><input id="connection-id" name="id" value="{{.Values.id}}" pattern="[a-zA-Z0-9_\-]{1,60}" maxlength="60" required><small>Used in tool IDs and the OAuth callback. Use letters, numbers, dashes or underscores.</small></div>
 <details {{if .Values.account}}open{{end}}><summary>Account label (optional)</summary>
@@ -155,18 +149,71 @@ window.addEventListener('pageshow', () => { detect.querySelector('button').textC
 <div class="oauth-fields"><p class="help">The gateway will try to register a client. You’ll review the endpoints and scopes next.</p><details {{if .ExistingOAuthClientRequired}}open{{end}}><summary>Use an existing OAuth client</summary><div class="field"><label for="client-id">Client ID</label><input id="client-id" name="client_id" value="{{.Values.client_id}}" maxlength="1024"></div><div class="field"><label for="client-secret">Client secret <small>(if required)</small></label><input id="client-secret" name="client_secret" type="password" autocomplete="new-password"></div><p class="help endpoint">Register this callback with the provider:<br><code>{{.BaseURL}}/connections/{{if .Values.id}}{{.Values.id}}{{else}}CONNECTION-NAME{{end}}/callback</code></p></details></div>{{end}}
 {{if .JevAvailable}}<label class="direct-review"><input type="checkbox" name="use_jev"> Send tool names, descriptions and schemas to TypeSafe for Jev suggestions on first review</label>{{end}}
 </div><p class="note">Tools stay off until you save permissions. Adding a connection cancels queued requests. Wait for running calls to finish.</p>
-<div class="actions"><button class="primary direct-review" name="review">Add and review tools</button><button class="primary oauth-fields">Add and review OAuth</button><button class="direct-review">Add without fetching</button><a class="button" href="/connections">Cancel</a></div></form>
+<div class="actions"><button class="primary" name="review">Continue</button><button class="direct-review">Add without fetching</button><a class="button" href="/connections">Cancel</a></div></form>
+{{end}}</div>
 <script>
 (() => {
- const name = document.getElementById('connection-id');
- const callback = name.form.querySelector('.oauth-fields code');
- if (!callback) return;
- name.addEventListener('input', () => {
-  callback.textContent = {{.BaseURL}} + '/connections/' + (name.value || 'CONNECTION-NAME') + '/callback';
+ const form = document.getElementById('detect');
+ const url = form.elements.url;
+ const status = document.getElementById('detect-status');
+ const settings = document.getElementById('detected-settings');
+ const samples = document.getElementById('samples');
+ url.readOnly = false;
+ let timer, request;
+ async function check() {
+  const endpoint = url.validity.valid && new URL(url.value);
+  if (!endpoint || !(endpoint.hostname.includes('.') || endpoint.hostname.startsWith('['))) {
+   status.textContent = 'Enter a complete server URL, including https://';
+   return;
+  }
+  if (endpoint.username || endpoint.password || endpoint.hash) {
+   status.textContent = 'Remove credentials and fragments from the server URL.';
+   return;
+  }
+  const controller = new AbortController();
+  request = controller;
+  status.textContent = 'Checking server…';
+  try {
+   const response = await fetch(form.action, {method: 'POST', body: new URLSearchParams(new FormData(form)), signal: controller.signal});
+   const page = new DOMParser().parseFromString(await response.text(), 'text/html');
+   if (controller.signal.aborted) return;
+   const result = page.getElementById('detected-settings');
+   if (!result) throw new Error('No settings');
+   settings.replaceChildren(...result.childNodes);
+   status.textContent = '';
+  } catch {
+   if (!controller.signal.aborted) status.textContent = 'Couldn’t reach the gateway. Press Enter to retry or reload to sign in.';
+  }
+ }
+ function changed(immediate) {
+  clearTimeout(timer);
+  request?.abort();
+  settings.replaceChildren();
+  status.textContent = '';
+  if (samples) samples.hidden = !!url.value;
+  if (!url.value) return;
+  if (immediate) check();
+  else timer = setTimeout(check, 600);
+ }
+ url.addEventListener('input', event => changed(event.inputType === 'insertFromPaste'));
+ form.addEventListener('submit', event => {
+  event.preventDefault();
+  if (!settings.querySelector('form')) changed(true);
+ });
+ samples?.addEventListener('submit', event => {
+  event.preventDefault();
+  url.value = event.submitter.value;
+  changed(true);
+ });
+ settings.addEventListener('input', event => {
+  const callback = settings.querySelector('.oauth-fields code');
+  if (event.target.id === 'connection-id' && callback) {
+   callback.textContent = {{.BaseURL}} + '/connections/' + (event.target.value || 'CONNECTION-NAME') + '/callback';
+  }
  });
 })();
 </script>
-{{end}}</div>
+</div>
 {{else if .PolicyProposal}}
 <div class="permissions"><a href="/connections">← Connections</a><h1>Review policy proposal</h1>
 <p class="note">An agent proposed these changes. Nothing has been applied. Only you can apply or discard this entire batch. Tool names are not safety classifications.</p>

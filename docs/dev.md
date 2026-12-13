@@ -48,8 +48,8 @@ On your machine, open `http://localhost:8080`. Sign in with **demo-only** and cl
 **Connect / reconnect OAuth** before submitting a notes request. The fake provider
 authorizes immediately. Nothing connects to a real account.
 
-In **Connections → Add MCP**, choose **Try public sample → Add and review tools**
-or **Try OAuth sample → Add and review OAuth**. For OAuth, confirm the endpoints,
+In **Connections → Add MCP**, choose **Try public sample** or **Try OAuth sample**,
+review the settings and click **Continue**. For OAuth, confirm the endpoints,
 click **Connect OAuth**, then **Choose tools**. Both samples use fixed demo settings.
 To try an update, open **reference → Refresh tools**.
 Only `count_words` is new. **All tools** shows that `echo` keeps its saved access.
@@ -154,7 +154,7 @@ and approval rules for any local execution; a remote skill cannot grant it.
 ## Suggest approval policies with Jev
 
 Supply `TYPESAFE_API_KEY` to the gateway process to enable dashboard suggestions.
-In **Connections → Add MCP**, opt in to Jev for **Add and review tools** or
+In **Connections → Add MCP**, opt in to Jev before clicking **Continue** or
 add the server without fetching. For OAuth, review the endpoints and connect first.
 On **Tools & permissions → Refresh tools**, Jev automatically
 classifies newly discovered tools and preselects suggested permissions. Click the
@@ -194,7 +194,7 @@ operation invalidation. Jev is never called during tool execution.
 ## Connect a remote MCP
 
 After signing in, open **Connections → Add MCP** and paste the server URL.
-Click **Detect settings**. The gateway tries to list tools anonymously and checks
+The gateway automatically tries to list tools anonymously and checks
 OAuth metadata if challenged. It doesn't call tools, register a client or save a
 connection at this step. Review the suggested authentication method or choose one
 manually if detection fails. You can edit the name suggested from the hostname
