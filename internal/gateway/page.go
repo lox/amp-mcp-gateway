@@ -248,8 +248,7 @@ document.getElementById('secret-form').addEventListener('submit', event => {
 <dl><dt>Requested access</dt><dd>{{if .Scopes}}<strong>{{.Scopes}}</strong>{{else}}No scopes specified{{end}}</dd>
 <dt>Sign-in URL</dt><dd>{{.AuthURL}}</dd>
 <dt>Token URL</dt><dd>{{.TokenURL}}</dd></dl>
-<label class="confirm-access"><input type="checkbox" name="reviewed_endpoints" value="true" required> I trust both URLs for this provider.</label>
-<div class="actions"><button class="primary">Sign in</button><a class="button" href="/connections">Finish later</a></div></form>
+<div class="actions"><button class="primary" name="reviewed_endpoints" value="true">Sign in</button><a class="button" href="/connections">Finish later</a></div></form>
 {{else}}
 <h1 class="endpoint">Choose tools for {{.ID}}</h1>
 <p class="sub">You’re signed in. Agents have no access until you save permissions.</p>

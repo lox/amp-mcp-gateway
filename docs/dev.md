@@ -49,8 +49,8 @@ On your machine, open `http://localhost:8080`. Sign in with **demo-only** and cl
 authorizes immediately. Nothing connects to a real account.
 
 In **Connections → Add MCP**, choose **Try public sample** or **Try OAuth sample**,
-review the settings and click **Continue**. For OAuth, confirm the endpoints,
-click **Sign in**, then **Choose tools**. Both samples use fixed demo settings.
+review the settings and click **Continue**. For OAuth, click **Sign in**, then
+**Choose tools**. Both samples use fixed demo settings.
 To try an update, open **reference → Refresh tools**.
 Only `count_words` is new. **All tools** shows that `echo` keeps its saved access.
 Discard to repeat the preview. The orb demo disables external policy suggestions.
@@ -218,8 +218,8 @@ For private providers, choose **Bearer token** or **OAuth**. OAuth discovers the
 provider's metadata and tries dynamic client registration. If registration is
 unavailable, expand **Use an existing OAuth client** and supply its client ID and,
 if required, secret. Register the callback shown in the form with that provider.
-Review the requested access and confirm that both the sign-in and token URLs
-belong to the provider. Click **Sign in**, then **Choose tools** to preview and
+Review the requested access, sign-in URL and token URL. Click **Sign in** to
+accept those destinations, then **Choose tools** to preview and
 save permissions. **Finish later** leaves the connection without tool access.
 To reconnect an existing account, use **Reconnect OAuth** in **Settings**.
 **Test connection**, beside reconnect,
