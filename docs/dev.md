@@ -191,7 +191,10 @@ operation invalidation. Jev is never called during tool execution.
 
 ## Connect a remote MCP
 
-After signing in, open **Connections → Add MCP**. As a public read-only example:
+After signing in, open **Connections → Add MCP** and paste the server URL.
+The browser suggests a name from the hostname, adding a suffix if needed. Expand
+**Connection name** to override the tool prefix or add an account label for approval
+requests. The name also sets the OAuth callback. As a public read-only example:
 
 - Connection name: `public-docs`
 - MCP server URL: `https://mcp.deepwiki.com/mcp`

@@ -131,15 +131,50 @@ document.getElementById('secret-form').addEventListener('submit', event => {
 {{if .DemoServer}}<p class="note">Try the prefilled sample server. It has two disposable tools and needs no credentials.</p>{{end}}
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 <form method="post" action="/connections" autocomplete="off"><div class="card">
-<div class="field"><label for="connection-id">Connection name</label><input id="connection-id" name="id" value="{{.Values.id}}" placeholder="github" pattern="[a-zA-Z0-9_-]{1,60}" maxlength="60" required><small>Used in tool IDs, such as github.create_issue. Letters, numbers, dashes and underscores.</small></div>
 <div class="field"><label for="connection-url">MCP server URL</label><input id="connection-url" type="url" name="url" value="{{.Values.url}}" placeholder="https://mcp.example.com/mcp" maxlength="2048" required><small>Streamable HTTP over public HTTPS{{if .DemoServer}} or the sample server{{end}}.</small></div>
-<div class="field"><label for="connection-account">Account label <small>(optional)</small></label><input id="connection-account" name="account" value="{{.Values.account}}" maxlength="200" placeholder="Personal account"><small>A label for approval pages, not a verified account identity.</small></div>
+<details id="connection-naming" open><summary>Connection name: <strong class="endpoint" id="name-preview">{{or .Values.id "Automatic"}}</strong></summary>
+<div class="field"><label for="connection-id">Connection name</label><input id="connection-id" name="id" value="{{.Values.id}}" pattern="[a-zA-Z0-9_\-]{1,60}" maxlength="60" required><small>Used in tool IDs and the OAuth callback. Use letters, numbers, dashes or underscores.</small></div>
+<div class="field"><label for="connection-account">Account label <small>(optional)</small></label><input id="connection-account" name="account" value="{{.Values.account}}" maxlength="200" placeholder="Work account"><small>Helps distinguish accounts on approval requests. This label isn’t verified.</small></div></details>
 <div class="field"><label for="connection-auth">Authentication</label><select id="connection-auth" name="auth"><option value="oauth" {{if eq .Values.auth "oauth"}}selected{{end}}>OAuth — sign in with the provider</option><option value="bearer" {{if eq .Values.auth "bearer"}}selected{{end}}>Bearer token</option><option value="none" {{if eq .Values.auth "none"}}selected{{end}}>None — public server</option></select></div>
 <div class="bearer-fields field"><label for="connection-token">Bearer token</label><input id="connection-token" name="token" type="password" autocomplete="new-password"><small>Stored encrypted. Never shown again.</small></div>
 <div class="oauth-fields"><p class="help">We discover OAuth settings and try to register a client. You’ll review both OAuth endpoints and the requested scopes before signing in.</p><details {{if .ExistingOAuthClientRequired}}open{{end}}><summary>Use an existing OAuth client</summary><div class="field"><label for="client-id">Client ID</label><input id="client-id" name="client_id" value="{{.Values.client_id}}" maxlength="1024"></div><div class="field"><label for="client-secret">Client secret <small>(if required)</small></label><input id="client-secret" name="client_secret" type="password" autocomplete="new-password"></div><p class="help endpoint">Register this callback with the provider:<br><code>{{.BaseURL}}/connections/{{if .Values.id}}{{.Values.id}}{{else}}CONNECTION-NAME{{end}}/callback</code></p></details></div>
 {{if .JevAvailable}}<label class="direct-review"><input type="checkbox" name="use_jev"> Send tool names, descriptions and schemas to TypeSafe for Jev suggestions on first review</label>{{end}}
 </div><p class="note">Tools stay off until you save permissions. Adding a connection cancels queued requests. Wait for running calls to finish.</p>
 <div class="actions"><button class="primary direct-review" name="review">Add and review tools</button><button class="primary oauth-fields">Add and connect OAuth</button><button class="direct-review">Add without fetching</button><a class="button" href="/connections">Cancel</a></div></form></div>
+<script>
+(() => {
+ const url = document.getElementById('connection-url');
+ const name = document.getElementById('connection-id');
+ const naming = document.getElementById('connection-naming');
+ const taken = new Set({{.Taken}});
+ const sample = {{.DemoServer}};
+ let custom = Boolean({{.Error}} && name.value);
+ function suggest() {
+  if (!URL.canParse(url.value)) return '';
+  const host = new URL(url.value).hostname;
+  const labels = host.split('.').slice(0, -1);
+  const label = labels.find(part => !['mcp', 'api', 'www'].includes(part));
+  const base = url.value === sample ? 'sample' : (label || labels[0] || 'server').slice(0, 60);
+  let candidate = base;
+  for (let i = 2; taken.has(candidate); i++) {
+   const suffix = '-' + i;
+   candidate = base.slice(0, 60 - suffix.length) + suffix;
+  }
+  return candidate;
+ }
+ function updateName() {
+  if (!custom) name.value = suggest();
+  document.getElementById('name-preview').textContent = name.value || 'Automatic';
+  name.form.querySelector('.oauth-fields code').textContent = {{.BaseURL}} + '/connections/' + (name.value || 'CONNECTION-NAME') + '/callback';
+ }
+ naming.open = Boolean({{.Error}});
+ url.addEventListener('input', updateName);
+ name.addEventListener('input', () => { custom = true; updateName(); });
+ name.addEventListener('blur', () => { if (!name.value) { custom = false; updateName(); } });
+ name.addEventListener('invalid', () => { naming.open = true; });
+ updateName();
+})();
+</script>
 {{else if .PolicyProposal}}
 <div class="permissions"><a href="/connections">← Connections</a><h1>Review policy proposal</h1>
 <p class="note">An agent proposed these changes. Nothing has been applied. Only you can apply or discard this entire batch. Tool names are not safety classifications.</p>

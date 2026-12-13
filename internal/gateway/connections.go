@@ -437,7 +437,19 @@ func (g *Gateway) addPage(w http.ResponseWriter, r *http.Request, values map[str
 			values = map[string]string{"auth": "none", "url": g.cfg.DemoServer, "id": "sample"}
 		}
 	}
-	g.render(w, r, map[string]any{"AddConnection": true, "DemoServer": g.cfg.DemoServer, "JevAvailable": g.policyClient.Key != "", "Values": values, "Error": message, "BaseURL": g.cfg.BaseURL, "ExistingOAuthClientRequired": existingClientRequired})
+	g.mu.RLock()
+	var taken []string
+	for _, c := range g.cfg.Connections {
+		taken = append(taken, c.ID)
+	}
+	for _, i := range g.cfg.Integrations {
+		taken = append(taken, i.ID)
+	}
+	g.mu.RUnlock()
+	g.render(w, r, map[string]any{
+		"AddConnection": true, "DemoServer": g.cfg.DemoServer, "Taken": taken, "JevAvailable": g.policyClient.Key != "",
+		"Values": values, "Error": message, "BaseURL": g.cfg.BaseURL, "ExistingOAuthClientRequired": existingClientRequired,
+	})
 }
 
 func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request) {
