@@ -159,7 +159,7 @@ add the server without fetching. For OAuth, review the endpoints and connect fir
 On **Tools & permissions → Refresh tools**, Jev automatically
 classifies newly discovered tools and preselects suggested permissions. Click the
 info icon beside a permission for its explanation. Override any choice and click
-**Save changes** to apply the batch to the live catalogue. No CLI or config-file
+**Finish setup** (or **Save changes** on refresh) to apply the batch. No CLI or config-file
 editing is needed.
 
 New tool names, descriptions and input schemas go to TypeSafe.
@@ -207,8 +207,8 @@ prefix and OAuth callback. As a public read-only example:
 
 Choose **Add without fetching**, open **Thread access & default permission**,
 set the connection default to **Block**, then click **Refresh tools**.
-Choose **All tools**, and set `read_wiki_structure` to
-**Allow**. Other tools remain explicitly blocked. Save, then check discovery:
+Set `read_wiki_structure` to **Allow**. Other tools remain explicitly blocked.
+Confirm the choice and click **Finish setup**, then check discovery:
 
 ```sh
 mise exec -- go run ./cmd/demo-client -args '{"query":"public-docs"}'
@@ -413,8 +413,13 @@ to review. Search and bulk selection there stay within those changes. Switch to
 searching there searches the whole connection. Inherited permissions show
 **Default: Require approval**, **Default: Allow** or **Default: Block**, reflecting
 the current draft default. Explicit exceptions keep their own permission.
-Select visible tools and click a bulk permission button. Edits are staged until
-**Save changes**. Confirm any new or changed tools set to run without approval.
+On first review, **Finish setup** publishes the tools. Confirm any new or
+changed tools set to run without approval. On saved tools, individual permission
+changes save immediately with JavaScript enabled. **Undo** restores the last
+permission. An individual save cancels queued requests and standing approvals
+for that connection only. Undo cannot restore those requests or approvals.
+Bulk edits, default or thread access changes and refreshes with changes start a
+batch. All further edits stay in the batch until **Save changes** or **Discard**.
 Filtering clears hidden selections. The remove button in **Exceptions** or the
 **Default: …** option removes an exception; **Use default** does the same in bulk.
 Expand a tool to read its description and schema; names and read-only annotations

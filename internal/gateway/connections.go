@@ -835,16 +835,31 @@ func (g *Gateway) connectionSettings(w http.ResponseWriter, r *http.Request) {
 	g.render(w, r, map[string]any{"ConnectionSettings": true, "Connection": connection})
 }
 
+func (draft toolDraft) pending(cfg Config) bool {
+	if draft.Default != cfg.defaultPolicy(draft.Connection) || draft.Private != cfg.PrivateConnections[draft.Connection] || len(draft.Changes)+len(draft.Removed) > 0 {
+		return true
+	}
+	// Compare stored exceptions, not compiled policies: inheriting is distinct
+	// from explicitly selecting the same permission as the default.
+	stored := make(map[string]string, len(draft.Tools))
+	for _, tool := range cfg.Tools {
+		if tool.Connection == draft.Connection {
+			stored[tool.ID] = tool.Policy
+		}
+	}
+	for _, tool := range draft.Tools {
+		if policy, ok := stored[tool.ID]; !ok || policy != tool.Policy {
+			return true
+		}
+	}
+	return len(stored) != len(draft.Tools)
+}
+
 func (g *Gateway) toolsPage(w http.ResponseWriter, r *http.Request, id string, tools []Tool, ticket, message string, saved bool) {
 	connection := g.connectionView(id)
 	g.mu.RLock()
 	draft := g.drafts[ticket]
-	pending := draft.Default != g.cfg.defaultPolicy(id) || draft.Private != g.cfg.PrivateConnections[id] || len(draft.Changes)+len(draft.Removed) > 0
-	for _, tool := range tools {
-		if tool.Policy != g.tools[tool.ID].Policy {
-			pending = true
-		}
-	}
+	pending := draft.pending(g.cfg)
 	g.mu.RUnlock()
 	if connection == nil {
 		http.NotFound(w, nil)
@@ -1057,6 +1072,46 @@ func (g *Gateway) saveTools(w http.ResponseWriter, r *http.Request) {
 	if !ok || draft.Connection != id || time.Now().After(draft.Expires) || draft.Revision != digest(g.catalogue()) {
 		g.mu.Unlock()
 		http.Error(w, "Edit expired or configuration changed. Reopen saved permissions or fetch tools again.", 409)
+		return
+	}
+	if r.PostForm.Has("tool") {
+		if draft.pending(g.cfg) {
+			g.mu.Unlock()
+			http.Error(w, "Review pending changes before saving.", 409)
+			return
+		}
+		index := slices.IndexFunc(draft.Tools, func(t Tool) bool { return t.ID == r.PostForm.Get("tool") })
+		policy := r.PostForm.Get("policy")
+		if index < 0 || (policy != "inherit" && !validPolicy(policy)) {
+			g.mu.Unlock()
+			http.Error(w, "Invalid tool or permission.", 400)
+			return
+		}
+		if policy == "inherit" {
+			policy = ""
+		}
+		next := g.catalogue()
+		next.Tools = slices.Clone(next.Tools)
+		for i, tool := range next.Tools {
+			if tool.ID == draft.Tools[index].ID {
+				next.Tools[i].Policy = policy
+				break
+			}
+		}
+		err := g.commitCatalogue(r.Context(), next, &connectionChange{id: id, reason: "permission-changed"})
+		if err == nil {
+			delete(g.drafts, ticket)
+			draft.Tools = slices.Clone(draft.Tools)
+			draft.Tools[index].Policy = policy
+			ticket, err = g.newDraft(draft)
+		}
+		g.mu.Unlock()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"ticket": ticket})
 		return
 	}
 	draft, err := draft.edit(r.PostForm)

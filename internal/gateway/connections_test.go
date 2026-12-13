@@ -225,6 +225,46 @@ func TestAddAndReviewLeavesToolsUnpublished(t *testing.T) {
 	}
 }
 
+func TestSinglePermissionSaveAndUndo(t *testing.T) {
+	g, s, _ := fixture(t)
+	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, cookie := adminUI(t, g, m)
+	const path = "/connections/notes/tools"
+	ctx := t.Context()
+	now := time.Now()
+	if _, err := s.Submit(ctx, store.Operation{ID: "unrelated", Connection: "other", Tool: "other.write", Status: "pending", Created: now.Unix(), Expires: now.Add(time.Minute).Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	page := formRequest(h, cookie, "GET", path, nil)
+	match := regexp.MustCompile(`name="ticket" value="([^"]+)"`).FindStringSubmatch(page.Body.String())
+	if len(match) != 2 {
+		t.Fatal("missing edit ticket")
+	}
+	save := func(ticket, policy string) *httptest.ResponseRecorder {
+		return formRequest(h, cookie, "POST", path, url.Values{"ticket": {ticket}, "tool": {"notes.write"}, "policy": {policy}})
+	}
+	w := save(match[1], "deny")
+	var result struct{ Ticket string }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Ticket == "" {
+		t.Fatalf("single save did not return a fresh edit: %d", w.Code)
+	}
+	if save(match[1], "allow").Code != 409 || g.tools["notes.write"].Policy != "deny" {
+		t.Fatal("stale edit overwrote block")
+	}
+	if save(result.Ticket, "require_approval").Code != 200 {
+		t.Fatal("could not undo with the new ticket")
+	}
+	if op, err := s.Get(ctx, "unrelated"); err != nil || op.Status != "pending" {
+		t.Fatalf("single edit cancelled another connection's request: %v %v", op, err)
+	}
+	if op, err := g.submit(agentCtx(t, g), input("after-undo", "test")); err != nil || op.Status != "pending" {
+		t.Fatalf("undo did not restore approval: %v %v", op, err)
+	}
+}
+
 func TestDiscoverReviewPublishAndRevoke(t *testing.T) {
 	g, s, _ := fixture(t)
 	remote := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil)
@@ -259,6 +299,9 @@ func TestDiscoverReviewPublishAndRevoke(t *testing.T) {
 		return match[1]
 	}
 	ticket := discover()
+	if w := formRequest(h, cookie, "POST", "/connections/notes/tools", url.Values{"ticket": {ticket}, "tool": {"notes.write"}, "policy": {"allow"}}); w.Code != 409 {
+		t.Fatalf("preview accepted single-tool edit: %d", w.Code)
+	}
 	if _, err := g.submit(agentCtx(t, g), input("not-yet-enabled", "test")); err == nil {
 		t.Fatal("discovery enabled tool without save")
 	}

@@ -68,7 +68,7 @@ Each gateway MCP session has its own session ID on the shared socket.
 
 `companion/macos` is a menu bar app with no network listener. **Connected** means
 the device is online. After pairing, choose **Set up tools → Refresh tools** and
-save permissions before agents can use them. After upgrading, choose **Tools &
+click **Finish setup** before agents can use them. After upgrading, choose **Tools &
 permissions → Refresh tools** to review new and changed tools and save. No new
 pairing is needed. **Gateway history retains call
 arguments and results**, including message and note text, attachment bytes and
