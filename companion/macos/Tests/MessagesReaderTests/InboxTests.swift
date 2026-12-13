@@ -10,6 +10,7 @@ func inbox() async throws {
         ALTER TABLE message ADD COLUMN item_type INTEGER DEFAULT 0;
         UPDATE message SET associated_message_type=2001 WHERE ROWID=8;
         UPDATE message SET item_type=1 WHERE ROWID=7;
+        UPDATE message SET attributedBody=x'01' WHERE ROWID=5;
         """)
     let tools = MessagesTools(store: store)
     func ids(_ name: String, _ args: [String: Value] = [:]) async throws -> [Int64] {

@@ -61,7 +61,16 @@ public struct AppleNotes: NoteStore {
         let event = Descriptor(eventClass: AEEventClass(kAECoreSuite), eventID: AEEventID(kAEGetData),
             targetDescriptor: Self.target, returnID: AEReturnID(kAutoGenerateReturnID), transactionID: AETransactionID(kAnyTransactionID))
         event.setParam(field, forKeyword: AEKeyword(keyDirectObject))
-        let reply = try event.sendEvent(options: [.waitForReply, .neverInteract, .init(rawValue: UInt(kAEDoNotPromptForUserConsent))], timeout: 3)
+        try Task.checkCancellation()
+        let reply: Descriptor
+        do {
+            reply = try event.sendEvent(options: [.waitForReply, .neverInteract, .init(rawValue: UInt(kAEDoNotPromptForUserConsent))], timeout: 3)
+        } catch let error as NSError where error.code == errAENoSuchObject {
+            throw AccessError.missingNote
+        } catch { throw AccessError.notes }
+        if let code = reply.paramDescriptor(forKeyword: AEKeyword(keyErrorNumber))?.int32Value, code != 0 {
+            throw Int(code) == errAENoSuchObject ? AccessError.missingNote : AccessError.notes
+        }
         guard let value = reply.paramDescriptor(forKeyword: AEKeyword(keyDirectObject)) else { throw AccessError.notes }
         return value
     }

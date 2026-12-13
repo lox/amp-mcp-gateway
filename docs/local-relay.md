@@ -130,12 +130,15 @@ lists up to 50 incomplete reminders across lists; `query` searches titles.
 Choose **Reminders: allow access…** locally. EventKit grants read and write
 access together. Before switching on `reminders_create (changes data)`, set its
 gateway policy to **Require approval** and check for standing connection grants.
-Use **Approve once**. Saves go to the Mac's default list and may sync. If a save
+Use **Approve once**. Each new reminder has an alarm at the due time. Notification
+delivery depends on macOS settings. Existing all-day reminders show a date only,
+and floating times have no offset. Saves go to the default list and may sync. If a save
 is uncertain, check the list before trying again to avoid duplicates.
 
 Open Notes and choose **Notes: check or allow access…** locally. Only Notes
 receives Apple events. Tool calls cannot prompt. `notes_search` scans titles and
 plain text in the first 250 notes in app order and returns up to 20 IDs and titles.
+It skips notes removed during sync and stops starting new reads after 30 seconds.
 `notes_get` reads up to 32,000 plain-text characters by ID. Both exclude password-
 protected notes, even when unlocked. No edits, formatting or attachments.
 Manage grants under **Privacy & Security › Automation** and **Reminders**.

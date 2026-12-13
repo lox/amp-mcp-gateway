@@ -43,8 +43,9 @@ struct StoredMessage {
         let body = row.text(5).flatMap { $0.isEmpty ? nil : $0 } ?? row.blob(6).flatMap(AttributedBody.text(from:))
         hasAttachments = row.int(12) != 0
         if let body, body.contains(where: { $0 != "\u{fffc}" }) { text = body }
-        else if hasAttachments { text = "" }
-        else { return nil }
+        else { text = "" }
+        // Opaque archives still count as turns. Ignore empty placeholder rows.
+        guard hasAttachments || !text.isEmpty || !row.isNull(6) else { return nil }
         id = row.int(0)
         chatID = row.isNull(1) ? nil : row.int(1)
         date = row.int(2)

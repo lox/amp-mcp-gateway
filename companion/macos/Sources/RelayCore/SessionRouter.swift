@@ -6,7 +6,8 @@ import MCP
 /// connection is explicitly meant to change things.
 public protocol ToolProvider: Sendable {
     var tools: [Tool] { get }
-    func call(_ name: String, arguments: [String: Value]) async -> CallTool.Result
+    /// Throw for an uncertain outcome. A tool error means definite failure.
+    func call(_ name: String, arguments: [String: Value]) async throws -> CallTool.Result
 }
 
 extension Tool {
@@ -23,11 +24,11 @@ public struct CombinedTools: ToolProvider {
 
     public var tools: [Tool] { providers.flatMap(\.tools) }
 
-    public func call(_ name: String, arguments: [String: Value]) async -> CallTool.Result {
+    public func call(_ name: String, arguments: [String: Value]) async throws -> CallTool.Result {
         guard let provider = providers.first(where: { $0.tools.contains { $0.name == name } }) else {
             return .init(content: [.text("Unknown tool \(name).")], isError: true)
         }
-        return await provider.call(name, arguments: arguments)
+        return try await provider.call(name, arguments: arguments)
     }
 }
 
@@ -45,14 +46,14 @@ public struct SwitchedTools: ToolProvider {
 
     public var tools: [Tool] { provider.tools }
 
-    public func call(_ name: String, arguments: [String: Value]) async -> CallTool.Result {
+    public func call(_ name: String, arguments: [String: Value]) async throws -> CallTool.Result {
         guard let tool = provider.tools.first(where: { $0.name == name }) else {
             return .init(content: [.text("Unknown tool \(name).")], isError: true)
         }
         guard settings.isEnabled(name, writes: tool.writes) else {
             return .init(content: [.text("The \(name) tool is switched off on this device.")], isError: true)
         }
-        return await provider.call(name, arguments: arguments)
+        return try await provider.call(name, arguments: arguments)
     }
 }
 
@@ -106,7 +107,7 @@ public actor SessionRouter {
         let server = Server(name: "amp-local-relay", version: "1", capabilities: .init(tools: .init(listChanged: false)))
         let tools = self.tools
         await server.setHandler(for: ListTools.self) { _, _ in .init(tools: tools.tools) }
-        await server.setHandler(for: CallTool.self) { params, _ in await tools.call(params.name, arguments: params.arguments ?? [:]) }
+        await server.setHandler(for: CallTool.self) { params, _ in try await tools.call(params.name, arguments: params.arguments ?? [:]) }
         sessions[id] = (server, transport)
         transport.deliver(data)
         try await server.start(transport: transport)

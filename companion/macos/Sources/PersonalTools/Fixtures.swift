@@ -17,13 +17,14 @@ private actor FixtureReminders: ReminderStore {
 }
 
 private struct FixtureNotes: NoteStore {
-    func ids() -> [String] { ["locked", "n1"] }
+    // One note disappears between listing and reading during sync.
+    func ids() -> [String] { ["locked", "removed", "n1"] }
     func isProtected(_ id: String) -> Bool { id == "locked" }
     func read(_ id: String) throws -> Note {
         switch id {
         case "n1": return Note(id: id, title: "Saturday menu", text: "Fixture cake needs pineapple.")
         case "locked": return Note(id: id, title: "Private cake", text: "Locked fixture")
-        default: throw AccessError.notes
+        default: throw AccessError.missingNote
         }
     }
 }
