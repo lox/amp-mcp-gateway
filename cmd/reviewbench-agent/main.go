@@ -171,6 +171,9 @@ func execute(ctx context.Context, repo, prompt string) (string, error) {
 				_ = cmd.Wait()
 				return "", fmt.Errorf("Amp mode mismatch: got %q, want %s: %v", got, mode, err)
 			}
+		case m.Type == "result" && done != nil:
+			// The first terminal result stands; the shutdown below can make
+			// the CLI emit a second, cancelled one.
 		case m.Type == "result" && m.IsError:
 			outcome = fmt.Errorf("Amp review failed: %s", m.Error)
 		case m.Type == "result":
