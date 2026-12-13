@@ -133,7 +133,7 @@ document.getElementById('secret-form').addEventListener('submit', event => {
 {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 <form method="post" action="/connections/detect" id="detect"><div class="card">
 <div class="field"><label for="connection-url">MCP server URL</label><input id="connection-url" type="url" name="url" value="{{.Values.url}}" placeholder="https://mcp.example.com/mcp" maxlength="2048" required><small>Use a public HTTPS endpoint for Streamable HTTP. Leave credentials out of the URL.</small></div>
-<div class="actions"><button class="primary">Detect settings</button><a href="/integrations/devices">Pair a local device instead</a></div></div></form>
+<div class="actions"><button class="primary">Detect settings</button></div></div></form>
 {{if .DemoServer}}<p class="help">Demo only. Use a disposable server, never a real account.</p><form method="post" action="/connections/detect" class="actions"><button name="url" value="{{.DemoServer}}">Try public sample</button>{{with .DemoOAuth}}<button name="url" value="{{.URL}}">Try OAuth sample</button>{{end}}</form>{{end}}
 <script>
 const detect = document.getElementById('detect');
