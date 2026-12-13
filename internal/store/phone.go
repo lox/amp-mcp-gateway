@@ -21,12 +21,6 @@ func (s *Store) ResolvePhoneReference(code, ref string) (string, error) {
 	return string(id), err
 }
 
-func (s *Store) PendingCount(ctx context.Context) (int, error) {
-	var n int
-	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM operations WHERE status='pending' AND expires>unixepoch()`).Scan(&n)
-	return n, err
-}
-
 func (s *Store) LoadPhone(ctx context.Context) ([]byte, error) {
 	var b []byte
 	err := s.db.QueryRowContext(ctx, "SELECT payload FROM approval_phone WHERE id=1").Scan(&b)

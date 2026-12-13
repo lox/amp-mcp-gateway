@@ -5,8 +5,6 @@ import (
 	"crypto/rand"
 	"log/slog"
 	"time"
-
-	"ampcode.com/lox/amp-mcp-gateway/internal/store"
 )
 
 func (g *Gateway) signalPush() {
@@ -21,7 +19,8 @@ func (g *Gateway) signalPush() {
 func (g *Gateway) deliverPush(ctx context.Context) {
 	var last *phoneDevice
 	var count int
-	var timestamp int64
+	var timestamp, nextInterruption int64
+	var lastUrgent bool
 	for {
 		var id string
 		select {
@@ -38,10 +37,16 @@ func (g *Gateway) deliverPush(ctx context.Context) {
 			continue
 		}
 		now := time.Now().Unix()
+		pending, err := g.phoneInbox(ctx, now)
+		if err != nil {
+			continue
+		}
 		var expires, freshUntil int64
-		if id != "" {
-			o, err := g.store.Get(ctx, id)
-			if err == nil && o.Status == store.OperationPending && o.Expires > now {
+		var requested, urgent bool
+		for _, o := range pending {
+			urgent = urgent || o.Urgent
+			if o.ID == id {
+				requested = o.Urgent
 				expires = o.Expires
 				freshUntil = o.Created + 3600
 			}
@@ -52,17 +57,15 @@ func (g *Gateway) deliverPush(ctx context.Context) {
 			}
 			continue
 		}
-		n, err := g.store.PendingCount(ctx)
-		if err != nil {
-			continue
-		}
-		changed := last == nil || last.Token != d.Token || count != n
+		n := len(pending)
+		changed := last == nil || last.Token != d.Token || count != n || lastUrgent != urgent
 		aps := map[string]any{"badge": n}
 		payload := map[string]any{"aps": aps}
-		if expires != 0 && n > 0 {
+		if expires != 0 {
 			aps["alert"] = approvalAlert
 			payload["review"] = g.store.PhoneReference(d.Code, id)
-			if d.TimeSensitive && now < freshUntil {
+			if (d.TimeSensitive == "always" || d.TimeSensitive == "requested" && requested) && now < freshUntil && now >= nextInterruption {
+				nextInterruption = now + 60
 				aps["interruption-level"] = "time-sensitive"
 				expires = min(expires, freshUntil)
 			}
@@ -75,9 +78,9 @@ func (g *Gateway) deliverPush(ctx context.Context) {
 		// ActivityKit orders events at second granularity, including rapid decisions.
 		if changed || last.UpdateToken != d.UpdateToken || last.StartToken != d.StartToken || (expires != 0 && now >= d.Started+8*3600) {
 			timestamp = max(now, timestamp+1)
-			pushResult(ctx, g.syncActivity(ctx, d, n, timestamp))
+			pushResult(ctx, g.syncActivity(ctx, d, n, urgent, timestamp))
 		}
-		last, count = d, n
+		last, count, lastUrgent = d, n, urgent
 	}
 }
 
@@ -89,8 +92,8 @@ func pushResult(ctx context.Context, err error) {
 
 // Reserve one session before contacting APNs. A delayed update token from a
 // previous session must never take over the current activity.
-func (g *Gateway) syncActivity(ctx context.Context, d *phoneDevice, count int, now int64) error {
-	aps := map[string]any{"timestamp": now, "content-state": map[string]int{"count": count}}
+func (g *Gateway) syncActivity(ctx context.Context, d *phoneDevice, count int, urgent bool, now int64) error {
+	aps := map[string]any{"timestamp": now, "content-state": map[string]any{"count": count, "urgent": urgent}}
 	token := d.UpdateToken
 	next := *d
 	switch {

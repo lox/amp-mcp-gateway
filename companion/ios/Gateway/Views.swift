@@ -129,14 +129,23 @@ private struct InboxView: View {
     let model: GatewayModel
     @Environment(\.dynamicTypeSize) private var typeSize
 
+    private struct Group: Hashable {
+        let thread: String
+        let urgent: Bool
+    }
+
     var body: some View {
-        let groups = Dictionary(grouping: model.inbox.sorted { $0.created > $1.created }, by: \.thread)
-        let threads = groups.keys.sorted { (groups[$0]?.first?.created ?? 0) > (groups[$1]?.first?.created ?? 0) }
+        let groups = Dictionary(grouping: model.inbox) { Group(thread: $0.thread, urgent: $0.urgent == true) }
+        let sections = groups.keys.sorted {
+            if $0.urgent != $1.urgent { return $0.urgent }
+            return (groups[$0]?.first?.created ?? 0) > (groups[$1]?.first?.created ?? 0)
+        }
         List {
             if model.error != nil { Feedback(model: model) }
-            ForEach(threads, id: \.self) { thread in
+            ForEach(sections, id: \.self) { group in
+                let thread = group.thread
                 Section {
-                    ForEach(groups[thread] ?? []) { receipt in
+                    ForEach(groups[group] ?? []) { receipt in
                         Button {
                             Task { await model.open(receipt.id) }
                         } label: {
@@ -175,7 +184,11 @@ private struct InboxView: View {
                                 .accessibilityLabel(Text(verbatim: thread.isEmpty ? "No thread" : thread))
                         } icon: { Image(systemName: "bubble.left.and.text.bubble.right") }
                         if !typeSize.isAccessibilitySize { Spacer() }
-                        Text("\(groups[thread]?.count ?? 0) pending").font(.subheadline)
+                        if group.urgent {
+                            Label("Urgent", systemImage: "clock.badge.exclamationmark").foregroundStyle(.orange)
+                        } else {
+                            Text("\(groups[group]?.count ?? 0) pending").font(.subheadline)
+                        }
                     }
                     .textCase(nil)
                 }
@@ -260,16 +273,20 @@ private struct GatewaySettings: View {
                 .disabled(model.busy)
             } footer: {
                 Text(ActivityAuthorizationInfo().areActivitiesEnabled
-                     ? "Show a count on the Lock Screen and Dynamic Island. Tap to review the next request."
+                     ? "Show the count and priority on the Lock Screen and Dynamic Island. Tap to review the next request."
                      : "Allow Live Activities for Gateway in iPhone Settings.")
             }
             Section {
-                Toggle(isOn: Binding(get: { model.timeSensitive }, set: model.setTimeSensitive)) {
+                Picker(selection: Binding(get: { model.timeSensitive }, set: model.setTimeSensitive)) {
+                    Text("Never").tag(InterruptionMode.never)
+                    Text("When requested").tag(InterruptionMode.requested)
+                    Text("Always").tag(InterruptionMode.always)
+                } label: {
                     Label("Time Sensitive", systemImage: "clock.badge.exclamationmark")
                 }
                 .disabled(model.busy)
             } footer: {
-                Text("New approval alerts can interrupt Focus if you allow it in iPhone Settings. Requires notifications.")
+                Text("“When requested” lets only alerts marked time sensitive interrupt Focus. Requires permission in iPhone Settings. At most one per minute.")
             }
             Section("Quick access") {
                 Label("Review approval", systemImage: "checkmark.shield.fill")
@@ -312,6 +329,16 @@ private struct ReceiptView: View {
                             Text(verbatim: receipt.project).foregroundStyle(.secondary).textSelection(.enabled)
                         }
                     }
+                }
+                if let reason = receipt.urgencyReason {
+                    VStack(alignment: .leading, spacing: 6) {
+                        Label("Time sensitive", systemImage: "clock.badge.exclamationmark").font(.headline)
+                        Text("Requester’s reason · Unverified").font(.subheadline).foregroundStyle(.secondary)
+                        Text(verbatim: reason).fixedSize(horizontal: false, vertical: true)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding()
+                    .background(.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 14))
                 }
                 if receipt.shared {
                     Label("Shared thread. Other people can influence this request.", systemImage: "person.2.fill")

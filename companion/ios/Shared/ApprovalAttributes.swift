@@ -4,6 +4,7 @@ import AppIntents
 struct ApprovalAttributes: ActivityAttributes {
     struct ContentState: Codable, Hashable {
         let count: Int
+        let urgent: Bool
     }
     let session: String
 }

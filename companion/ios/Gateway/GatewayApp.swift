@@ -75,7 +75,7 @@ final class GatewayModel {
     private var deviceToken: Data?
     private var registering = false
     private var registrationChanged = false
-    var timeSensitive = UserDefaults.standard.bool(forKey: "timeSensitive")
+    var timeSensitive = InterruptionMode(rawValue: UserDefaults.standard.string(forKey: "timeSensitive") ?? "") ?? .requested
     var live = UserDefaults.standard.bool(forKey: "live")
     private var phone: Phone?
     var address: String { phone?.origin ?? "" }
@@ -141,7 +141,7 @@ final class GatewayModel {
             UserDefaults.standard.removeObject(forKey: "notify")
             UserDefaults.standard.removeObject(forKey: "timeSensitive")
             UserDefaults.standard.removeObject(forKey: "live")
-            timeSensitive = false
+            timeSensitive = .requested
             live = false
             deviceToken = nil
             phone = nil
@@ -164,7 +164,7 @@ final class GatewayModel {
         if phone == nil { phone = try? Phone.load() }
         guard let phone else { return }
         await perform {
-            inbox = try await phone.inbox()
+            inbox = try await phone.inbox().sorted { $0.urgent == true && $1.urgent != true }
             paired = true
             await syncIndicators()
             switch target {
@@ -252,9 +252,9 @@ private extension Data {
 }
 
 extension GatewayModel {
-    func setTimeSensitive(_ enabled: Bool) {
-        timeSensitive = enabled
-        UserDefaults.standard.set(enabled, forKey: "timeSensitive")
+    func setTimeSensitive(_ mode: InterruptionMode) {
+        timeSensitive = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: "timeSensitive")
         Task { await register() }
     }
 
@@ -310,7 +310,8 @@ extension GatewayModel {
 
     private func syncIndicators() async {
         try? await UNUserNotificationCenter.current().setBadgeCount(inbox.count)
-        let content = ActivityContent(state: ApprovalAttributes.ContentState(count: inbox.count), staleDate: Date.now.addingTimeInterval(3600))
+        let state = ApprovalAttributes.ContentState(count: inbox.count, urgent: inbox.first?.urgent == true)
+        let content = ActivityContent(state: state, staleDate: Date.now.addingTimeInterval(3600))
         for activity in ApprovalActivity.activities {
             if !live || inbox.isEmpty { await activity.end(nil, dismissalPolicy: .immediate) }
             else { await activity.update(content) }

@@ -26,17 +26,23 @@ decisions already recorded. A gateway restart cancels unconfirmed pairings.
 ## Faster review
 
 Tap a notification to open that exact request, even if someone already decided it.
-**Review next** opens the newest pending request. You can also add Gateway’s
+**Review next** opens time-sensitive requests first, newest within each priority.
+The review screen labels the requester's reason as unverified. You can also add Gateway’s
 **Review approval** control to Control Centre or the Lock Screen, or choose it
 under **Settings → Action Button → Controls** on supported phones. None of these
 shortcuts approve or deny a request.
 
-The badge counts pending requests. In Gateway Settings, **Time Sensitive** lets
-new approval alerts interrupt Focus if iOS permits it. It stays on until you turn
-it off or forget the phone. Each Time Sensitive push expires after an hour or at
-the approval deadline, whichever comes first. **Live Activities**
-shows the count on the Lock Screen and Dynamic Island. Tap it to review the next
-request. Both options start off. Without push, a Live Activity starts locally
+The badge counts pending requests. In Gateway Settings, **Time Sensitive** controls
+which alerts can interrupt Focus when iOS permits it. **When requested** (default)
+only allows requests marked time sensitive. **Never** keeps all alerts ordinary.
+**Always** makes every new approval eligible. Your choice persists until changed
+or you forget the phone. The running gateway allows one interruption per account
+per minute and sends the rest as ordinary alerts. Each Time Sensitive push expires
+after an hour or at the approval deadline, whichever comes first.
+
+Optional **Live Activities** show the count and whether any request is time
+sensitive on the Lock Screen and Dynamic Island. The reason stays out of pushes
+and Live Activities. Tap to review the next request. Without push, a Live Activity starts locally
 when you view pending requests and only updates when the app checks the gateway.
 
 ## What the gateway verifies

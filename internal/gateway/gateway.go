@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf8"
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/browserauth"
 	"ampcode.com/lox/amp-mcp-gateway/internal/fly"
@@ -305,6 +306,8 @@ type callInput struct {
 		Arguments map[string]any `json:"arguments"`
 	} `json:"calls" jsonschema:"Exactly one call is supported in this first version."`
 	ModelReported string `json:"model_reported,omitempty" jsonschema:"Optional unverified model label. Never used for authorization."`
+	Urgency       string `json:"urgency,omitempty" jsonschema:"Default normal. Use time_sensitive only when the user explicitly asks for immediate action, an incident is active, or a deadline is close. Waiting for approval alone does not qualify."`
+	UrgencyReason string `json:"urgency_reason,omitempty" jsonschema:"Only for time_sensitive: explain why action is needed now in 1–200 characters. Required for that mode."`
 }
 type getInput struct {
 	ID string `json:"id"`
@@ -458,6 +461,18 @@ func (g *Gateway) submit(ctx context.Context, in callInput) (store.Operation, er
 	if !requestID.MatchString(in.RequestID) || len(in.Calls) != 1 || len(in.ModelReported) > 200 {
 		return store.Operation{}, errors.New("supply an 8–100 character request_id and exactly one call")
 	}
+	switch in.Urgency {
+	case "", "normal":
+		if in.UrgencyReason != "" {
+			return store.Operation{}, errors.New("urgency_reason requires time_sensitive urgency")
+		}
+	case "time_sensitive":
+		if strings.TrimSpace(in.UrgencyReason) == "" || utf8.RuneCountInString(in.UrgencyReason) > 200 {
+			return store.Operation{}, errors.New("supply a nonblank urgency_reason of at most 200 characters")
+		}
+	default:
+		return store.Operation{}, errors.New("urgency must be normal or time_sensitive")
+	}
 	c := in.Calls[0]
 	t, ok := g.tools[c.ToolID]
 	if !ok || t.Artifact != g.javascriptArtifact(t.Connection) {
@@ -504,7 +519,12 @@ func (g *Gateway) submit(ctx context.Context, in callInput) (store.Operation, er
 	if identity.ThreadNonOwnerCanInfluence != nil {
 		o.AmpThreadNonOwnerCanInfluence = *identity.ThreadNonOwnerCanInfluence
 	}
-	o.Digest = digest([]any{o.Tool, o.Arguments, o.Binding, o.Model, o.AmpSubject, o.AmpUserID, o.AmpWorkspaceID, o.AmpProjectID, o.AmpThreadID})
+	fields := []any{o.Tool, o.Arguments, o.Binding, o.Model, o.AmpSubject, o.AmpUserID, o.AmpWorkspaceID, o.AmpProjectID, o.AmpThreadID}
+	if in.UrgencyReason != "" {
+		o.UrgencyReason = in.UrgencyReason
+		fields = append(fields, o.UrgencyReason)
+	}
+	o.Digest = digest(fields)
 	stored, err := g.store.Submit(ctx, o)
 	if err != nil {
 		return stored, err

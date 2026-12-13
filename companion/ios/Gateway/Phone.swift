@@ -3,9 +3,15 @@ import Foundation
 import LocalAuthentication
 import Security
 
+enum InterruptionMode: String, Sendable {
+    case never, requested, always
+}
+
 struct Receipt: Identifiable, Codable, Sendable {
     let id, tool, connection, account, thread, project, status, arguments, digest: String
     let shared: Bool
+    let urgent: Bool?
+    let urgencyReason: String?
     let created, expires: Int64
 }
 
@@ -84,8 +90,8 @@ final class Phone: Sendable {
         return try Self.decode(Receipt.self, from: data)
     }
 
-    func register(_ token: String, start: String, timeSensitive: Bool) async throws {
-        _ = try await request(.alerts, id: String(timeSensitive), digest: start, token: token)
+    func register(_ token: String, start: String, timeSensitive: InterruptionMode) async throws {
+        _ = try await request(.alerts, id: timeSensitive.rawValue, digest: start, token: token)
     }
 
     func registerActivity(_ session: String, token: String) async throws {
