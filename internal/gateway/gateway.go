@@ -101,6 +101,7 @@ type Gateway struct {
 	policyClient         policy.Client
 	watchReady           chan struct{}
 	watchTransport       http.RoundTripper
+	pushReady            chan struct{}
 	phoneMu              sync.Mutex
 	phone                *phoneDevice
 	pairing              *phonePair
@@ -123,6 +124,7 @@ func New(cfg Config, s *store.Store, b Backend) (*Gateway, error) {
 	g := &Gateway{cfg: c.cfg, store: s, backend: b, tools: c.tools, schemas: c.schemas, bindings: c.bindings}
 	g.policyClient = policy.Client{Key: os.Getenv("TYPESAFE_API_KEY")}
 	g.watchReady = make(chan struct{}, 1)
+	g.pushReady = make(chan struct{}, 1)
 	if err := g.initPhone(); err != nil {
 		return nil, err
 	}
@@ -583,6 +585,7 @@ func (g *Gateway) Run(ctx context.Context) error {
 			timer.Reset(time.Minute)
 			o, err := g.store.Claim(ctx)
 			g.signalWatches() // Previous completion, recovery or expiration during Claim.
+			g.signalPush()
 			if errors.Is(err, sql.ErrNoRows) {
 				continue
 			}
@@ -749,6 +752,7 @@ func (g *Gateway) UI(auth *browserauth.Auth, m *upstream.Manager) http.Handler {
 // shown digests. Errors are the store's: ErrNotPending, ErrInvalidApproval,
 // ErrCoverageChanged, or a storage failure.
 func (g *Gateway) decide(ctx context.Context, id, actor string, approve bool, trust, shown string) error {
+	defer g.signalPush()
 	if !approve {
 		defer g.signalWatches()
 	}

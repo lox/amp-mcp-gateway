@@ -1,3 +1,4 @@
+import ActivityKit
 import SwiftUI
 import UIKit
 
@@ -250,7 +251,34 @@ private struct GatewaySettings: View {
                     Link(destination: url) { Label("Notification settings", systemImage: "arrow.up.forward.app") }
                 }
             } footer: {
-                Text("Alerts tell you a request is waiting. Open Gateway to see the details.")
+                Text("Tap an alert to review that request. The app badge shows how many are waiting.")
+            }
+            Section {
+                Toggle(isOn: Binding(get: { model.live }, set: { enabled in Task { await model.setLive(enabled) } })) {
+                    Label("Live Activities", systemImage: "capsule.fill")
+                }
+                .disabled(model.busy)
+            } footer: {
+                Text(ActivityAuthorizationInfo().areActivitiesEnabled
+                     ? "Show a count on the Lock Screen and Dynamic Island. Tap to review the next request."
+                     : "Allow Live Activities for Gateway in iPhone Settings.")
+            }
+            Section {
+                TimelineView(.explicit([Date.now, Date(timeIntervalSince1970: model.urgentUntil)].sorted())) { context in
+                    let enabled = model.urgentUntil > context.date.timeIntervalSince1970
+                    Toggle(isOn: Binding(get: { enabled }, set: { value in Task { await model.setUrgent(value) } })) {
+                        Label("Time Sensitive", systemImage: "clock.badge.exclamationmark")
+                        if enabled { Text("Until \(Date(timeIntervalSince1970: model.urgentUntil), style: .time)") }
+                    }
+                    .disabled(!model.pushEnabled && !enabled)
+                }
+            } footer: {
+                Text("For the next hour, new requests can interrupt Focus if you allow it. Requires notifications.")
+            }
+            Section("Quick access") {
+                Label("Review approval", systemImage: "checkmark.shield.fill")
+                Text("Add this control to Control Centre, the Lock Screen or your Action Button to open the next request.")
+                    .font(.subheadline).foregroundStyle(.secondary)
             }
             Feedback(model: model)
             Section {
@@ -343,6 +371,13 @@ private struct ReceiptView: View {
                             Label("Approval window expired", systemImage: "clock")
                         }
                     }
+                }
+                if receipt.status != "pending" && !model.inbox.isEmpty {
+                    Button { Task { await model.review(.next) } } label: {
+                        Label("Review next", systemImage: "arrow.right.circle").frame(maxWidth: .infinity)
+                    }
+                    .buttonStyle(.borderedProminent).controlSize(.large).buttonBorderShape(.capsule)
+                    .disabled(model.busy)
                 }
             }
             .lineLimit(nil)

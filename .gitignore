@@ -19,3 +19,5 @@ gateway.json
 .amp/portals/
 .amp/in/
 companion/ios/Gateway.xcodeproj/
+companion/ios/Gateway/Info.plist
+companion/ios/Approvals/Info.plist

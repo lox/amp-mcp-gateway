@@ -23,11 +23,25 @@ requests. Do this before replacing a phone or changing biometric enrolment.
 Forgetting on the phone deletes its local keys only. Neither action cancels
 decisions already recorded. A gateway restart cancels unconfirmed pairings.
 
+## Faster review
+
+Tap a notification to open that exact request, even if someone already decided it.
+**Review next** opens the newest pending request. You can also add Gateway’s
+**Review approval** control to Control Centre or the Lock Screen, or choose it
+under **Settings → Action Button → Controls** on supported phones. None of these
+shortcuts approve or deny a request.
+
+The badge counts pending requests. In Gateway Settings, **Time Sensitive** lets
+new approvals interrupt Focus for one hour if iOS permits it. **Live Activities**
+shows the count on the Lock Screen and Dynamic Island. Tap it to review the next
+request. Both options start off. Without push, a Live Activity starts locally
+when you view pending requests and only updates when the app checks the gateway.
+
 ## What the gateway verifies
 
 The pairing link only permits submitting two public keys for comparison. The
 browser confirms them under the signed-in owner. The gateway stores the keys
-and optional push token encrypted in that owner's database. The owner header
+and optional push tokens encrypted in that owner's database. The owner header
 on `POST /phone` selects the database, not the authority.
 
 The app uses separate P-256 keys for reads and decisions. On hardware it creates
@@ -41,8 +55,9 @@ The app gets status and arguments, never the upstream result or redemption URL.
 
 ## Push and distribution
 
-Register `cc.ljd.gateway` with Push Notifications enabled on the Apple team in
-`project.yml`. Create a matching App Store Connect record for TestFlight.
+Register `cc.ljd.gateway` with Push Notifications and Time Sensitive Notifications
+enabled on the Apple team in `project.yml`. Provision `cc.ljd.gateway.approvals`
+for the embedded widget extension. Only the app needs an App Store Connect record.
 Configure these gateway secrets together for production APNs:
 
 - `GATEWAY_APNS_KEY`: the complete PEM contents of the APNs signing key (.p8),
@@ -51,9 +66,13 @@ Configure these gateway secrets together for production APNs:
 - `GATEWAY_APNS_TEAM_ID`: the Apple developer team ID.
 
 Without these settings the inbox works without delivery. Use a TestFlight or
-App Store build for production push. New pending operations trigger a best-effort
-generic alert with no operation identifiers, tool names, arguments or actions.
-Delivery can be missed or late. The phone reads current state from the gateway.
+App Store build for production push. Deploy the gateway before upgrading the app.
+Old registrations still get generic alerts. New alerts carry a badge count and an
+encrypted, pairing-bound reference resolved by a signed read. ActivityKit gets a
+random session identifier and count. Neither contains readable request IDs, tool
+names, arguments or decision actions. Delivery can be missed or late. In particular,
+a locked phone may need to reopen Gateway to register an activity update token.
+The app reconciles the count against the inbox when active.
 
 ## Local check
 

@@ -75,18 +75,24 @@ final class Phone: Sendable {
         try await Self.decode(Receipt.self, from: request(.receipt, id: id))
     }
 
+    func notification(_ reference: String) async throws -> Receipt {
+        try await Self.decode(Receipt.self, from: request(.notification, id: reference))
+    }
+
     func decide(_ receipt: Receipt, approve: Bool) async throws -> Receipt {
         let data = try await request(approve ? .approve : .deny, id: receipt.id, digest: receipt.digest)
         return try Self.decode(Receipt.self, from: data)
     }
 
-    func register(_ token: String) async throws {
-        let hex = token.lowercased()
-        guard hex.wholeMatch(of: #/[a-f0-9]+/#) != nil, hex.count.isMultiple(of: 2) else { throw Failure.token }
-        _ = try await request(.register, token: hex)
+    func register(_ token: String, start: String, urgentUntil: Int64) async throws {
+        _ = try await request(.alerts, id: String(urgentUntil), digest: start, token: token)
     }
 
-    private enum Action: String { case inbox, receipt, approve, deny, register }
+    func registerActivity(_ session: String, token: String) async throws {
+        _ = try await request(.activity, id: session, token: token)
+    }
+
+    private enum Action: String { case inbox, receipt, notification, approve, deny, alerts, activity }
     private struct Challenge: Decodable { let nonce: String }
 
     private func request(_ action: Action, id: String = "", digest: String = "", token: String = "") async throws -> Data {
@@ -101,7 +107,7 @@ final class Phone: Sendable {
         return try await post([
             "action": action.rawValue, "code": code, "nonce": nonce, "id": id,
             "digest": digest, "token": token, "signature": signature,
-        ], expecting: action == .register ? 204 : 200)
+        ], expecting: action == .alerts || action == .activity ? 204 : 200)
     }
 
     private static func makeKey(decision: Bool) throws -> (key: Data, publicKey: Data) {
@@ -222,12 +228,11 @@ final class Phone: Sendable {
     }
 
     enum Failure: LocalizedError {
-        case link, token, keys, authentication, storage, network, response, status(Int)
+        case link, keys, authentication, storage, network, response, status(Int)
 
         var errorDescription: String? {
             switch self {
             case .link: return String(localized: "Invalid gateway pairing link.")
-            case .token: return String(localized: "Invalid notification token.")
             case .keys: return String(localized: "Cannot use the device keys. Check biometric enrollment and pair again.")
             case .authentication: return String(localized: "Biometric confirmation failed or was cancelled.")
             case .storage: return String(localized: "Could not access the pairing in Keychain.")

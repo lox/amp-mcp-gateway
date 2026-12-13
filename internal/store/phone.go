@@ -3,8 +3,29 @@ package store
 import (
 	"context"
 	"database/sql"
+	"encoding/base64"
 	"errors"
 )
+
+// PhoneReference hides caller-chosen IDs from APNs. Only a signed read can resolve one.
+func (s *Store) PhoneReference(code, id string) string {
+	return base64.RawURLEncoding.EncodeToString(s.seal("phone-alert:"+code, []byte(id)))
+}
+
+func (s *Store) ResolvePhoneReference(code, ref string) (string, error) {
+	b, err := base64.RawURLEncoding.Strict().DecodeString(ref)
+	if err != nil {
+		return "", err
+	}
+	id, err := s.open("phone-alert:"+code, b)
+	return string(id), err
+}
+
+func (s *Store) PendingCount(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT count(*) FROM operations WHERE status='pending' AND expires>unixepoch()`).Scan(&n)
+	return n, err
+}
 
 func (s *Store) LoadPhone(ctx context.Context) ([]byte, error) {
 	var b []byte
