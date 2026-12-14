@@ -819,7 +819,7 @@
   }
   :where(html.dashboard) .policy-columns,
   :where(html.dashboard) .policy-row {
-    @apply grid grid-cols-[minmax(0,1fr)_210px_32px] gap-[14px] items-center;
+    @apply grid grid-cols-[minmax(0,1fr)_260px_32px] gap-[14px] items-center;
   }
   :where(html.dashboard) .policy-columns {
     background: #f5f7f3;
@@ -917,7 +917,7 @@
   }
   :where(html.dashboard) .bulk-mode .policy-columns,
   :where(html.dashboard) .bulk-mode .policy-row {
-    @apply grid-cols-[20px_minmax(0,1fr)_230px];
+    @apply grid-cols-[20px_minmax(0,1fr)_260px];
   }
   :where(html.dashboard) .bulk-mode .policy-columns span:last-child {
     @apply hidden;

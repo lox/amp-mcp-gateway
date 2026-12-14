@@ -7,7 +7,7 @@ import (
 )
 
 var page = template.Must(template.New("page").Funcs(auditTemplateFuncs).Funcs(reviewTemplateFuncs).Parse(webui.UserMenu + auditHTML + reviewsHTML + javascriptHTML + relayHTML + iphoneHTML + `{{define "suggestion"}}{{if .Suggestion.Policy}}
-<details class="policy-suggestion" name="policy-explanation"><summary aria-label="Why {{if .Suggestion.Model}}Jev suggested{{else}}we require{{end}} {{if eq .Suggestion.Policy "allow"}}Allow{{else}}approval{{end}} for {{.Tool.Name}}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v1"/></svg></summary><div class="suggestion-popover"><strong>{{if .Suggestion.Model}}Jev suggested {{if eq .Suggestion.Policy "allow"}}Allow{{else}}Require approval{{end}}{{else}}Approval fallback{{end}}</strong><p>{{.Suggestion.Reason}}</p>{{if .Suggestion.Model}}<p class="help">Based on tool metadata, not a safety guarantee.<br>Model: {{.Suggestion.Model}}</p>{{end}}</div></details>
+<details class="policy-suggestion" name="policy-explanation"><summary aria-label="Why {{if .Suggestion.Model}}Jev suggested{{else}}we recommend{{end}} {{if eq .Suggestion.Policy "allow"}}Allow{{else}}approval{{end}} for {{.Tool.Name}}"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.5" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v1"/></svg></summary><div class="suggestion-popover"><strong>{{if .Suggestion.Model}}Jev suggested {{if eq .Suggestion.Policy "allow"}}Allow{{else}}Require approval{{end}}{{else}}Approval fallback: we recommend Require approval{{end}}</strong><p>{{.Suggestion.Reason}}</p>{{if .Suggestion.Model}}<p class="help">Based on tool metadata, not a safety guarantee.<br>Model: {{.Suggestion.Model}}</p>{{end}}</div></details>
 {{end}}{{end}}
 {{define "health"}}{{if .}}
 <details class="health-details"><summary><span class="badge {{if or (eq .Status "Healthy") (eq .Status "Connected")}}succeeded{{else}}pending{{end}}">{{.Status}}</span><span class="visually-hidden"> · Connection diagnostics</span></summary>
@@ -306,13 +306,13 @@ if (sessionStorage.getItem('setup-tools') === location.pathname) {
 </div>
 {{if and .Connection.Relay (not .Connection.RelayCode)}}<a class="button primary" href="/integrations/devices/{{.Connection.ID}}">Pair device</a>
 {{else if not .Connection.ReviewOAuth}}
-<div class="refresh-tools"><button type="submit" formnovalidate class="{{if not .Rows}}primary{{end}}" formaction="/connections/{{.Connection.ID}}/discover">Refresh tools</button>{{if .JevAvailable}}<details class="refresh-options" name="policy-explanation"><summary aria-label="Refresh options">⋯</summary><div class="suggestion-popover"><button type="submit" formnovalidate name="skip_jev" value="true" formaction="/connections/{{.Connection.ID}}/discover">Refresh without Jev</button><p class="help">Keep tool metadata here. New tools require approval.</p></div></details>{{end}}</div>
+<div class="refresh-tools"><button type="submit" formnovalidate class="{{if not .Rows}}primary{{end}}" formaction="/connections/{{.Connection.ID}}/discover">Refresh tools</button>{{if .JevAvailable}}<details class="refresh-options" name="policy-explanation"><summary aria-label="Refresh options">⋯</summary><div class="suggestion-popover"><button type="submit" formnovalidate name="skip_jev" value="true" formaction="/connections/{{.Connection.ID}}/discover">Refresh without Jev</button><p class="help">Keep tool metadata here.</p></div></details>{{end}}</div>
 {{end}}</div>
 {{if .Pending}}<p class="help">Preview only. Save to apply these permissions.{{if .Changed}} Changed tools require approval again unless blocked.{{end}}</p>
 {{else if .Rows}}<p class="help" id="autosave-hint" hidden>Individual permissions save immediately. Saving cancels queued requests.</p>
 {{else if not .Rows}}<p class="help">Agents have no access. {{if .Refreshed}}The server returned an empty list.{{else if .Connection.ReviewOAuth}}Connect your account first.{{else if and .Connection.Relay (not .Connection.RelayConnected)}}Connect the device first.{{else}}Refresh tools, choose permissions and save to finish setup.{{end}}</p>{{end}}
 {{if .Draft.Removed}}<details open><summary>Removed on save</summary><ul>{{range .Draft.Removed}}<li><code>{{.}}</code></li>{{end}}</ul></details>{{end}}
-{{if .JevAvailable}}<p class="help">On refresh, Jev classifies new tools via TypeSafe using their names, descriptions and schemas.</p>{{else if .Added}}<details><summary>About suggested permissions</summary><p class="help">Automatic suggestions unavailable: TYPESAFE_API_KEY is not set. New tools require approval unless blocked.</p></details>{{end}}
+{{if .JevAvailable}}<p class="help">On refresh, Jev suggests permissions via TypeSafe using tool names, descriptions and schemas. Suggestions never change access.</p>{{else if .Added}}<details><summary>About suggested permissions</summary><p class="help">Automatic suggestions unavailable: TYPESAFE_API_KEY is not set.</p></details>{{end}}
 </section>
 {{end}}
 <details class="access-settings"><summary>Thread access &amp; default permission <span id="default-summary"></span></summary>
@@ -320,7 +320,7 @@ if (sessionStorage.getItem('setup-tools') === location.pathname) {
 {{if .Connection.InheritedPrivate}}<p class="note">The stored secret requires private solo threads regardless of this connection's thread setting.</p>{{end}}
 <fieldset class="permission-default"><legend>Default permission for tools</legend><p class="help">Applies to tools without an exception.</p>
 <div class="default-options"><label><input type="radio" name="default_policy" value="deny" {{if eq .Draft.Default "deny"}}checked{{end}}><span>Block</span></label><label><input type="radio" name="default_policy" value="require_approval" {{if eq .Draft.Default "require_approval"}}checked{{end}}><span>Require approval</span></label><label><input type="radio" name="default_policy" value="allow" {{if eq .Draft.Default "allow"}}checked{{end}}><span>Allow</span></label></div>
-<p id="default-warning" class="default-warning" {{if ne .Draft.Default "allow"}}hidden{{end}}>Allow permits calls without approval for tools using the connection default. New tools get explicit reviewable policies. Tool names and read-only hints are not a safety guarantee.</p></fieldset>
+<p id="default-warning" class="default-warning" {{if ne .Draft.Default "allow"}}hidden{{end}}>Tools using this default run without approval. Check the preview before saving.</p></fieldset>
 </details>
 <div id="exceptions-card" class="card exceptions-card" {{if not .Rows}}hidden{{end}}><div class="exceptions-heading" {{if $firstReview}}hidden{{end}}><h2 id="tools-heading">Tools</h2>
 <div id="tool-navigation" class="tool-navigation" hidden><button type="button" class="text-button" data-view="all">All tools</button>{{if .Draft.Changes}}<button type="button" class="text-button" data-view="changes">New or changed</button>{{end}}<button type="button" class="text-button" data-view="exceptions">Exceptions</button></div></div>
@@ -332,7 +332,7 @@ if (sessionStorage.getItem('setup-tools') === location.pathname) {
 <p id="tool-count" class="help"></p></div>
 <div class="policy-footer">
 <p id="permission-counts"></p>
-{{if .Draft.Changes}}<label class="confirm-access"><input type="checkbox" required> I reviewed which new or changed tools can run without approval.</label>{{end}}
+{{if .Draft.Changes}}<label class="confirm-access"><input type="checkbox" name="confirm_access" value="true" required> I reviewed which new or changed tools can run without approval.</label>{{end}}
 <div class="actions"><button class="primary">{{if $firstReview}}Finish setup{{else}}Save changes{{end}}</button><a class="button" href="{{if $firstReview}}/connections{{else}}/connections/{{.Connection.ID}}/tools{{end}}">Discard</a></div>
 <p class="help">Saving cancels queued requests. Edits expire in ten minutes.</p></div>
 <div id="save-feedback" class="policy-footer" hidden><span id="edit-status" role="status"></span> <button type="button" id="undo" hidden>Undo</button><a href="/connections/{{.Connection.ID}}/tools" hidden>Reopen permissions</a></div></form>
@@ -401,7 +401,7 @@ if (sessionStorage.getItem('setup-tools') === location.pathname) {
    confirmAccess.parentElement.hidden = !newAllows;
   }
   const summary = counts.allow + ' allowed · ' + counts.require_approval + ' by approval · ' + counts.deny + ' blocked';
-  document.getElementById('permission-counts').textContent = summary;
+  document.getElementById('permission-counts').textContent = (setup ? '' : 'After saving: ') + summary;
   const saved = document.getElementById('saved-counts');
   if (saved && rows.length && !dirty) saved.textContent = summary;
   const visible = rows.filter(row => !row.hidden);

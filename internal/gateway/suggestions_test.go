@@ -146,23 +146,29 @@ func TestDiscoverySuggestionsReviewAndSave(t *testing.T) {
 				t.Fatal("published before save")
 			}
 			draft := g.drafts[match[1]]
-			values = url.Values{"ticket": {match[1]}, "default_policy": {"allow"}}
+			values = url.Values{"ticket": {match[1]}, "default_policy": {draft.Default}}
 			for i, tool := range draft.Tools {
-				want := "require_approval"
-				if tool.Name == "existing" || blocked {
+				want := ""
+				if tool.Name == "existing" {
 					want = "deny"
-				}
-				if tool.Name == "read" && mode == "suggest" {
-					want = "allow"
 				}
 				if tool.Policy != want {
 					t.Fatalf("%s: %s, want %s", tool.Name, tool.Policy, want)
 				}
-				// Owner overrides the suggested read policy before saving.
-				if tool.Name == "read" {
-					want = "deny"
+				if !blocked && tool.Name != "existing" {
+					advice := "require_approval"
+					if tool.Name == "read" && mode == "suggest" {
+						advice = "allow"
+					}
+					if got := draft.Suggestions[tool.ID].Policy; got != advice {
+						t.Fatalf("%s: advice %q, want %q", tool.Name, got, advice)
+					}
 				}
-				values.Set("policy_"+strconv.Itoa(i), want)
+				choice := "deny"
+				if tool.Name == "write" {
+					choice = "inherit"
+				}
+				values.Set("policy_"+strconv.Itoa(i), choice)
 			}
 			// Refreshing must retain both the override and its original explanation,
 			// without sending the already-reviewed metadata again.
@@ -182,14 +188,13 @@ func TestDiscoverySuggestionsReviewAndSave(t *testing.T) {
 					t.Fatal("refresh lost explanation or owner override")
 				}
 			}
+			if !blocked {
+				values.Set("confirm_access", "true")
+			}
 			if w := formRequest(h, cookie, "POST", "/connections/notes/tools", values); w.Code != 303 {
 				t.Fatal(w.Body.String())
 			}
-			wantWrite := "require_approval"
-			if blocked {
-				wantWrite = "deny"
-			}
-			if g.tools["notes.read"].Policy != "deny" || g.tools["notes.write"].Policy != wantWrite {
+			if g.tools["notes.read"].Policy != "deny" || g.tools["notes.write"].Policy != draft.Default {
 				t.Fatal("owner choices not applied")
 			}
 			if w := formRequest(h, cookie, "POST", "/connections/notes/tools", values); w.Code != 409 {

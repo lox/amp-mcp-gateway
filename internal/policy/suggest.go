@@ -30,7 +30,7 @@ type Suggestion struct {
 
 // Suggest fails closed on incomplete evaluations. The caller selects eligible tools.
 func (c Client) Suggest(ctx context.Context, tool Tool) Suggestion {
-	fallback := Suggestion{Policy: "require_approval", Reason: "Jev is unavailable or returned an incomplete assessment. Approval is required until you choose otherwise."}
+	fallback := Suggestion{Policy: "require_approval", Reason: "Jev is unavailable or returned an incomplete assessment."}
 	if c.Key == "" {
 		return fallback
 	}
@@ -109,7 +109,7 @@ func (c Client) Suggest(ctx context.Context, tool Tool) Suggestion {
 	suggestion := Suggestion{Policy: "require_approval", Model: result.Model}
 	if len(reasons) == 0 && safe >= 0.95 {
 		suggestion.Policy = "allow"
-		suggestion.Reason = "Appears limited to public, non-sensitive reads with no identified side effects. Calls can run without approval."
+		suggestion.Reason = "Appears limited to public, non-sensitive reads with no identified side effects."
 	} else {
 		if len(reasons) == 0 {
 			reasons = append(reasons, "Uncertain whether this tool only reads public, non-sensitive information.")

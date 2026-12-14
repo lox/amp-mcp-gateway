@@ -14,7 +14,7 @@ separate copies of this matrix in each document.
 | --- | --- | --- |
 | One MCP endpoint | Implemented | Streamable HTTP with `find_tools`, `call_tools`, `get_operation`, `propose_policy_changes`, `propose_integration`. |
 | Agent policy proposals | Implemented | Immutable multi-provider batches; before/after browser review, owner-only apply/discard, 24-hour expiry and catalogue binding. No agent self-approval. |
-| Jev policy suggestions | Implemented | Dashboard discovery automatically suggests policies for new tools, with inline explanations before the owner saves. Missing key or classification failure requires approval; saved choices and blocked defaults are preserved. |
+| Jev policy suggestions | Implemented | [Jev recommends permissions](dev.md#suggest-approval-policies-with-jev) without overriding the connection default or saved choices. |
 | Tool discovery | Partial | Keyword search returns pinned schemas and policies; no semantic/Jev ranking. |
 | MCP usage skills | Implemented | Native Skills extension serves the gateway workflow with lazy, digest-bound files; see the [contract and client acceptance check](dev.md#mcp-usage-skills). No upstream skill ingestion. |
 | Exact execution routing | Implemented | Explicit tool ID and schema validation before dispatch to a configured upstream. |

@@ -8,8 +8,7 @@ import (
 	"golang.org/x/sync/errgroup"
 )
 
-// suggestPolicies changes only newly discovered, unconfigured tools in this
-// unpublished draft. Existing choices and changed-tool restrictions win.
+// Suggestions explain alternatives without creating permission exceptions.
 func (draft *toolDraft) suggestPolicies(ctx context.Context, enabled bool, client policy.Client, previous []Tool) {
 	draft.Suggestions = make(map[string]policy.Suggestion)
 	ctx, cancel := context.WithTimeout(ctx, 30*time.Second)
@@ -26,18 +25,15 @@ func (draft *toolDraft) suggestPolicies(ctx context.Context, enabled bool, clien
 			continue
 		}
 		if draft.Default == "deny" {
-			// Pin the block so changing the draft default cannot enable an unassessed tool.
-			draft.Tools[i].Policy = "deny"
 			continue
 		}
-		// The connection default may allow calls, but new suggestions must fail closed.
-		results[i] = policy.Suggestion{Policy: "require_approval", Reason: "Jev did not complete an assessment. Approval is required until you choose otherwise."}
+		results[i] = policy.Suggestion{Policy: "require_approval", Reason: "Jev did not complete an assessment."}
 		if !enabled {
-			results[i].Reason = "Refreshed without Jev. No tool metadata was sent to TypeSafe. Approval is required until you choose otherwise."
+			results[i].Reason = "Refreshed without Jev. No tool metadata was sent to TypeSafe."
 			continue
 		}
 		if client.Key == "" {
-			results[i].Reason = "Jev is not configured. Approval is required until you choose otherwise."
+			results[i].Reason = "Jev is not configured."
 			continue
 		}
 		group.Go(func() error {
@@ -52,7 +48,6 @@ func (draft *toolDraft) suggestPolicies(ctx context.Context, enabled bool, clien
 		if result.Policy == "" {
 			continue
 		}
-		draft.Tools[i].Policy = result.Policy
 		draft.Suggestions[draft.Tools[i].ID] = result
 	}
 }

@@ -157,8 +157,8 @@ Supply `TYPESAFE_API_KEY` to the gateway process to enable dashboard suggestions
 In **Connections → Add MCP**, opt in to Jev before clicking **Continue** or
 add the server without fetching. For OAuth, review the endpoints and connect first.
 On **Tools & permissions → Refresh tools**, Jev automatically
-classifies newly discovered tools and preselects suggested permissions. Click the
-info icon beside a permission for its explanation. Override any choice and click
+suggests permissions for new tools without changing the selection. Click the
+info icon beside a permission for its explanation. Choose any exceptions and click
 **Finish setup** (or **Save changes** on refresh) to apply the batch. No CLI or config-file
 editing is needed.
 
@@ -170,12 +170,9 @@ icon explains the original suggestion even if you override it, with the model
 version and a reminder that tool metadata is not a safety guarantee. Classification
 uses at most four concurrent requests and a thirty-second overall budget.
 
-Without a key, discovery still works and the page explains that Jev is unavailable.
-New tools require approval, even if the connection default allows calls. Skipped, failed,
-timed-out or uncertain classifications also require approval. Blocked
-connection defaults give new tools explicit Block permissions, so changing the
-draft default later cannot enable unassessed tools. Existing saved policies and unsaved review
-choices are preserved; changed definitions still require approval unless blocked.
+Discovery works without a key. When the default is **Block**, the gateway skips
+classification. Missing or incomplete assessments recommend approval without
+overriding the [connection default](#defaults-exceptions-and-refreshes).
 
 Jev answers ten separate questions about public reads, writes, deletion,
 communication, spending, permissions, credentials, private data, code/query
@@ -207,7 +204,7 @@ prefix and OAuth callback. As a public read-only example:
 
 Choose **Add without fetching**, open **Thread access & default permission**,
 set the connection default to **Block**, then click **Refresh tools**.
-Set `read_wiki_structure` to **Allow**. Other tools remain explicitly blocked.
+Set `read_wiki_structure` to **Allow**. Other tools inherit **Block**.
 Confirm the choice and click **Finish setup**, then check discovery:
 
 ```sh
@@ -432,8 +429,9 @@ To adopt the default for them, select them in bulk and choose **Use default**
 once. Changing a connection default never overrides explicit choices.
 You can edit saved permissions without fetching the server, including when it is
 offline. **Allow** as the default allows tools using that default without approval.
-New tools receive explicit Jev suggestions or approval fallbacks unless the default
-is **Block**. **Private connection** is
+New MCP and relay tools inherit the connection default. The preview counts update
+as you change it. New tools cannot inherit **Allow** without confirmation.
+**Private connection** is
 an independent connection-wide restriction: its tools retain their allow, approval,
 or block behavior, but are hidden and blocked unless Amp's token verifies a private,
 non-multiplayer thread where no non-owner can influence the call. A fresh token

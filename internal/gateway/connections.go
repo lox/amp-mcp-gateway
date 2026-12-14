@@ -980,8 +980,11 @@ func (g *Gateway) reviewTools(w http.ResponseWriter, r *http.Request, id, previo
 	draft := toolDraft{Connection: id, Tools: tools, Default: previous.Default, Private: previous.Private, Changes: map[string]string{}}
 	for i := range tools {
 		tools[i].Artifact = g.javascriptArtifact(id)
-		if tools[i].Artifact != "" && g.cfg.defaultPolicy(id) != "deny" {
+		if tools[i].Artifact != "" {
 			tools[i].Policy = "require_approval"
+			if g.cfg.defaultPolicy(id) == "deny" || draft.Default == "deny" {
+				tools[i].Policy = "deny"
+			}
 		}
 	}
 	for i := range tools {
@@ -1119,6 +1122,15 @@ func (g *Gateway) saveTools(w http.ResponseWriter, r *http.Request) {
 		g.mu.Unlock()
 		http.Error(w, err.Error(), 400)
 		return
+	}
+	if draft.Default == "allow" && r.PostForm.Get("confirm_access") != "true" {
+		for _, tool := range draft.Tools {
+			if draft.Changes[tool.ID] != "" && tool.Policy == "" {
+				g.mu.Unlock()
+				http.Error(w, "Confirm new or changed tools that inherit Allow.", http.StatusBadRequest)
+				return
+			}
+		}
 	}
 	next := g.catalogue()
 	next.ToolDefaults = maps.Clone(next.ToolDefaults)
