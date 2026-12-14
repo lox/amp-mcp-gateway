@@ -127,6 +127,9 @@ func TestRelayPairingIsApprovedAndRevokedOnTheDashboard(t *testing.T) {
 	if relayKey(g) != public {
 		t.Fatal("approved key was not pinned")
 	}
+	if settings := formRequest(h, cookie, "GET", "/integrations/devices/device", nil); !strings.Contains(settings.Body.String(), "Permissions saved") {
+		t.Fatal("paired device with existing tools prompted to repeat setup")
+	}
 	// A new device key is new authority: requests queued before it never run on it.
 	if o, _ := s.Get(t.Context(), queued.ID); o.Status != store.OperationDenied {
 		t.Fatalf("queued request after pairing = %s, want denied", o.Status)
@@ -156,6 +159,12 @@ func TestRelayPairingIsApprovedAndRevokedOnTheDashboard(t *testing.T) {
 	}
 	if settings := formRequest(h, cookie, "GET", "/integrations/devices/device", nil).Body.String(); !strings.Contains(settings, "No device is paired.") {
 		t.Fatal("settings page still shows a paired device")
+	}
+	if w := formRequest(h, cookie, "POST", "/integrations/devices/other/approve", url.Values{"code": {code}}); w.Code != http.StatusSeeOther {
+		t.Fatalf("pairing after revocation = %d", w.Code)
+	}
+	if settings := formRequest(h, cookie, "GET", "/integrations/devices/other", nil); !strings.Contains(settings.Body.String(), "Set up tools") || strings.Contains(settings.Body.String(), "Permissions saved") {
+		t.Fatal("pairing alone must not indicate that permissions are saved")
 	}
 }
 

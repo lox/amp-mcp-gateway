@@ -48,7 +48,14 @@ On your machine, open `http://localhost:8080`. Sign in with **demo-only** and cl
 **Connect / reconnect OAuth** before submitting a notes request. The fake provider
 authorizes immediately. Nothing connects to a real account.
 
-The two loopback fixtures on port 8091 are `reference.echo` (allowed) and
+In **Connections → Add MCP**, choose **Try public sample** or **Try OAuth sample**,
+review the settings and click **Continue**. For OAuth, click **Sign in**.
+Both samples use fixed demo settings and open a tool preview.
+To try an update, open **reference → Refresh tools**.
+Only `count_words` is new. **All tools** shows that `echo` keeps its saved access.
+Discard to repeat the preview. The orb demo disables external policy suggestions.
+
+The two preconfigured loopback tools on port 8091 are `reference.echo` (allowed) and
 `notes.create` (approval required). Both return the supplied text; the notes fixture
 does not maintain a separate notes database. Demo keys are generated once in
 `.local/demo-secrets.json`, mode 0600, and never printed by the helper client.
@@ -147,11 +154,12 @@ and approval rules for any local execution; a remote skill cannot grant it.
 ## Suggest approval policies with Jev
 
 Supply `TYPESAFE_API_KEY` to the gateway process to enable dashboard suggestions.
-In **Connections → Add MCP**, add the server and connect OAuth if needed, then
-open **Tools & permissions** and click **Refresh tools**. Jev automatically
-classifies newly discovered tools and preselects suggested permissions. Click the
-info icon beside a permission for its explanation. Override any choice and click
-**Save changes** to apply the batch to the live catalogue. No CLI or config-file
+In **Connections → Add MCP**, opt in to Jev before clicking **Continue** or
+add the server without fetching. For OAuth, review the endpoints and connect first.
+On **Tools & permissions → Refresh tools**, Jev automatically
+suggests permissions for new tools without changing the selection. Click the
+info icon beside a permission for its explanation. Choose any exceptions and click
+**Finish setup** (or **Save changes** on refresh) to apply the batch. No CLI or config-file
 editing is needed.
 
 New tool names, descriptions and input schemas go to TypeSafe.
@@ -162,12 +170,9 @@ icon explains the original suggestion even if you override it, with the model
 version and a reminder that tool metadata is not a safety guarantee. Classification
 uses at most four concurrent requests and a thirty-second overall budget.
 
-Without a key, discovery still works and the page explains that Jev is unavailable.
-New tools require approval, even if the connection default allows calls. Skipped, failed,
-timed-out or uncertain classifications also require approval. Blocked
-connection defaults give new tools explicit Block permissions, so changing the
-draft default later cannot enable unassessed tools. Existing saved policies and unsaved review
-choices are preserved; changed definitions still require approval unless blocked.
+Discovery works without a key. When the default is **Block**, the gateway skips
+classification. Missing or incomplete assessments recommend approval without
+overriding the [connection default](#defaults-exceptions-and-refreshes).
 
 Jev answers ten separate questions about public reads, writes, deletion,
 communication, spending, permissions, credentials, private data, code/query
@@ -185,15 +190,22 @@ operation invalidation. Jev is never called during tool execution.
 
 ## Connect a remote MCP
 
-After signing in, open **Connections → Add MCP**. As a public read-only example:
+After signing in, open **Connections → Add MCP** and paste the server URL.
+The gateway automatically tries to list tools anonymously and checks
+OAuth metadata if challenged. It doesn't call tools, register a client or save a
+connection at this step. Review the suggested authentication method or choose one
+manually if detection fails. You can edit the name suggested from the hostname
+and optionally label the account for approval requests. The name sets the tool
+prefix and OAuth callback. As a public read-only example:
 
 - Connection name: `public-docs`
 - MCP server URL: `https://mcp.deepwiki.com/mcp`
 - Authentication: **None — public server**
 
-Add the server, set the connection default to **Block**, then click **Refresh tools**.
-Choose **All tools**, and set `read_wiki_structure` to
-**Allow**. Other tools remain explicitly blocked. Save, then check discovery:
+Choose **Add without fetching**, open **Thread access & default permission**,
+set the connection default to **Block**, then click **Refresh tools**.
+Set `read_wiki_structure` to **Allow**. Other tools inherit **Block**.
+Confirm the choice and click **Finish setup**, then check discovery:
 
 ```sh
 mise exec -- go run ./cmd/demo-client -args '{"query":"public-docs"}'
@@ -203,8 +215,11 @@ For private providers, choose **Bearer token** or **OAuth**. OAuth discovers the
 provider's metadata and tries dynamic client registration. If registration is
 unavailable, expand **Use an existing OAuth client** and supply its client ID and,
 if required, secret. Register the callback shown in the form with that provider.
-Review the discovered authorization endpoint, token endpoint and scopes, check the
-review confirmation, then click **Connect OAuth** (or **Reconnect OAuth**).
+Review the requested access, sign-in URL and token URL. Click **Sign in** to
+accept those destinations. First sign-in opens a tool preview without sending
+metadata to Jev. If the preview doesn't open automatically, click **Choose tools**.
+Agents have no access until you save permissions. **Finish later** leaves setup incomplete.
+To reconnect an existing account, use **Reconnect OAuth** in **Settings**.
 **Test connection**, beside reconnect,
 initializes MCP and lists tools without executing a tool or changing permissions.
 It updates health inline, preserving unsaved tool edits. **Healthy** means that
@@ -388,14 +403,21 @@ IP allowlisting and provider execution have not been validated.
 
 ### Defaults, exceptions and refreshes
 
-The suggested connection default is **Require approval**. The page starts with
-**Exceptions**. **Add exception** opens the full tool list; choose a permission
-for any tool you want to override. Searching from any view searches all tools in
-the connection. Clearing the query restores that view. Inherited permissions show
+The suggested connection default is **Require approval**. Saved permissions open
+on **All tools**. Refresh focuses on **New or changed** when there are definitions
+to review. Search and bulk selection there stay within those changes. Switch to
+**All tools** to include unchanged tools. **Exceptions** shows overrides, and
+searching there searches the whole connection. Inherited permissions show
 **Default: Require approval**, **Default: Allow** or **Default: Block**, reflecting
 the current draft default. Explicit exceptions keep their own permission.
-Select visible tools and click a bulk permission button. Edits are staged until
-**Save changes**. Filtering clears hidden selections. The remove button or the
+On first review, **Finish setup** publishes the tools. Confirm any new or
+changed tools set to run without approval. On saved tools, individual permission
+changes save immediately with JavaScript enabled. **Undo** restores the last
+permission. An individual save cancels queued requests and standing approvals
+for that connection only. Undo cannot restore those requests or approvals.
+Bulk edits, default or thread access changes and refreshes with changes start a
+batch. All further edits stay in the batch until **Save changes** or **Discard**.
+Filtering clears hidden selections. The remove button in **Exceptions** or the
 **Default: …** option removes an exception; **Use default** does the same in bulk.
 Expand a tool to read its description and schema; names and read-only annotations
 never grant permissions.
@@ -407,8 +429,9 @@ To adopt the default for them, select them in bulk and choose **Use default**
 once. Changing a connection default never overrides explicit choices.
 You can edit saved permissions without fetching the server, including when it is
 offline. **Allow** as the default allows tools using that default without approval.
-New tools receive explicit Jev suggestions or approval fallbacks unless the default
-is **Block**. **Private connection** is
+New MCP and relay tools inherit the connection default. The preview counts update
+as you change it. New tools cannot inherit **Allow** without confirmation.
+**Private connection** is
 an independent connection-wide restriction: its tools retain their allow, approval,
 or block behavior, but are hidden and blocked unless Amp's token verifies a private,
 non-multiplayer thread where no non-owner can influence the call. A fresh token

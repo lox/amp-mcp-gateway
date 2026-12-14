@@ -373,6 +373,7 @@ func (g *Gateway) registerConnections(mux *http.ServeMux) {
 	mux.HandleFunc("GET /policy-proposals/{ticket}", g.reviewPolicies)
 	mux.HandleFunc("POST /policy-proposals/{ticket}/{decision}", g.decidePolicies)
 	mux.HandleFunc("GET /connections/new", func(w http.ResponseWriter, r *http.Request) { g.addPage(w, r, nil, "", false) })
+	mux.HandleFunc("POST /connections/detect", g.detectConnection)
 	mux.HandleFunc("POST /connections", g.addConnection)
 	mux.HandleFunc("GET /connections/{id}/tools", g.connectionTools)
 	mux.HandleFunc("POST /connections/{id}/discover", g.discoverTools)
@@ -430,11 +431,58 @@ func (g *Gateway) registerConnections(mux *http.ServeMux) {
 	})
 }
 
-func (g *Gateway) addPage(w http.ResponseWriter, r *http.Request, values map[string]string, message string, existingClientRequired bool) {
-	if values == nil {
-		values = map[string]string{"auth": "oauth"}
+func (g *Gateway) detectConnection(w http.ResponseWriter, r *http.Request) {
+	if parseForm(w, r, 16<<10) != nil {
+		http.Error(w, "invalid form", 400)
+		return
 	}
-	g.render(w, r, map[string]any{"AddConnection": true, "Values": values, "Error": message, "BaseURL": g.cfg.BaseURL, "ExistingOAuthClientRequired": existingClientRequired})
+	raw := strings.TrimSpace(r.PostForm.Get("url"))
+	values := map[string]string{"url": raw}
+	if r.PostForm.Has("edit") {
+		g.addPage(w, r, values, "", false)
+		return
+	}
+	switch {
+	case g.cfg.DemoOAuth != nil && raw == g.cfg.DemoOAuth.URL:
+		values["auth"], values["id"] = "oauth", "notes"
+	case g.cfg.DemoServer != "" && raw == g.cfg.DemoServer:
+		values["auth"], values["id"] = "none", "sample"
+	default:
+		if err := upstream.ValidatePublicURL(raw); err != nil || len(raw) > 2048 {
+			message := "The server URL is too long."
+			if err != nil {
+				message = err.Error()
+			}
+			w.WriteHeader(400)
+			g.addPage(w, r, values, message, false)
+			return
+		}
+		values["auth"] = upstream.DetectAuthentication(r.Context(), upstream.Connection{URL: raw, PublicOnly: true})
+		u, _ := url.Parse(raw)
+		values["id"] = "server"
+		for _, part := range strings.Split(strings.ToLower(u.Hostname()), ".") {
+			if part != "www" && part != "api" && part != "mcp" && connectionID.MatchString(part) {
+				values["id"] = part
+				break
+			}
+		}
+	}
+	base := values["id"]
+	g.mu.RLock()
+	for i := 2; g.cfg.idInUse(values["id"]); i++ {
+		suffix := "-" + strconv.Itoa(i)
+		values["id"] = base[:min(len(base), 60-len(suffix))] + suffix
+	}
+	g.mu.RUnlock()
+	g.addPage(w, r, values, "", false)
+}
+
+func (g *Gateway) addPage(w http.ResponseWriter, r *http.Request, values map[string]string, message string, existingClientRequired bool) {
+	_, settings := values["auth"]
+	g.render(w, r, map[string]any{
+		"AddConnection": true, "DemoServer": g.cfg.DemoServer, "DemoOAuth": g.cfg.DemoOAuth, "Settings": settings, "JevAvailable": g.policyClient.Key != "",
+		"Values": values, "Error": message, "BaseURL": g.cfg.BaseURL, "ExistingOAuthClientRequired": existingClientRequired,
+	})
 }
 
 func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request) {
@@ -460,9 +508,13 @@ func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request) {
 		fail("One of the fields is too long.")
 		return
 	}
-	if err := upstream.ValidatePublicURL(values["url"]); err != nil {
-		fail(err.Error())
-		return
+	sample := g.cfg.DemoServer != "" && values["url"] == g.cfg.DemoServer && values["auth"] == "none"
+	demoOAuth := g.cfg.DemoOAuth != nil && values["url"] == g.cfg.DemoOAuth.URL && values["auth"] == "oauth"
+	if !sample && !demoOAuth {
+		if err := upstream.ValidatePublicURL(values["url"]); err != nil {
+			fail(err.Error())
+			return
+		}
 	}
 	g.mu.RLock()
 	exists := g.cfg.idInUse(values["id"])
@@ -471,7 +523,7 @@ func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request) {
 		fail("That connection name is already in use.")
 		return
 	}
-	c := upstream.Connection{ID: values["id"], URL: values["url"], Account: values["account"], PublicOnly: true}
+	c := upstream.Connection{ID: values["id"], URL: values["url"], Account: values["account"], PublicOnly: !sample}
 	switch values["auth"] {
 	case "none":
 		c.NoAuth = true
@@ -482,6 +534,11 @@ func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	case "oauth":
+		if demoOAuth {
+			c.PublicOnly = false
+			c.OAuth = g.cfg.DemoOAuth.OAuth
+			break
+		}
 		var err error
 		c.OAuth, err = upstream.DiscoverOAuth(r.Context(), c.URL, g.cfg.BaseURL+"/connections/"+c.ID+"/callback", values["client_id"], strings.TrimSpace(r.PostForm.Get("client_secret")))
 		if err != nil {
@@ -505,6 +562,10 @@ func (g *Gateway) addConnection(w http.ResponseWriter, r *http.Request) {
 	g.mu.Unlock()
 	if err != nil {
 		fail(err.Error())
+		return
+	}
+	if c.OAuth == nil && r.PostForm.Has("review") {
+		g.reviewTools(w, r, c.ID, "", r.PostForm.Has("use_jev"))
 		return
 	}
 	http.Redirect(w, r, "/connections/"+c.ID+"/tools", http.StatusSeeOther)
@@ -639,6 +700,7 @@ func (g *Gateway) connectionView(id string) map[string]any {
 			}
 			if c.Relay != nil {
 				g.relayView(connection, c)
+				connection["HasTools"] = slices.ContainsFunc(g.cfg.Tools, func(t Tool) bool { return t.Connection == id })
 			}
 			if c.OAuth != nil {
 				connection["AuthURL"], connection["TokenURL"], connection["Scopes"] = c.OAuth.AuthURL, c.OAuth.TokenURL, strings.Join(c.OAuth.Scopes, " ")
@@ -733,9 +795,13 @@ func (g *Gateway) connectionRows(ctx context.Context) ([]connectionRow, error) {
 		if row.Disabled {
 			continue // Agents cannot use it, so its health needs no action.
 		}
+		row.Attention = row.Tools == 0
 		switch row.Health.Status {
 		case "Healthy", "Connected", "Not tested", "Updating credentials", "Refresh delayed":
 		case "Not connected":
+			if row.Auth == "OAuth" && row.Tools == 0 {
+				continue // Finish setup already leads to sign-in.
+			}
 			row.Attention, row.Fix = true, "Connect"
 		case "Reconnect required", "Refresh uncertain":
 			row.Attention, row.Fix = true, "Reconnect"
@@ -769,16 +835,46 @@ func (g *Gateway) connectionSettings(w http.ResponseWriter, r *http.Request) {
 	g.render(w, r, map[string]any{"ConnectionSettings": true, "Connection": connection})
 }
 
+func (draft toolDraft) pending(cfg Config) bool {
+	if draft.Default != cfg.defaultPolicy(draft.Connection) || draft.Private != cfg.PrivateConnections[draft.Connection] || len(draft.Changes)+len(draft.Removed) > 0 {
+		return true
+	}
+	// Compare stored exceptions, not compiled policies: inheriting is distinct
+	// from explicitly selecting the same permission as the default.
+	stored := make(map[string]string, len(draft.Tools))
+	for _, tool := range cfg.Tools {
+		if tool.Connection == draft.Connection {
+			stored[tool.ID] = tool.Policy
+		}
+	}
+	for _, tool := range draft.Tools {
+		if policy, ok := stored[tool.ID]; !ok || policy != tool.Policy {
+			return true
+		}
+	}
+	return len(stored) != len(draft.Tools)
+}
+
 func (g *Gateway) toolsPage(w http.ResponseWriter, r *http.Request, id string, tools []Tool, ticket, message string, saved bool) {
 	connection := g.connectionView(id)
 	g.mu.RLock()
 	draft := g.drafts[ticket]
+	pending := draft.pending(g.cfg)
 	g.mu.RUnlock()
 	if connection == nil {
 		http.NotFound(w, nil)
 		return
 	}
-	connection["Health"] = g.upstream.Health(r.Context(), id)
+	health := g.upstream.Health(r.Context(), id)
+	connection["Health"] = health
+	connection["ReviewOAuth"] = connection["OAuth"] == true && (health.Status == "Not connected" || health.Status == "Reconnect required" || health.Status == "Refresh uncertain")
+	if connection["OAuth"] == true && connection["Disabled"] != true && len(tools) == 0 && draft.Changes == nil && message == "" {
+		switch health.Status {
+		case "Not connected", "Not tested", "Healthy":
+			g.render(w, r, map[string]any{"OAuthSetup": true, "Connection": connection, "JevAvailable": g.policyClient.Key != ""})
+			return
+		}
+	}
 	rows := []map[string]any{}
 	added, changed := 0, 0
 	for _, tool := range tools {
@@ -791,7 +887,11 @@ func (g *Gateway) toolsPage(w http.ResponseWriter, r *http.Request, id string, t
 		schema, _ := json.Marshal(tool.InputSchema)
 		rows = append(rows, map[string]any{"Tool": tool, "Schema": prettyJSON(schema), "Change": draft.Changes[tool.ID], "Suggestion": draft.Suggestions[tool.ID]})
 	}
-	g.render(w, r, map[string]any{"ToolReview": true, "Connection": connection, "Rows": rows, "Ticket": ticket, "Draft": draft, "JevAvailable": g.policyClient.Key != "", "Added": added, "Changed": changed, "Error": message, "Saved": saved})
+	g.render(w, r, map[string]any{
+		"ToolReview": true, "Connection": connection, "Rows": rows, "Ticket": ticket, "Draft": draft,
+		"JevAvailable": g.policyClient.Key != "", "Added": added, "Changed": changed, "Unchanged": len(tools) - added - changed,
+		"Refreshed": draft.Changes != nil, "Pending": pending, "Error": message, "Saved": saved,
+	})
 }
 
 func (g *Gateway) connectionTools(w http.ResponseWriter, r *http.Request) {
@@ -817,11 +917,14 @@ func (g *Gateway) discoverTools(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid form", 400)
 		return
 	}
-	id := r.PathValue("id")
-	previousTicket := r.PostForm.Get("ticket")
+	g.reviewTools(w, r, r.PathValue("id"), r.PostForm.Get("ticket"), !r.PostForm.Has("skip_jev"))
+}
+
+func (g *Gateway) reviewTools(w http.ResponseWriter, r *http.Request, id, previousTicket string, useJev bool) {
 	var previous toolDraft
 	g.mu.Lock()
 	revision := digest(g.catalogue())
+	previous.Private = g.cfg.PrivateConnections[id]
 	if previousTicket != "" {
 		var ok bool
 		previous, ok = g.drafts[previousTicket]
@@ -841,6 +944,9 @@ func (g *Gateway) discoverTools(w http.ResponseWriter, r *http.Request) {
 	}
 	g.mu.Unlock()
 	failed := func(message string) {
+		if r.URL.Path == "/connections" {
+			message = "Server added. " + message
+		}
 		g.toolsPage(w, r, id, previous.Tools, previousTicket, message, false)
 	}
 	discovered, err := g.upstream.ListTools(r.Context(), id)
@@ -874,8 +980,11 @@ func (g *Gateway) discoverTools(w http.ResponseWriter, r *http.Request) {
 	draft := toolDraft{Connection: id, Tools: tools, Default: previous.Default, Private: previous.Private, Changes: map[string]string{}}
 	for i := range tools {
 		tools[i].Artifact = g.javascriptArtifact(id)
-		if tools[i].Artifact != "" && g.cfg.defaultPolicy(id) != "deny" {
+		if tools[i].Artifact != "" {
 			tools[i].Policy = "require_approval"
+			if g.cfg.defaultPolicy(id) == "deny" || draft.Default == "deny" {
+				tools[i].Policy = "deny"
+			}
 		}
 	}
 	for i := range tools {
@@ -923,7 +1032,7 @@ func (g *Gateway) discoverTools(w http.ResponseWriter, r *http.Request) {
 	g.mu.Unlock()
 	// Classification is advisory and may be slow. Never hold the catalogue lock
 	// over a provider request, or publish its result without rechecking the snapshot.
-	draft.suggestPolicies(r.Context(), !r.PostForm.Has("skip_jev"), g.policyClient, previous.Tools)
+	draft.suggestPolicies(r.Context(), useJev, g.policyClient, previous.Tools)
 	// Keep explanations alongside preserved choices when refreshing an unsaved review.
 	for _, tool := range draft.Tools {
 		for _, old := range previous.Tools {
@@ -968,11 +1077,60 @@ func (g *Gateway) saveTools(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "Edit expired or configuration changed. Reopen saved permissions or fetch tools again.", 409)
 		return
 	}
+	if r.PostForm.Has("tool") {
+		if draft.pending(g.cfg) {
+			g.mu.Unlock()
+			http.Error(w, "Review pending changes before saving.", 409)
+			return
+		}
+		index := slices.IndexFunc(draft.Tools, func(t Tool) bool { return t.ID == r.PostForm.Get("tool") })
+		policy := r.PostForm.Get("policy")
+		if index < 0 || (policy != "inherit" && !validPolicy(policy)) {
+			g.mu.Unlock()
+			http.Error(w, "Invalid tool or permission.", 400)
+			return
+		}
+		if policy == "inherit" {
+			policy = ""
+		}
+		next := g.catalogue()
+		next.Tools = slices.Clone(next.Tools)
+		for i, tool := range next.Tools {
+			if tool.ID == draft.Tools[index].ID {
+				next.Tools[i].Policy = policy
+				break
+			}
+		}
+		err := g.commitCatalogue(r.Context(), next, &connectionChange{id: id, reason: "permission-changed"})
+		if err == nil {
+			delete(g.drafts, ticket)
+			draft.Tools = slices.Clone(draft.Tools)
+			draft.Tools[index].Policy = policy
+			ticket, err = g.newDraft(draft)
+		}
+		g.mu.Unlock()
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		json.NewEncoder(w).Encode(map[string]string{"ticket": ticket})
+		return
+	}
 	draft, err := draft.edit(r.PostForm)
 	if err != nil {
 		g.mu.Unlock()
 		http.Error(w, err.Error(), 400)
 		return
+	}
+	if draft.Default == "allow" && r.PostForm.Get("confirm_access") != "true" {
+		for _, tool := range draft.Tools {
+			if draft.Changes[tool.ID] != "" && tool.Policy == "" {
+				g.mu.Unlock()
+				http.Error(w, "Confirm new or changed tools that inherit Allow.", http.StatusBadRequest)
+				return
+			}
+		}
 	}
 	next := g.catalogue()
 	next.ToolDefaults = maps.Clone(next.ToolDefaults)

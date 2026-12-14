@@ -11,7 +11,10 @@
 <section class="card relay-remove"><h2>Remove device</h2><p class="help">This deletes the connection, its tools and their permissions. Audit history and past results remain. To use this device again, add it, pair it and review its tools.</p>
 <form method="post" action="/connections/{{.Connection.ID}}/remove"><label class="flex items-center gap-2"><input type="checkbox" name="confirm" value="remove" required> I understand removal can't be undone.</label><div class="actions"><button class="danger">Remove device</button></div></form></section></div>{{end}}
 {{define "relay-settings"}}<section class="card" aria-labelledby="relay-heading"><h2 id="relay-heading">Pairing {{template "relay-status" .}}</h2>
-{{if .RelayCode}}<dl><dt>Device code</dt><dd><code class="relay-code">{{.RelayCode}}</code></dd></dl>
+{{if .RelayCode}}
+{{if .HasTools}}<p>Permissions saved. <a href="/connections/{{.ID}}/tools">Check for new tools →</a></p>
+{{else}}<p class="note">Paired, but agents have no tools yet. Refresh tools and save permissions to finish setup.</p><a class="button primary" href="/connections/{{.ID}}/tools">Set up tools →</a>{{end}}
+<dl><dt>Device code</dt><dd><code class="relay-code">{{.RelayCode}}</code></dd></dl>
 {{if not .RelayConnected}}<p class="note" role="status">Open or resume the companion app and check its network connection. Calls fail until the device reconnects.</p>{{end}}
 {{else if not .RelayPairing}}<p class="help">No device is paired. Pair your companion app, then open Tools &amp; permissions to choose which tools agents can use.</p>{{end}}
 {{with .RelayPairing}}<div class="relay-pairing">{{if .Code}}

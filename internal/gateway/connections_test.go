@@ -161,6 +161,10 @@ func TestAddConnectionPersistsWithoutPublishingTools(t *testing.T) {
 	if len(g.tools) != 1 {
 		t.Fatal("add published tools")
 	}
+	rows, err := g.connectionRows(t.Context())
+	if err != nil || len(rows) != 2 || rows[0].ID != "new-server" || !rows[0].Attention {
+		t.Fatalf("new server should need setup ahead of configured connections: %+v, %v", rows, err)
+	}
 	var restored Config
 	if err := LoadCatalogue(t.Context(), &restored, s); err != nil {
 		t.Fatal(err)
@@ -190,6 +194,74 @@ func TestAddConnectionPersistsWithoutPublishingTools(t *testing.T) {
 	values.Set("url", "https://127.0.0.1/mcp")
 	if w := formRequest(h, cookie, "POST", "/connections", values); w.Code != 400 {
 		t.Fatal("private URL accepted")
+	}
+}
+
+func TestAddAndReviewLeavesToolsUnpublished(t *testing.T) {
+	g, s, _ := fixture(t)
+	remote := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil)
+	remote.AddTool(&mcp.Tool{Name: "count", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		t.Error("review executed a tool")
+		return nil, nil
+	})
+	server := httptest.NewServer(mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return remote }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true}))
+	defer server.Close()
+	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, cookie := adminUI(t, g, m)
+	values := url.Values{"id": {"sample"}, "url": {server.URL}, "auth": {"none"}, "review": {""}}
+	if w := formRequest(h, cookie, "POST", "/connections", values); w.Code != 400 {
+		t.Fatal("accepted a loopback server outside the demo")
+	}
+	g.cfg.DemoServer = server.URL
+	w := formRequest(h, cookie, "POST", "/connections", values)
+	if w.Code != 200 || !strings.Contains(w.Body.String(), "sample.count") {
+		t.Fatalf("add did not open the tool review: %d", w.Code)
+	}
+	if _, ok := g.tools["sample.count"]; ok {
+		t.Fatal("added a tool before the owner saved permissions")
+	}
+}
+
+func TestSinglePermissionSaveAndUndo(t *testing.T) {
+	g, s, _ := fixture(t)
+	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
+	if err != nil {
+		t.Fatal(err)
+	}
+	h, cookie := adminUI(t, g, m)
+	const path = "/connections/notes/tools"
+	ctx := t.Context()
+	now := time.Now()
+	if _, err := s.Submit(ctx, store.Operation{ID: "unrelated", Connection: "other", Tool: "other.write", Status: "pending", Created: now.Unix(), Expires: now.Add(time.Minute).Unix()}); err != nil {
+		t.Fatal(err)
+	}
+	page := formRequest(h, cookie, "GET", path, nil)
+	match := regexp.MustCompile(`name="ticket" value="([^"]+)"`).FindStringSubmatch(page.Body.String())
+	if len(match) != 2 {
+		t.Fatal("missing edit ticket")
+	}
+	save := func(ticket, policy string) *httptest.ResponseRecorder {
+		return formRequest(h, cookie, "POST", path, url.Values{"ticket": {ticket}, "tool": {"notes.write"}, "policy": {policy}})
+	}
+	w := save(match[1], "deny")
+	var result struct{ Ticket string }
+	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &result) != nil || result.Ticket == "" {
+		t.Fatalf("single save did not return a fresh edit: %d", w.Code)
+	}
+	if save(match[1], "allow").Code != 409 || g.tools["notes.write"].Policy != "deny" {
+		t.Fatal("stale edit overwrote block")
+	}
+	if save(result.Ticket, "require_approval").Code != 200 {
+		t.Fatal("could not undo with the new ticket")
+	}
+	if op, err := s.Get(ctx, "unrelated"); err != nil || op.Status != "pending" {
+		t.Fatalf("single edit cancelled another connection's request: %v %v", op, err)
+	}
+	if op, err := g.submit(agentCtx(t, g), input("after-undo", "test")); err != nil || op.Status != "pending" {
+		t.Fatalf("undo did not restore approval: %v %v", op, err)
 	}
 }
 
@@ -227,11 +299,14 @@ func TestDiscoverReviewPublishAndRevoke(t *testing.T) {
 		return match[1]
 	}
 	ticket := discover()
+	if w := formRequest(h, cookie, "POST", "/connections/notes/tools", url.Values{"ticket": {ticket}, "tool": {"notes.write"}, "policy": {"allow"}}); w.Code != 409 {
+		t.Fatalf("preview accepted single-tool edit: %d", w.Code)
+	}
 	if _, err := g.submit(agentCtx(t, g), input("not-yet-enabled", "test")); err == nil {
 		t.Fatal("discovery enabled tool without save")
 	}
-	if g.drafts[ticket].Tools[0].Policy != "require_approval" || g.drafts[ticket].Default != "require_approval" {
-		t.Fatal("new tool did not require approval")
+	if g.drafts[ticket].Tools[0].Policy != "" || g.drafts[ticket].Default != "require_approval" {
+		t.Fatal("new tool did not inherit approval")
 	}
 	save := func(ticket, policy string) *httptest.ResponseRecorder {
 		return formRequest(h, cookie, "POST", "/connections/notes/tools", url.Values{"ticket": {ticket}, "default_policy": {"require_approval"}, "policy_0": {policy}})
@@ -339,19 +414,26 @@ func TestRefreshDefaultsExceptionsAndOfflineEditing(t *testing.T) {
 		}
 		return match[1]
 	}
-	ticket := ticketFrom(formRequest(h, cookie, "POST", "/connections/notes/discover", nil))
+	review := formRequest(h, cookie, "POST", "/connections/notes/discover", nil)
+	if !strings.Contains(review.Body.String(), "1 new · 3 changed · 1 removed · 1 unchanged") {
+		t.Fatal("refresh did not distinguish preserved tools from changes")
+	}
+	ticket := ticketFrom(review)
 	draft := g.drafts[ticket]
 	if len(draft.Removed) != 1 || draft.Removed[0] != "notes.gone" || draft.Changes["notes.new"] != "New" || draft.Changes["notes.changed"] != "Changed" {
 		t.Fatal("wrong change summary", draft.Changes, draft.Removed)
 	}
 	for _, tool := range draft.Tools {
-		want := map[string]string{"blocked": "deny", "changed": "require_approval", "new": "require_approval", "private": "require_approval", "unchanged": "allow"}[tool.Name]
+		want := map[string]string{"blocked": "deny", "changed": "require_approval", "new": "", "private": "require_approval", "unchanged": "allow"}[tool.Name]
 		if tool.Policy != want {
 			t.Fatalf("%s: %q, want %q", tool.Name, tool.Policy, want)
 		}
 	}
-	save := func(ticket, defaultPolicy string) *httptest.ResponseRecorder {
+	save := func(ticket, defaultPolicy string, confirm bool) *httptest.ResponseRecorder {
 		values := url.Values{"ticket": {ticket}, "default_policy": {defaultPolicy}}
+		if confirm {
+			values.Set("confirm_access", "true")
+		}
 		for i, tool := range g.drafts[ticket].Tools {
 			policy := tool.Policy
 			if policy == "" {
@@ -361,13 +443,16 @@ func TestRefreshDefaultsExceptionsAndOfflineEditing(t *testing.T) {
 		}
 		return formRequest(h, cookie, "POST", "/connections/notes/tools", values)
 	}
-	if w := save(ticket, "allow"); w.Code != 303 {
+	if w := save(ticket, "allow", false); w.Code != 400 || g.tools["notes.new"].Policy != "" {
+		t.Fatal("new tool inherited Allow without confirmation")
+	}
+	if w := save(ticket, "allow", true); w.Code != 303 {
 		t.Fatal(w.Body.String())
 	}
 	if _, ok := g.tools["notes.gone"]; ok {
 		t.Fatal("removed tool stayed available")
 	}
-	if g.tools["notes.new"].Policy != "require_approval" || g.tools["notes.changed"].Policy != "require_approval" || g.tools["notes.private"].Policy != "require_approval" {
+	if g.tools["notes.new"].Policy != "allow" || g.tools["notes.changed"].Policy != "require_approval" || g.tools["notes.private"].Policy != "require_approval" {
 		t.Fatal("incorrect effective refresh policies")
 	}
 	if err := LoadCatalogue(t.Context(), &cfg, s); err != nil {
@@ -385,10 +470,10 @@ func TestRefreshDefaultsExceptionsAndOfflineEditing(t *testing.T) {
 	if bad.Code != 400 || digest(g.catalogue()) != before {
 		t.Fatal("partial form changed live policy")
 	}
-	if w := save(ticket, "deny"); w.Code != 303 {
+	if w := save(ticket, "deny", false); w.Code != 303 {
 		t.Fatal(w.Body.String())
 	}
-	if g.tools["notes.new"].Policy != "require_approval" || g.tools["notes.unchanged"].Policy != "allow" || g.tools["notes.blocked"].Policy != "deny" {
+	if g.tools["notes.new"].Policy != "deny" || g.tools["notes.unchanged"].Policy != "allow" || g.tools["notes.blocked"].Policy != "deny" {
 		t.Fatal("default edit lost exceptions")
 	}
 }
@@ -440,7 +525,7 @@ func TestRefreshPreservesUnsavedPolicies(t *testing.T) {
 		t.Fatal("refresh lost edited default or published unsaved policies")
 	}
 	for _, tool := range draft.Tools {
-		want := map[string]string{"stable": "", "changed": "require_approval", "new": "require_approval"}[tool.Name]
+		want := map[string]string{"stable": "", "changed": "require_approval", "new": ""}[tool.Name]
 		if tool.Policy != want {
 			t.Fatalf("%s: got %q want %q", tool.Name, tool.Policy, want)
 		}

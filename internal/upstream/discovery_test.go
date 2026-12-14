@@ -1,6 +1,7 @@
 package upstream
 
 import (
+	"context"
 	"encoding/json"
 	"net"
 	"net/http"
@@ -10,14 +11,40 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/modelcontextprotocol/go-sdk/mcp"
 	"golang.org/x/oauth2"
 )
+
+func TestDetectAuthentication(t *testing.T) {
+	remote := mcp.NewServer(&mcp.Implementation{Name: "fixture", Version: "1"}, nil)
+	remote.AddTool(&mcp.Tool{Name: "read", InputSchema: map[string]any{"type": "object"}}, func(context.Context, *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		t.Error("detection called a tool")
+		return nil, nil
+	})
+	mux := http.NewServeMux()
+	mux.Handle("/public", mcp.NewStreamableHTTPHandler(func(*http.Request) *mcp.Server { return remote }, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true}))
+	mux.HandleFunc("/private", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="tools"`)
+		w.WriteHeader(401)
+	})
+	mux.HandleFunc("/html", func(w http.ResponseWriter, r *http.Request) { w.Write([]byte("not an MCP server")) })
+	server := httptest.NewServer(mux)
+	defer server.Close()
+	for path, want := range map[string]string{"/public": "none", "/private": "bearer", "/html": "", "/missing": ""} {
+		if got := DetectAuthentication(t.Context(), Connection{URL: server.URL + path, BearerToken: "unused"}); got != want {
+			t.Errorf("%s: detected %q, want %q", path, got, want)
+		}
+	}
+}
 
 func TestDiscoverOAuthRegistrationAndResource(t *testing.T) {
 	var origin string
 	registrations := 0
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /mcp", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("/mcp", func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "" {
+			t.Error("sent credentials during discovery")
+		}
 		w.Header().Set("WWW-Authenticate", `Bearer resource_metadata="`+origin+`/metadata", scope="notes:read"`)
 		w.WriteHeader(401)
 	})
@@ -54,6 +81,9 @@ func TestDiscoverOAuthRegistrationAndResource(t *testing.T) {
 	server := httptest.NewServer(mux)
 	defer server.Close()
 	origin = server.URL
+	if got := DetectAuthentication(t.Context(), Connection{URL: origin + "/mcp", BearerToken: "unused"}); got != "oauth" || registrations != 0 {
+		t.Fatalf("detection = %q, registrations = %d", got, registrations)
+	}
 	o, err := discoverOAuth(t.Context(), origin+"/mcp", "https://gateway.example/connections/notes/callback", "", "", server.Client(), false)
 	if err != nil {
 		t.Fatal(err)
