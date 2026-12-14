@@ -1,3 +1,4 @@
+import ActivityKit
 import SwiftUI
 import UserNotifications
 
@@ -11,6 +12,11 @@ struct GatewayApp: App {
             RootView(model: delegate.model)
                 .tint(.indigo)
                 .privacySensitive()
+                .onOpenURL { url in
+                    if url.absoluteString == "amp-gateway://review" {
+                        Task { await delegate.model.review(.next) }
+                    }
+                }
                 .onChange(of: phase, initial: true) { _, phase in
                     if phase == .active { Task { await delegate.model.activate() } }
                 }
@@ -20,15 +26,16 @@ struct GatewayApp: App {
 
 @MainActor
 final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCenterDelegate {
-    let model = GatewayModel()
+    let model = GatewayModel.shared
 
     func application(_ application: UIApplication, didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]?) -> Bool {
         UNUserNotificationCenter.current().delegate = self
+        model.observeActivities()
         return true
     }
 
     func application(_ application: UIApplication, didRegisterForRemoteNotificationsWithDeviceToken token: Data) {
-        Task { await model.register(token.map { String(format: "%02x", $0) }.joined()) }
+        Task { await model.register(token) }
     }
 
     func application(_ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error) {
@@ -51,15 +58,25 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         _ center: UNUserNotificationCenter, didReceive response: UNNotificationResponse,
         withCompletionHandler completionHandler: @escaping @Sendable () -> Void
     ) {
+        let reference = response.notification.request.content.userInfo["review"] as? String
         Task { @MainActor in
             completionHandler()
-            await model.refresh()
+            if let reference { await model.review(.notification(reference)) }
+            else { await model.refresh() }
         }
     }
 }
 
 @MainActor @Observable
 final class GatewayModel {
+    static let shared = GatewayModel()
+    enum Review { case next, notification(String) }
+    private var queued: Review?
+    private var deviceToken: Data?
+    private var registering = false
+    private var registrationChanged = false
+    var timeSensitive = InterruptionMode(rawValue: UserDefaults.standard.string(forKey: "timeSensitive") ?? "") ?? .requested
+    var live = UserDefaults.standard.bool(forKey: "live")
     private var phone: Phone?
     var address: String { phone?.origin ?? "" }
     var code: String? { paired ? nil : phone?.code }
@@ -75,14 +92,19 @@ final class GatewayModel {
     }
 
     func activate() async {
-        guard phone != nil, !busy else { return }
-        await refresh()
+        // ActivityKit can launch the process while the pairing is still locked.
+        if !busy { await refresh() }
         guard paired, UserDefaults.standard.bool(forKey: "notify") else { return }
         let settings = await UNUserNotificationCenter.current().notificationSettings()
         if settings.authorizationStatus != .authorized {
             pushEnabled = false
         } else if !pushEnabled {
-            UIApplication.shared.registerForRemoteNotifications()
+            await enablePush()
+        } else {
+            await register()
+        }
+        for activity in ApprovalActivity.activities {
+            if let token = activity.pushToken { await updateToken(token, for: activity) }
         }
     }
 
@@ -90,13 +112,20 @@ final class GatewayModel {
         guard !busy else { return }
         busy = true
         error = nil
-        defer { busy = false }
+        defer {
+            busy = false
+            if let queued {
+                self.queued = nil
+                Task { await review(queued) }
+            }
+        }
         do { try await action() }
         catch Phone.Failure.status(401) {
             selected = nil
             inbox = []
             paired = false
             pushEnabled = false
+            await syncIndicators()
             error = "Pairing not confirmed. Refresh /iphone in your browser and confirm if the codes match. If pairing expired, cancel and pair again."
         } catch { self.error = error.localizedDescription }
     }
@@ -110,22 +139,52 @@ final class GatewayModel {
             try phone?.forget()
             UIApplication.shared.unregisterForRemoteNotifications()
             UserDefaults.standard.removeObject(forKey: "notify")
+            UserDefaults.standard.removeObject(forKey: "timeSensitive")
+            UserDefaults.standard.removeObject(forKey: "live")
+            timeSensitive = .requested
+            live = false
+            deviceToken = nil
             phone = nil
             paired = false
             pushEnabled = false
             selected = nil
             inbox = []
+            await syncIndicators()
         }
     }
 
-    func refresh() async {
+    func review(_ target: Review) async {
+        if busy { queued = target; return }
+        // A failed lookup must not leave a different request actionable under the new alert.
+        if selected?.status == "pending" { selected = nil }
+        await refresh(target)
+    }
+
+    func refresh(_ target: Review? = nil) async {
+        if phone == nil { phone = try? Phone.load() }
         guard let phone else { return }
         await perform {
-            inbox = try await phone.inbox()
+            inbox = try await phone.inbox().sorted { $0.urgent == true && $1.urgent != true }
             paired = true
-            if let id = selected?.id {
+            await syncIndicators()
+            switch target {
+            case .notification(let reference):
+                do { selected = try await phone.notification(reference) }
+                catch Phone.Failure.status(404) {
+                    selected = nil
+                    error = "This notification is no longer available."
+                }
+            case .next:
+                if let next = inbox.first { selected = try await phone.receipt(next.id) }
+                else { selected = nil }
+            case nil:
+                guard let id = selected?.id else { return }
                 let current = try await phone.receipt(id)
                 if selected?.id == id { selected = current }
+            }
+            if let selected, selected.status != "pending", inbox.contains(where: { $0.id == selected.id }) {
+                inbox.removeAll { $0.id == selected.id }
+                await syncIndicators()
             }
         }
     }
@@ -151,6 +210,7 @@ final class GatewayModel {
                 if selected?.status == "pending" || selected == nil { throw error }
             }
             inbox.removeAll { $0.id == receipt.id }
+            await syncIndicators()
         }
     }
 
@@ -171,20 +231,95 @@ final class GatewayModel {
 
     func enablePush() async {
         do {
-            guard try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert]) else {
+            guard try await UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .badge]) else {
                 error = "Allow notifications for Gateway in Settings."
                 return
             }
             UserDefaults.standard.set(true, forKey: "notify")
+            for activity in ApprovalActivity.activities where activity.attributes.session == "local" {
+                await activity.end(nil, dismissalPolicy: .immediate)
+            }
+            try? await UNUserNotificationCenter.current().setBadgeCount(inbox.count)
             UIApplication.shared.registerForRemoteNotifications()
         } catch { self.error = error.localizedDescription }
     }
+}
 
-    func register(_ token: String) async {
-        guard let phone, paired else { return }
-        do {
-            try await phone.register(token)
-            if self.phone === phone { pushEnabled = true }
-        } catch { self.error = "Gateway couldn't register this phone for notifications. You can still refresh the inbox." }
+private typealias ApprovalActivity = Activity<ApprovalAttributes>
+
+private extension Data {
+    var hex: String { map { String(format: "%02x", $0) }.joined() }
+}
+
+extension GatewayModel {
+    func setTimeSensitive(_ mode: InterruptionMode) {
+        timeSensitive = mode
+        UserDefaults.standard.set(mode.rawValue, forKey: "timeSensitive")
+        Task { await register() }
+    }
+
+    func setLive(_ enabled: Bool) async {
+        live = enabled
+        UserDefaults.standard.set(live, forKey: "live")
+        await syncIndicators()
+        await register()
+    }
+
+    func register(_ token: Data? = nil) async {
+        if let token { deviceToken = token }
+        if registering { registrationChanged = true; return }
+        registering = true
+        defer { registering = false }
+        repeat {
+            registrationChanged = false
+            guard let phone, paired, let deviceToken else { return }
+            let start = live && ActivityAuthorizationInfo().areActivitiesEnabled ? ApprovalActivity.pushToStartToken?.hex : nil
+            do {
+                try await phone.register(deviceToken.hex, start: start ?? "", timeSensitive: timeSensitive)
+                if self.phone === phone { pushEnabled = true }
+            } catch {
+                if self.phone === phone {
+                    pushEnabled = false
+                    self.error = "Couldn’t update notifications. Check your connection and enable notifications again."
+                }
+            }
+        } while registrationChanged
+    }
+
+    func observeActivities() {
+        Task {
+            for await _ in ApprovalActivity.pushToStartTokenUpdates { await register() }
+        }
+        Task {
+            for await activity in ApprovalActivity.activityUpdates {
+                Task {
+                    if let token = activity.pushToken { await updateToken(token, for: activity) }
+                    for await token in activity.pushTokenUpdates { await updateToken(token, for: activity) }
+                }
+            }
+        }
+    }
+
+    private func updateToken(_ token: Data, for activity: ApprovalActivity) async {
+        guard live else { await activity.end(nil, dismissalPolicy: .immediate); return }
+        guard let phone else { return }
+        do { try await phone.registerActivity(activity.attributes.session, token: token.hex) }
+        catch Phone.Failure.status(409) { await activity.end(nil, dismissalPolicy: .immediate) }
+        catch { /* Retry with the current token on activation after unlock. */ }
+    }
+
+    private func syncIndicators() async {
+        try? await UNUserNotificationCenter.current().setBadgeCount(inbox.count)
+        let state = ApprovalAttributes.ContentState(count: inbox.count, urgent: inbox.first?.urgent == true)
+        let content = ActivityContent(state: state, staleDate: Date.now.addingTimeInterval(3600))
+        for activity in ApprovalActivity.activities {
+            if !live || inbox.isEmpty { await activity.end(nil, dismissalPolicy: .immediate) }
+            else { await activity.update(content) }
+        }
+        // Without remote delivery, keep a locally started review session visible between app switches.
+        if live, !inbox.isEmpty, !UserDefaults.standard.bool(forKey: "notify"), ApprovalActivity.activities.isEmpty,
+           UIApplication.shared.applicationState == .active, ActivityAuthorizationInfo().areActivitiesEnabled {
+            _ = try? ApprovalActivity.request(attributes: ApprovalAttributes(session: "local"), content: content)
+        }
     }
 }

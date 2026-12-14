@@ -10,9 +10,9 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"log/slog"
 	"maps"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -20,8 +20,17 @@ import (
 )
 
 type phoneDevice struct {
-	Code, Token string
-	Read, Sign  []byte
+	Code       string
+	Read, Sign []byte
+	phoneDelivery
+}
+
+type phoneDelivery struct {
+	Token                               string
+	Alerts                              bool
+	TimeSensitive                       string `json:"interruptionMode,omitempty"`
+	StartToken, ActivityID, UpdateToken string
+	Started                             int64
 }
 
 type phonePair struct {
@@ -60,6 +69,7 @@ func (g *Gateway) savePhone(ctx context.Context, device *phoneDevice, actor stri
 		clear(g.challenges)
 	}
 	g.phone = device
+	g.signalPush()
 	return nil
 }
 
@@ -122,29 +132,54 @@ func (g *Gateway) phoneAction(ctx context.Context, q phoneRequest) (any, int) {
 		return nil, 401
 	}
 	switch q.Action {
-	case "register":
+	case "register", "alerts", "activity":
 		if g.apns == nil {
 			return nil, 503
 		}
 		if !apnsDeviceToken.MatchString(q.Token) {
 			return nil, 400
 		}
-		if q.Token != device.Token {
-			updated := *device
+		updated := *device
+		switch q.Action {
+		case "activity":
+			if q.ID == "" || q.ID != device.ActivityID {
+				return nil, 409
+			}
+			updated.UpdateToken = q.Token
+		case "alerts":
+			// The signed ID and digest carry the alert preference and push-to-start token.
+			if (q.ID != "never" && q.ID != "requested" && q.ID != "always") || (q.Digest != "" && !apnsDeviceToken.MatchString(q.Digest)) {
+				return nil, 400
+			}
+			updated.Alerts, updated.Token, updated.StartToken = true, q.Token, q.Digest
+			updated.TimeSensitive = q.ID
+		case "register":
 			updated.Token = q.Token
+		}
+		if updated.phoneDelivery != device.phoneDelivery {
 			if err := g.savePhone(ctx, &updated, ""); err != nil {
 				return nil, 503
 			}
 		}
 		return nil, 204
+	case "notification":
+		id, err := g.store.ResolvePhoneReference(device.Code, q.ID)
+		if err != nil {
+			return nil, 404
+		}
+		o, err := g.store.Get(ctx, id)
+		if err != nil {
+			return nil, 404
+		}
+		return newPhoneReceipt(o), 200
 	case "inbox":
-		list, err := g.store.ListStatus(ctx, store.OperationPending)
+		list, err := g.phoneInbox(ctx, time.Now().Unix())
 		if err != nil {
 			return nil, 503
 		}
 		items := make([]phoneReceipt, 0, len(list))
 		for _, o := range list {
-			items = append(items, phoneReceipt{ID: o.ID, Tool: o.Tool, Account: o.Account, Connection: o.Connection, Thread: o.AmpThreadID, Project: o.AmpProjectID, Shared: o.Influenced, Status: o.Status, Created: o.Created})
+			items = append(items, phoneReceipt{ID: o.ID, Tool: o.Tool, Account: o.Account, Connection: o.Connection, Thread: o.AmpThreadID, Project: o.AmpProjectID, Shared: o.Influenced, Status: o.Status, Created: o.Created, Urgent: o.Urgent})
 		}
 		return items, 200
 	case "receipt", "approve", "deny":
@@ -198,46 +233,31 @@ func (d *phoneDevice) verify(q phoneRequest, origin, owner string) bool {
 // Keep exact JSON number spellings on iOS and never send execution results,
 // which can include private data or a credential redemption URL.
 type phoneReceipt struct {
-	ID         string `json:"id"`
-	Tool       string `json:"tool"`
-	Account    string `json:"account"`
-	Connection string `json:"connection"`
-	Thread     string `json:"thread"`
-	Project    string `json:"project"`
-	Shared     bool   `json:"shared"`
-	Status     string `json:"status"`
-	Created    int64  `json:"created"`
-	Expires    int64  `json:"expires"`
-	Arguments  string `json:"arguments"`
-	Digest     string `json:"digest"`
+	Urgent        bool   `json:"urgent,omitempty"`
+	UrgencyReason string `json:"urgencyReason,omitempty"`
+	ID            string `json:"id"`
+	Tool          string `json:"tool"`
+	Account       string `json:"account"`
+	Connection    string `json:"connection"`
+	Thread        string `json:"thread"`
+	Project       string `json:"project"`
+	Shared        bool   `json:"shared"`
+	Status        string `json:"status"`
+	Created       int64  `json:"created"`
+	Expires       int64  `json:"expires"`
+	Arguments     string `json:"arguments"`
+	Digest        string `json:"digest"`
+}
+
+func (g *Gateway) phoneInbox(ctx context.Context, now int64) ([]store.OperationSummary, error) {
+	list, err := g.store.ListStatus(ctx, store.OperationPending)
+	return slices.DeleteFunc(list, func(o store.OperationSummary) bool { return o.Expires <= now }), err
 }
 
 func newPhoneReceipt(o store.Operation) phoneReceipt {
 	args, _ := json.Marshal(o.Arguments)
 	r := phoneReceipt{ID: o.ID, Tool: o.Tool, Account: o.Account, Connection: o.Connection, Thread: o.AmpThreadID, Project: o.AmpProjectID, Shared: o.AmpThreadMultiplayer || o.AmpThreadNonOwnerCanInfluence, Status: o.Status, Created: o.Created, Expires: o.Expires, Arguments: prettyJSON(args)}
+	r.Urgent, r.UrgencyReason = o.UrgencyReason != "", o.UrgencyReason
 	r.Digest = digest([]any{r, o.Digest, o.ConnectionBinding})
 	return r
-}
-
-func (g *Gateway) deliverPush(ctx context.Context) {
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case id := <-g.store.Pending():
-			g.phoneMu.Lock()
-			device := g.phone
-			g.phoneMu.Unlock()
-			if device == nil || device.Token == "" {
-				continue
-			}
-			o, err := g.store.Get(ctx, id)
-			if err != nil || o.Status != store.OperationPending || o.Expires <= time.Now().Unix() {
-				continue
-			}
-			if err := g.apns.send(ctx, device.Token, o.Expires); err != nil && ctx.Err() == nil {
-				slog.Warn("iPhone notification failed", "error", err)
-			}
-		}
-	}
 }

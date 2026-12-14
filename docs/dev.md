@@ -82,6 +82,14 @@ mise exec -- go run ./cmd/demo-client -tool get_operation -args \
 Reuse a `request_id` only for the exact same request. Poll `get_operation` for the
 result. Do not generate a fresh ID to retry an ambiguous write.
 
+`call_tools` defaults to `"urgency":"normal"`. For an explicit request for
+immediate action, an active incident or a close deadline, add
+`"urgency":"time_sensitive","urgency_reason":"The meeting starts in ten minutes."`
+alongside `request_id`. Only time-sensitive calls take a reason (required, 1–200
+characters, not blank). Waiting for approval alone doesn't qualify. The reason
+is part of the immutable request. It affects [iPhone review](iphone.md), never
+tool arguments, policy, approval lifetime or execution order.
+
 For a new write, the `structuredContent` field of the MCP response looks like:
 
 ```json

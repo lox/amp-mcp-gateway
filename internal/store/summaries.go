@@ -11,6 +11,8 @@ type OperationSummary struct {
 	ID           string `json:"-"`
 	Status       string `json:"-"`
 	Created      int64  `json:"-"`
+	Expires      int64  `json:"-"`
+	Urgent       bool   `json:"urgent,omitempty"`
 	Tool         string `json:"tool"`
 	Account      string `json:"account"`
 	Connection   string `json:"connection"`
@@ -26,7 +28,7 @@ type OperationSummary struct {
 func summary(o Operation) OperationSummary {
 	return OperationSummary{ID: o.ID, Tool: o.Tool, Account: o.Account, Connection: o.Connection, AmpUserID: o.AmpUserID,
 		AmpProjectID: o.AmpProjectID, AmpThreadID: o.AmpThreadID, Influenced: o.AmpThreadMultiplayer || o.AmpThreadNonOwnerCanInfluence,
-		ApprovalScope: o.ApprovalScope, ApprovalGrantSource: o.ApprovalGrantSource}
+		Urgent: o.UrgencyReason != "", ApprovalScope: o.ApprovalScope, ApprovalGrantSource: o.ApprovalGrantSource}
 }
 
 func (s *Store) saveSummary(ctx context.Context, tx *sql.Tx, o OperationSummary) error {
@@ -79,7 +81,7 @@ ORDER BY e.sequence DESC LIMIT 1000`)
 
 // ListStatus filters before limiting the list; an empty status includes all states.
 func (s *Store) ListStatus(ctx context.Context, status string) ([]OperationSummary, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT o.id,o.status,o.created,s.payload FROM operations o
+	rows, err := s.db.QueryContext(ctx, `SELECT o.id,o.status,o.created,o.expires,s.payload FROM operations o
 LEFT JOIN operation_summaries s ON s.id=o.id WHERE (?='' OR o.status=?)
 ORDER BY o.created DESC,o.id LIMIT 100`, status, status)
 	if err != nil {
@@ -90,7 +92,7 @@ ORDER BY o.created DESC,o.id LIMIT 100`, status, status)
 	for rows.Next() {
 		var o OperationSummary
 		var b []byte
-		if err := rows.Scan(&o.ID, &o.Status, &o.Created, &b); err != nil {
+		if err := rows.Scan(&o.ID, &o.Status, &o.Created, &o.Expires, &b); err != nil {
 			return nil, err
 		}
 		raw, err := s.open("operation-summary:"+o.ID, b)

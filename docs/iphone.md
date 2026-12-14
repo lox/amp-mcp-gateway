@@ -10,10 +10,11 @@ notifications are off. Standing approvals stay in the browser.
 2. Wait for the browser to show a code. If it doesn't appear, refresh the page.
    Confirm in the browser only if the gateway address and all 12 characters
    match the phone. If they differ, start over.
-3. Tap **Check pairing** in the app. In Settings, enable notifications if your
-   deployment has push configured. Pull down to refresh at any time.
-4. Open a request, check the project, thread, connection and exact arguments,
-   and choose **Approve once** or **Deny**. Check the receipt for the actual
+3. Tap **Check pairing** in the app. If your gateway supports push, enable
+   notifications from the empty inbox or Settings. Pull down to refresh at any time.
+4. Open a request and check the project, connection and exact arguments. Expand
+   **Request details** for the full thread and request IDs and approval deadline.
+   Choose **Approve once** or **Deny**. Check the receipt for the actual
    outcome. If it says `unknown`, check the upstream before taking further action.
    [Orb watches](dev.md#orb-approval-notifications) can resume the submitting thread.
 
@@ -22,11 +23,33 @@ requests. Do this before replacing a phone or changing biometric enrolment.
 Forgetting on the phone deletes its local keys only. Neither action cancels
 decisions already recorded. A gateway restart cancels unconfirmed pairings.
 
+## Faster review
+
+Tap a notification to open that exact request, even if someone already decided it.
+**Review next** opens time-sensitive requests first, newest within each priority.
+The review screen labels the requester's reason as unverified. You can also add Gateway’s
+**Review approval** control to Control Centre or the Lock Screen, or choose it
+under **Settings → Action Button → Controls** on supported phones. None of these
+shortcuts approve or deny a request.
+
+The badge counts pending requests. In Gateway Settings, **Time Sensitive** controls
+which alerts can interrupt Focus when iOS permits it. **When requested** (default)
+only allows requests marked time sensitive. **Never** keeps all alerts ordinary.
+**Always** makes every new approval eligible. Your choice persists until changed
+or you forget the phone. The running gateway allows one interruption per account
+per minute and sends the rest as ordinary alerts. Each Time Sensitive push expires
+after an hour or at the approval deadline, whichever comes first.
+
+Optional **Live Activities** show the count and whether any request is time
+sensitive on the Lock Screen and Dynamic Island. The reason stays out of pushes
+and Live Activities. Tap to review the next request. Without push, a Live Activity starts locally
+when you view pending requests and only updates when the app checks the gateway.
+
 ## What the gateway verifies
 
 The pairing link only permits submitting two public keys for comparison. The
 browser confirms them under the signed-in owner. The gateway stores the keys
-and optional push token encrypted in that owner's database. The owner header
+and optional push tokens encrypted in that owner's database. The owner header
 on `POST /phone` selects the database, not the authority.
 
 The app uses separate P-256 keys for reads and decisions. On hardware it creates
@@ -40,8 +63,9 @@ The app gets status and arguments, never the upstream result or redemption URL.
 
 ## Push and distribution
 
-Register `cc.ljd.gateway` with Push Notifications enabled on the Apple team in
-`project.yml`. Create a matching App Store Connect record for TestFlight.
+Register `cc.ljd.gateway` with Push Notifications and Time Sensitive Notifications
+enabled on the Apple team in `project.yml`. Provision `cc.ljd.gateway.approvals`
+for the embedded widget extension. Only the app needs an App Store Connect record.
 Configure these gateway secrets together for production APNs:
 
 - `GATEWAY_APNS_KEY`: the complete PEM contents of the APNs signing key (.p8),
@@ -50,9 +74,13 @@ Configure these gateway secrets together for production APNs:
 - `GATEWAY_APNS_TEAM_ID`: the Apple developer team ID.
 
 Without these settings the inbox works without delivery. Use a TestFlight or
-App Store build for production push. New pending operations trigger a best-effort
-generic alert with no operation identifiers, tool names, arguments or actions.
-Delivery can be missed or late. The phone reads current state from the gateway.
+App Store build for production push. Deploy the gateway before upgrading the app.
+Old registrations still get generic alerts. New alerts carry a badge count and an
+encrypted, pairing-bound reference resolved by a signed read. ActivityKit gets a
+random session identifier and count. Neither contains readable request IDs, tool
+names, arguments or decision actions. Delivery can be missed or late. In particular,
+a locked phone may need to reopen Gateway to register an activity update token.
+The app reconciles the count against the inbox when active.
 
 ## Local check
 

@@ -1,10 +1,12 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -93,11 +95,20 @@ func (s *apnsSender) providerToken() (string, error) {
 var apnsDeviceToken = regexp.MustCompile(`^([0-9a-f]{2})+$`)
 
 func (s *apnsSender) send(ctx context.Context, token string, expires int64) error {
+	return s.post(ctx, token, expires, "alert", map[string]any{"aps": map[string]any{"alert": approvalAlert}})
+}
+
+const approvalAlert = "An approval is waiting in your inbox."
+
+func (s *apnsSender) post(ctx context.Context, token string, expires int64, kind string, payload map[string]any) error {
 	if !apnsDeviceToken.MatchString(token) {
 		return errors.New("invalid APNs device token")
 	}
-	const alert = `{"aps":{"alert":"An approval is waiting in your inbox."}}`
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.push.apple.com/3/device/"+token, strings.NewReader(alert))
+	body, err := json.Marshal(payload)
+	if err != nil {
+		return err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://api.push.apple.com/3/device/"+token, bytes.NewReader(body))
 	if err != nil {
 		return errors.New("cannot create APNs request")
 	}
@@ -107,8 +118,13 @@ func (s *apnsSender) send(ctx context.Context, token string, expires int64) erro
 	}
 	req.Header.Set("Authorization", "bearer "+provider)
 	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("apns-topic", "cc.ljd.gateway")
-	req.Header.Set("apns-push-type", "alert")
+	topic := "cc.ljd.gateway"
+	if kind == "liveactivity" {
+		topic += ".push-type.liveactivity"
+		req.Header.Set("apns-priority", "10")
+	}
+	req.Header.Set("apns-topic", topic)
+	req.Header.Set("apns-push-type", kind)
 	req.Header.Set("apns-expiration", strconv.FormatInt(expires, 10))
 	resp, err := s.client.Do(req)
 	if err != nil {

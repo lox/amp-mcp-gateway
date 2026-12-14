@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -16,6 +17,42 @@ import (
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
 )
+
+func TestApprovalUrgency(t *testing.T) {
+	g, s, _ := fixture(t)
+	ctx := agentCtx(t, g)
+	in := input("approval-urgent", "draft")
+	for _, bad := range [][2]string{{"critical", "incident"}, {"normal", "incident"}, {"time_sensitive", "   "}, {"time_sensitive", strings.Repeat("a", 201)}} {
+		in.Urgency, in.UrgencyReason = bad[0], bad[1]
+		if _, err := g.submit(ctx, in); err == nil {
+			t.Fatal("accepted invalid urgency")
+		}
+	}
+	in.Urgency, in.UrgencyReason = "time_sensitive", "Deadline in ten minutes"
+	if _, err := g.submit(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	o, err := s.Get(ctx, in.RequestID)
+	if err != nil || o.Status != "pending" || newPhoneReceipt(o).UrgencyReason != in.UrgencyReason || len(o.Arguments) != 1 {
+		t.Fatal("urgency changed dispatch or was lost")
+	}
+	in.UrgencyReason = "Different reason"
+	if _, err := g.submit(ctx, in); err == nil {
+		t.Fatal("allowed changing reason on retry")
+	}
+	in.Urgency, in.UrgencyReason = "normal", ""
+	if _, err := g.submit(ctx, in); err == nil {
+		t.Fatal("allowed changing urgency on retry")
+	}
+	in.RequestID = "approval-normal"
+	if _, err := g.submit(ctx, in); err != nil {
+		t.Fatal(err)
+	}
+	in.Urgency = ""
+	if _, err := g.submit(ctx, in); err != nil {
+		t.Fatal("omitted urgency must match normal", err)
+	}
+}
 
 func TestPhoneReceiptPreservesCompactNestedArguments(t *testing.T) {
 	const number = "9007199254740993.00"
@@ -81,18 +118,38 @@ func TestPhoneApproval(t *testing.T) {
 	if err := g.savePhone(ctx, g.pairing.Device, "owner"); err != nil {
 		t.Fatal(err)
 	}
-	signed := func(action, id, digest string, k *ecdsa.PrivateKey) phoneRequest {
+	signRequest := func(action, id, digest, token string, k *ecdsa.PrivateKey) phoneRequest {
 		var n struct{ Nonce string }
 		if err := json.Unmarshal(post(challenge, 200), &n); err != nil {
 			t.Fatal(err)
 		}
-		h := sha256.Sum256([]byte(strings.Join([]string{"gateway-phone-v1", "http://localhost", "owner", code, n.Nonce, action, id, digest, ""}, "\n")))
+		h := sha256.Sum256([]byte(strings.Join([]string{"gateway-phone-v1", "http://localhost", "owner", code, n.Nonce, action, id, digest, token}, "\n")))
 		sig, err := ecdsa.SignASN1(rand.Reader, k, h[:])
 		if err != nil {
 			t.Fatal(err)
 		}
-		return phoneRequest{Code: code, Action: action, ID: id, Digest: digest, Nonce: n.Nonce, Signature: sig}
+		return phoneRequest{Code: code, Action: action, ID: id, Digest: digest, Token: token, Nonce: n.Nonce, Signature: sig}
 	}
+	signed := func(action, id, digest string, k *ecdsa.PrivateKey) phoneRequest {
+		return signRequest(action, id, digest, "", k)
+	}
+	g.apns, _ = testAPNS(t)
+	post(signRequest("alerts", "always", "bb", "aa", read), 204)
+	g.phone = nil
+	if err := g.initPhone(); err != nil || g.phone.TimeSensitive != "always" {
+		t.Fatal("Time Sensitive preference did not survive reload")
+	}
+	post(signRequest("alerts", "requested", "bb", "aa", read), 204)
+	post(signRequest("alerts", "never", "bb", "aa", read), 204)
+	post(signRequest("alerts", "invalid", "bb", "aa", read), 400)
+	if g.phone.TimeSensitive != "never" {
+		t.Fatal("Time Sensitive stayed on after opt-out")
+	}
+	post(signRequest("activity", "old-session", "", "cc", read), 409)
+	if !g.phone.Alerts || g.phone.StartToken != "bb" || g.phone.Token != "aa" || g.phone.UpdateToken != "" {
+		t.Fatal("late activity token changed the registered destinations")
+	}
+	g.apns = nil
 	if list := string(post(signed("inbox", "", "", read), 200)); !strings.Contains(list, o.ID) || strings.Contains(list, "keep private") || !strings.Contains(list, fmt.Sprintf(`"created":%d`, o.Created)) {
 		t.Fatal("bad inbox")
 	}
@@ -100,6 +157,10 @@ func TestPhoneApproval(t *testing.T) {
 	if err := json.Unmarshal(post(signed("receipt", o.ID, "", read), 200), &receipt); err != nil || !strings.Contains(receipt.Arguments, "keep private") {
 		t.Fatal("missing arguments")
 	}
+	// Tapping a delayed alert must still open this receipt, never a different pending request.
+	ref := s.PhoneReference(code, o.ID)
+	post(signed("notification", s.PhoneReference("other", o.ID), "", read), 404)
+	post(signed("notification", ref+"x", "", read), 404)
 	post(signed("approve", o.ID, receipt.Digest, read), 401)
 	post(signed("approve", o.ID, "different", sign), 409)
 	altered := signed("deny", o.ID, receipt.Digest, sign)
@@ -121,6 +182,10 @@ func TestPhoneApproval(t *testing.T) {
 	case <-time.After(4 * time.Second):
 		t.Fatal("missing watch")
 	}
+	var resolved phoneReceipt
+	if err := json.Unmarshal(post(signed("notification", ref, "", read), 200), &resolved); err != nil || resolved.ID != o.ID || resolved.Status != "succeeded" {
+		t.Fatal("notification lost its original receipt")
+	}
 	g.phoneMu.Lock()
 	err = g.savePhone(ctx, nil, "owner")
 	g.phoneMu.Unlock()
@@ -141,7 +206,7 @@ func TestPhonePushAfterCommit(t *testing.T) {
 		pushes <- r.URL.Path
 		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
 	})
-	g.phone = &phoneDevice{Token: "ab12"}
+	g.phone = &phoneDevice{phoneDelivery: phoneDelivery{Token: "ab12"}}
 	for _, id := range []string{"phone-push-01", "phone-push-01"} {
 		if _, err := g.submit(ctx, input(id, "first")); err != nil {
 			t.Fatal(err)
@@ -161,5 +226,173 @@ func TestPhonePushAfterCommit(t *testing.T) {
 	}
 	if o, err := s.Get(ctx, "phone-push-01"); err != nil || o.Status != "pending" {
 		t.Fatal("push changed approval")
+	}
+}
+
+// A burst still delivers both alerts. Only the first eligible alert can interrupt Focus.
+func TestInterruptionModes(t *testing.T) {
+	for _, tc := range []struct {
+		mode              string
+		urgent, interrupt bool
+	}{
+		{"never", true, false}, {"requested", false, false}, {"requested", true, true}, {"always", false, true},
+	} {
+		t.Run(fmt.Sprintf("%s/urgent=%t", tc.mode, tc.urgent), func(t *testing.T) {
+			g, _, _ := fixture(t)
+			ctx := agentCtx(t, g)
+			g.apns, _ = testAPNS(t)
+			g.phone = &phoneDevice{Code: "paired", phoneDelivery: phoneDelivery{Token: "aaaa", Alerts: true, TimeSensitive: tc.mode}}
+			levels := make(chan string, 2)
+			g.apns.client.Transport = apnsTransport(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				var p struct {
+					APS struct {
+						Alert string
+						Level string `json:"interruption-level"`
+					}
+				}
+				if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+					t.Error(err)
+				}
+				if p.APS.Alert != "" {
+					levels <- p.APS.Level
+				}
+				return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+			})
+			runWorker(t, g)
+			for i := range 2 {
+				in := input(fmt.Sprintf("burst-test-%d", i), "draft")
+				if tc.urgent {
+					in.Urgency, in.UrgencyReason = "time_sensitive", "incident"
+				}
+				if _, err := g.submit(ctx, in); err != nil {
+					t.Fatal(err)
+				}
+				select {
+				case level := <-levels:
+					if (level == "time-sensitive") != (i == 0 && tc.interrupt) {
+						t.Fatalf("alert %d: unexpected level %q", i, level)
+					}
+				case <-time.After(3 * time.Second):
+					t.Fatal("missing alert")
+				}
+			}
+		})
+	}
+}
+
+// A browser decision must update the existing activity, not post another
+// alert. Check the actual APNs destinations and payloads across the session.
+func TestApprovalIndicators(t *testing.T) {
+	g, s, _ := fixture(t)
+	ctx := agentCtx(t, g)
+	g.apns, _ = testAPNS(t)
+	g.phone = &phoneDevice{Code: "paired", phoneDelivery: phoneDelivery{Token: "aaaa", Alerts: true, StartToken: "bbbb", TimeSensitive: "requested"}}
+	type notification struct {
+		Review string
+		APS    struct {
+			Badge      int
+			Alert      any
+			Level      string `json:"interruption-level"`
+			Event      string
+			Attributes struct{ Session string }
+			State      struct {
+				Count  int
+				Urgent bool
+			} `json:"content-state"`
+			Timestamp int64
+			Dismissal int64 `json:"dismissal-date"`
+		}
+		path, expiration string
+	}
+	pushes := make(chan notification, 16)
+	g.apns.client.Transport = apnsTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		b, err := io.ReadAll(r.Body)
+		var p notification
+		if err != nil || json.Unmarshal(b, &p) != nil || bytes.Contains(b, []byte("private-")) || bytes.Contains(b, []byte("private text")) || bytes.Contains(b, []byte(`"notes`)) {
+			t.Error("invalid or identifying push")
+		}
+		if p.APS.Event != "" && (r.Header.Get("apns-topic") != "cc.ljd.gateway.push-type.liveactivity" || r.Header.Get("apns-push-type") != "liveactivity") {
+			t.Error("wrong activity headers")
+		}
+		p.path = r.URL.Path
+		p.expiration = r.Header.Get("apns-expiration")
+		pushes <- p
+		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+	})
+	var timestamp int64
+	read := func(event, token string, count int) notification {
+		t.Helper()
+		select {
+		case p := <-pushes:
+			if p.path != "/3/device/"+token || p.APS.Event != event {
+				t.Fatalf("unexpected destination or event, wanted %q got %q", event, p.APS.Event)
+			}
+			if event == "" {
+				if p.APS.Badge != count {
+					t.Fatalf("badge %d, want %d", p.APS.Badge, count)
+				}
+			} else {
+				if p.APS.State.Count != count || p.APS.Timestamp <= timestamp {
+					t.Fatal("stale activity state")
+				}
+				timestamp = p.APS.Timestamp
+			}
+			return p
+		case <-time.After(3 * time.Second):
+			t.Fatalf("missing %q push", event)
+			return notification{}
+		}
+	}
+	runWorker(t, g)
+	read("", "aaaa", 0)
+	for i, id := range []string{"private-request-1", "private-request-2"} {
+		in := input(id, "private text")
+		if i == 0 {
+			in.Urgency, in.UrgencyReason = "time_sensitive", "private-reason"
+		}
+		o, err := g.submit(ctx, in)
+		if err != nil {
+			t.Fatal(err)
+		}
+		p := read("", "aaaa", i+1)
+		want := o.Expires
+		if i == 0 {
+			want = o.Created + 3600
+		}
+		if p.expiration != fmt.Sprint(want) {
+			t.Fatalf("alert expiration %s, want %d", p.expiration, want)
+		}
+		if got, err := s.ResolvePhoneReference("paired", p.Review); err != nil || got != id || p.APS.Alert != approvalAlert || (p.APS.Level == "time-sensitive") != (i == 0) {
+			t.Fatal("wrong alert or reference")
+		}
+		if i == 0 {
+			start := read("start", "bbbb", 1)
+			g.phoneMu.Lock()
+			d := *g.phone
+			d.UpdateToken, d.TimeSensitive = "cccc", "never"
+			err := g.savePhone(ctx, &d, "")
+			g.phoneMu.Unlock()
+			if err != nil || !start.APS.State.Urgent || d.ActivityID == "" || d.ActivityID != start.APS.Attributes.Session {
+				t.Fatal("lost activity session")
+			}
+		}
+		read("update", "cccc", i+1)
+	}
+	for i, id := range []string{"private-request-1", "private-request-2"} {
+		if err := g.decide(ctx, id, "browser", false, "", ""); err != nil {
+			t.Fatal(err)
+		}
+		if p := read("", "aaaa", 1-i); p.APS.Alert != nil || p.Review != "" {
+			t.Fatal("decision replayed an alert")
+		}
+		if i == 0 {
+			if read("update", "cccc", 1).APS.State.Urgent {
+				t.Fatal("resolved priority remained on activity")
+			}
+		} else if p := read("end", "cccc", 0); p.APS.Dismissal == 0 || p.APS.Dismissal >= p.APS.Timestamp {
+			t.Fatal("missing immediate dismissal")
+		}
 	}
 }

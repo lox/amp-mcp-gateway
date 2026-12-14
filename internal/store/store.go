@@ -32,6 +32,7 @@ type Store struct {
 
 // Operation is an immutable request with mutable execution state.
 type Operation struct {
+	UrgencyReason                 string          `json:"urgency_reason,omitempty"`
 	ID                            string          `json:"id"`
 	Tool                          string          `json:"tool"`
 	Connection                    string          `json:"connection"`

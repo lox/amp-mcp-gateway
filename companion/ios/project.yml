@@ -6,7 +6,17 @@ targets:
   Gateway:
     type: application
     platform: iOS
-    sources: [Gateway]
+    sources: [Gateway, Shared]
+    dependencies:
+      - target: Approvals
+    info:
+      path: Gateway/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSSupportsLiveActivities: true
+        CFBundleURLTypes:
+          - CFBundleURLSchemes: [amp-gateway]
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: cc.ljd.gateway
@@ -21,5 +31,28 @@ targets:
         INFOPLIST_KEY_ITSAppUsesNonExemptEncryption: NO
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
         CODE_SIGN_ENTITLEMENTS: Gateway/Gateway.entitlements
+        CODE_SIGN_STYLE: Automatic
+        DEVELOPMENT_TEAM: A49UDW9T42
+  Approvals:
+    type: app-extension
+    platform: iOS
+    sources: [Approvals, Shared]
+    info:
+      path: Approvals/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        CFBundleDisplayName: Gateway
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: cc.ljd.gateway.approvals
+        TARGETED_DEVICE_FAMILY: '1'
+        CURRENT_PROJECT_VERSION: 1
+        MARKETING_VERSION: '0.1'
+        SWIFT_VERSION: '5.0'
+        SWIFT_ACTIVE_COMPILATION_CONDITIONS: $(inherited) WIDGET
+        SKIP_INSTALL: YES
         CODE_SIGN_STYLE: Automatic
         DEVELOPMENT_TEAM: A49UDW9T42
