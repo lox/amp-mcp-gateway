@@ -1,6 +1,7 @@
 package reviews
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -136,11 +137,11 @@ func Finalize(result Result, changed map[string]map[int]bool, failOn string) (Re
 	return out, conclusion, omitted
 }
 
-// escalate reports whether a second reviewer should look at this PR: the
+// Escalate reports whether a second reviewer should look at this PR: the
 // first review already found two or more high or critical issues on changed
 // lines. On the ReviewBench test set, those PRs held 10 of the 12
 // high-severity issues another model found and GPT-6.2 Sol missed.
-func escalate(finalized Result) bool {
+func Escalate(finalized Result) bool {
 	n := 0
 	for _, f := range finalized.Findings {
 		if severityRank(f.Severity) >= severityRank("high") {
@@ -159,10 +160,25 @@ const earlyEscalationLines = 1000
 // reviewer, the final GitHub freshness check with retries and publication.
 const escalationReserve = 3 * time.Minute
 
-// escalationLimit bounds the second reviewer's run. On the ReviewBench test
+// EscalationLimit bounds the second reviewer's run. On the ReviewBench test
 // set every second-reviewer run that added a high-severity issue finished
 // within 5 minutes; the slowest useful production run took about 6.
-var escalationLimit = 7 * time.Minute // A variable only so tests can shorten it.
+var EscalationLimit = 7 * time.Minute // A variable only so tests can shorten it.
+
+// EscalationDeadline is when a second reviewer starting now must stop, early
+// enough to publish the first review, and whether the job has time left to
+// start one at all.
+func EscalationDeadline(ctx context.Context) (time.Time, bool) {
+	deadline := time.Now().Add(EscalationLimit)
+	job, bounded := ctx.Deadline()
+	if !bounded {
+		return deadline, true
+	}
+	if job.Add(-escalationReserve).Before(deadline) {
+		deadline = job.Add(-escalationReserve)
+	}
+	return deadline, time.Until(job) > escalationReserve+2*time.Minute
+}
 
 func changedLines(changed map[string]map[int]bool) int {
 	n := 0
@@ -172,10 +188,10 @@ func changedLines(changed map[string]map[int]bool) int {
 	return n
 }
 
-// merge adds the second reviewer's findings that do not overlap any first
+// Merge adds the second reviewer's findings that do not overlap any first
 // finding's lines in the same file, most severe first, up to the 20-finding
 // limit every stored result must keep. It returns the number added.
-func merge(first, second Result) (Result, int) {
+func Merge(first, second Result) (Result, int) {
 	out := Result{Summary: first.Summary, Findings: slices.Clone(first.Findings)}
 	extra := slices.Clone(second.Findings)
 	slices.SortStableFunc(extra, func(a, b Finding) int { return severityRank(b.Severity) - severityRank(a.Severity) })

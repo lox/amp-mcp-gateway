@@ -29,12 +29,16 @@ RUNS = [
     ("cal-gemhydro", "Gemini 4 Hydrogen, high", None, "19", "Amp credits"),
     ("cal-glmflash-lenient", "GLM-5.3-Flash, high, tolerant parser", "cal-glmflash", "23 (7 as production parses)", "Amp credits"),
     ("cal-grok47", "Grok 4.7, high", None, "25", "SuperGrok subscription"),
+    ("v2-adapter", "reviewbot-v2 adapter: Sol, then DeepSeek on 2+ highs (end to end)", None, "25", "ChatGPT subscription + Amp credits"),
 ]
 ESCALATION = [
     ("esc-ds", "Sol, then DeepSeek V4.1 Flash on 2+ highs (production)"),
     ("esc-gem", "Sol, then Gemini 4 Hydrogen on 2+ highs"),
 ]
 BASE = "cal-sol62-med"
+# Runs that already include a first reviewer; pooling them with BASE would
+# credit their own first pass to the second reviewer.
+COMBINED = {"v2-adapter"}
 # Runs on all 219 PRs (run.sh <tag> <workers> full), in the same row format; the
 # first is the baseline for the pooled table. One round each.
 FULL_RUNS = [
@@ -146,7 +150,7 @@ def section(runs, escalation, base):
     print(f"| Second reviewer, findings pooled with {base} on every PR | High found (of {gold['high']}) | Medium found (of {gold['medium']}) |")
     print("|---|---|---|")
     for tag, label, *_ in runs:
-        if tag == base:
+        if tag == base or tag in COMBINED:
             continue
         n = {s: sum(len(cov[base][s].get(pr, set()) | cov[tag][s].get(pr, set())) for pr in set(cov[base][s]) | set(cov[tag][s])) for s in ("high", "medium")}
         print(f"| + {label} | {n['high']} | {n['medium']} |")

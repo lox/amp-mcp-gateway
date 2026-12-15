@@ -1,5 +1,6 @@
 // Command reviewbench-agent runs the production Amp review (reviewbot-v1 mode,
-// embedded methodology, result validation and changed-line anchoring) on one
+// optionally with the production second reviewer as reviewbot-v2, embedded
+// methodology, result validation and changed-line anchoring) on one
 // ReviewBench pull request, per its agent contract:
 // https://github.com/review-bench/ReviewBench/blob/main/AGENT_CONTRACT.md
 package main
@@ -21,8 +22,6 @@ import (
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/reviews"
 )
-
-const mode = "reviewbot-v1"
 
 type finding struct {
 	File      string `json:"file"`
@@ -53,6 +52,12 @@ func run() (err error) {
 	agent := cmp(env("RB_AGENT"), "amp-review")
 	repo := cmp(env("RB_REPO"), "/work/repo")
 	failOn := cmp(env("RB_CONFIG_FAIL_ON"), "high")
+	// reviewbot-v1 is the first reviewer alone; reviewbot-v2 adds the
+	// production second reviewer.
+	variant := cmp(env("RB_CONFIG_MODE"), "reviewbot-v1")
+	if variant != "reviewbot-v1" && variant != "reviewbot-v2" {
+		return fmt.Errorf("unknown mode %q", variant)
+	}
 
 	var pr struct{ Title, Body string }
 	if b, err := os.ReadFile(cmp(env("RB_PR_JSON"), "/work/pr/pr.json")); err == nil {
@@ -65,12 +70,18 @@ func run() (err error) {
 	text := reviews.LocalPrompt(fmt.Sprintf("%s#%d", env("RB_NWO"), number), env("RB_BASE"), env("RB_HEAD"), reviews.Context{Title: pr.Title, Body: pr.Body}, failOn)
 
 	// The ReviewBench run reports which labels never appear in our output.
-	fmt.Fprintf(os.Stderr, "agent: mode=%s fail-on=%s\n", mode, failOn)
-	timeout := 28 * time.Minute
+	fmt.Fprintf(os.Stderr, "agent: mode=%s fail-on=%s\n", variant, failOn)
+	// job ends at the container's limit (ReviewBench's default, like
+	// production's job timeout, is 30 minutes); the review stops earlier to
+	// write output.
+	limit, timeout := 30*time.Minute, 28*time.Minute
 	if s, err := strconv.Atoi(env("RB_TIMEOUT_SECONDS")); err == nil && s > 120 {
-		timeout = time.Duration(s-60) * time.Second
+		limit = time.Duration(s) * time.Second
+		timeout = limit - time.Minute
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	job, cancelJob := context.WithTimeout(context.Background(), limit)
+	defer cancelJob()
+	ctx, cancel := context.WithTimeout(job, timeout)
 	defer cancel()
 	home, err := os.MkdirTemp("", "amp-home-*")
 	if err != nil {
@@ -86,35 +97,68 @@ func run() (err error) {
 	if err := os.WriteFile(settingsFile, config, 0o600); err != nil {
 		return err
 	}
-	var thread string
-	var last reviews.ReviewAttempt
-	out, err := reviews.ReviewWithRetries(ctx, text, func(a reviews.ReviewAttempt) (string, string, error) {
-		last = a
-		result, id, err := execute(ctx, repo, settingsFile, a)
-		if thread == "" {
-			thread = id
+	// review runs one reviewer with production's retries, archives its
+	// thread, and returns its validated result anchored to changed lines.
+	changed := changedLines(string(diff))
+	review := func(ctx context.Context, mode string) (reviews.Result, int, error) {
+		var thread string
+		var last reviews.ReviewAttempt
+		out, err := reviews.ReviewWithRetries(ctx, text, func(a reviews.ReviewAttempt) (string, string, error) {
+			last = a
+			result, id, err := execute(ctx, repo, settingsFile, mode, a)
+			if thread == "" {
+				thread = id
+			}
+			return result, id, err
+		})
+		// Success means a valid answer: a repair can return invalid JSON
+		// without an error.
+		var result reviews.Result
+		if err == nil {
+			result, err = reviews.ParseResult(out)
 		}
-		return result, id, err
-	})
-	defer func() {
-		fmt.Fprintf(os.Stderr, "agent: retries transient=%d repair=%t success=%t\n", last.TransientRetries, last.Repair, err == nil)
-		if thread == "" {
-			return
+		fmt.Fprintf(os.Stderr, "agent: %s retries transient=%d repair=%t success=%t\n", mode, last.TransientRetries, last.Repair, err == nil)
+		if thread != "" {
+			archiveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			if exec.CommandContext(archiveCtx, "amp", "threads", "archive", thread, "--settings-file", settingsFile, "--log-file", "/dev/null").Run() != nil {
+				fmt.Fprintln(os.Stderr, "agent: could not archive review thread")
+			}
+			stop()
 		}
-		archiveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer stop()
-		if err := exec.CommandContext(archiveCtx, "amp", "threads", "archive", thread, "--settings-file", settingsFile, "--log-file", "/dev/null").Run(); err != nil {
-			fmt.Fprintln(os.Stderr, "agent: could not archive review thread")
+		if err != nil {
+			return reviews.Result{}, 0, err
 		}
-	}()
+		result, _, omitted := reviews.Finalize(result, changed, failOn)
+		return result, omitted, nil
+	}
+	result, omitted, err := review(ctx, reviews.ReviewMode)
 	if err != nil {
 		return err
 	}
-	result, err := reviews.ParseResult(out)
-	if err != nil {
-		return err
+	// reviewbot-v2 is production's pair: the second reviewer runs only when
+	// the first finds two or more high issues and production would still
+	// have time to run it, it stops when production's would, and a failed
+	// second review leaves the first unchanged.
+	if variant == "reviewbot-v2" && reviews.Escalate(result) {
+		// Time it against the job, as production does; ctx still stops the
+		// second reviewer in time to write output.
+		deadline, ok := reviews.EscalationDeadline(job)
+		var second reviews.Result
+		err := errors.New("too late to start")
+		if ok {
+			secondCtx, stop := context.WithDeadline(ctx, deadline)
+			second, _, err = review(secondCtx, reviews.EscalationMode)
+			stop()
+		}
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agent: second reviewer failed, keeping the first review: %v\n", err)
+		} else {
+			var added int
+			result, added = reviews.Merge(result, second)
+			result, _, _ = reviews.Finalize(result, changed, failOn)
+			fmt.Fprintf(os.Stderr, "agent: second reviewer added %d finding(s)\n", added)
+		}
 	}
-	result, _, omitted := reviews.Finalize(result, changedLines(string(diff)), failOn)
 
 	findings := []finding{}
 	for _, f := range result.Findings {
@@ -138,7 +182,7 @@ const shutdownGrace = 10 * time.Second
 
 // execute runs the Amp CLI locally in the checkout: the benchmark container is
 // the sandbox, and it has no GitHub access an orb could clone from.
-func execute(ctx context.Context, repo, settingsFile string, a reviews.ReviewAttempt) (string, string, error) {
+func execute(ctx context.Context, repo, settingsFile, mode string, a reviews.ReviewAttempt) (string, string, error) {
 	// The image installs the pinned mode plugin in /root/.config/amp/plugins.
 	var args []string
 	if a.Thread != "" {
@@ -163,6 +207,10 @@ func execute(ctx context.Context, repo, settingsFile string, a reviews.ReviewAtt
 	if err := cmd.Start(); err != nil {
 		return "", "", fmt.Errorf("could not start Amp CLI: %w", err)
 	}
+	// At the deadline, close the pipe too: WaitDelay closes it only while
+	// another copy (stdin or stderr) is still running, so a plugin child that
+	// holds just stdout would keep the reader below from reaching Wait.
+	defer context.AfterFunc(ctx, func() { _ = stdout.Close() })()
 	var result, thread string
 	var done *time.Timer // set once a terminal result arrives
 	defer func() {

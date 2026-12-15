@@ -120,19 +120,19 @@ func (r *reviewRun) run(changed map[string]map[int]bool) outcome {
 	}()
 	// Escalate only with time left to run the second reviewer and publish.
 	timeToEscalate := func() bool {
-		deadline, bounded := ctx.Deadline()
-		return !bounded || time.Until(deadline) > escalationReserve+2*time.Minute
+		_, ok := EscalationDeadline(ctx)
+		return ok
 	}
 	snapshot := *j
 	// Start alongside the first reviewer only with a spare host slot;
 	// otherwise a large diff escalates after the first review as usual. A
 	// re-review whose previous review would not have escalated rarely does.
-	previousEscalated := j.Previous == nil || escalate(Result{Findings: j.Previous.Findings})
+	previousEscalated := j.Previous == nil || Escalate(Result{Findings: j.Previous.Findings})
 	if changedLines(changed) >= earlyEscalationLines && previousEscalated && timeToEscalate() && r.s.slots.TryAcquire(1) {
 		j.Escalation = &Escalation{Early: true}
 		second = r.startSecond(true)
 	}
-	text, err := r.s.amp.Execute(ctx, r.a.AmpKey, reviewMode, snapshot, r.onThread(false), r.onUsage)
+	text, err := r.s.amp.Execute(ctx, r.a.AmpKey, ReviewMode, snapshot, r.onThread(false), r.onUsage)
 	if err != nil {
 		o := failed(gh, err.Error())
 		if errors.Is(err, errAmbiguous) {
@@ -148,7 +148,7 @@ func (r *reviewRun) run(changed map[string]map[int]bool) outcome {
 		return failed(gh, err.Error())
 	}
 	result, conclusion, omitted := Finalize(result, changed, j.FailOn)
-	escalated := escalate(result) && (second != nil || timeToEscalate())
+	escalated := Escalate(result) && (second != nil || timeToEscalate())
 	if escalated {
 		// Save the first review so restart recovery can publish it alone.
 		// The second reviewer only adds findings; if it fails, the first
@@ -202,7 +202,7 @@ func (r *reviewRun) run(changed map[string]map[int]bool) outcome {
 			j.Escalation.Error = err.Error()
 		} else {
 			added, _, _ = Finalize(added, changed, j.FailOn)
-			result, j.Escalation.Added = merge(result, added)
+			result, j.Escalation.Added = Merge(result, added)
 			result, j.Conclusion, _ = Finalize(result, changed, j.FailOn)
 		}
 	}
@@ -315,16 +315,13 @@ type secondReviewer struct {
 func (r *reviewRun) startSecond(slot bool) *secondReviewer {
 	// Stop the second reviewer early enough to publish the first review,
 	// and within its own limit so it cannot hold the check open for long.
-	deadline := time.Now().Add(escalationLimit)
-	if jobDeadline, ok := r.ctx.Deadline(); ok && jobDeadline.Add(-escalationReserve).Before(deadline) {
-		deadline = jobDeadline.Add(-escalationReserve)
-	}
+	deadline, _ := EscalationDeadline(r.ctx)
 	ctx, cancel := context.WithDeadline(r.ctx, deadline)
 	sr := &secondReviewer{cancel: cancel, done: make(chan answer, 1)}
 	go func(snapshot Job) {
 		var thread string
 		record := r.onThread(true)
-		text, err := r.s.amp.Execute(ctx, r.a.AmpKey, escalationMode, snapshot, func(id string) error { thread = id; return record(id) }, r.onUsage)
+		text, err := r.s.amp.Execute(ctx, r.a.AmpKey, EscalationMode, snapshot, func(id string) error { thread = id; return record(id) }, r.onUsage)
 		// Stopping the CLI leaves the remote thread running; archiving
 		// stops it now rather than after the first review publishes.
 		// Cleanup still archives it if this fails.

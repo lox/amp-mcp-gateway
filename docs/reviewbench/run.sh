@@ -4,6 +4,7 @@
 # $RB_RUNS/<tag>/findings, skipping PRs that already have valid findings, then
 # judges them with claude-sonnet-5. Needs RB_SRC (a ReviewBench clone with its
 # judge configured in $RB_SRC/.judge), AMP_API_KEY, and the judge's Anthropic key.
+# Set RB_CONFIG_MODE=reviewbot-v2 to add the production second reviewer.
 # Spends Amp credits.
 set -euo pipefail
 tag=$1 workers=${2:-4} set=${3:-test}
@@ -11,8 +12,16 @@ tag=$1 workers=${2:-4} set=${3:-test}
 src=$(cd "$RB_SRC" && pwd)
 golden=$(cd "$(dirname "$0")/data/golden" && pwd)
 runs=${RB_RUNS:-/tmp/rbruns}
+mode=${RB_CONFIG_MODE:-reviewbot-v1}
 mkdir -p "$runs/$tag/findings"
 run=$(cd "$runs/$tag" && pwd)
+# A resume reuses saved findings, so never mix modes in one run. Runs from
+# before modes existed are reviewbot-v1.
+have=$(cat "$run/mode" 2>/dev/null || echo reviewbot-v1)
+if [ "$have" != "$mode" ] && [ -n "$(ls -A "$run/findings")" ]; then
+  echo "$run holds $have findings; use another tag for $mode" >&2; exit 2
+fi
+echo "$mode" > "$run/mode"
 # One "<pr key> <head>" line per test PR, in manifest order.
 case $set in
   test) manifest=corpus/test/test.json ;;
@@ -57,10 +66,18 @@ for w in $(seq 0 $((workers-1))); do
       valid "$key" "$head" && continue
       rm -f "$work/findings/$key.json" "$run/findings/$key.json" || exit 1
       t0=$(date +%s)
-      (cd "$work" && TRY_AGENT_WORK=$work "$src/scripts/try-agent.sh" "amp-review-bench:$tag" --set "$set" --pr "$i" -e AMP_API_KEY) 2>&1 |
+      (cd "$work" && TRY_AGENT_WORK=$work "$src/scripts/try-agent.sh" "amp-review-bench:$tag" --set "$set" --pr "$i" -e AMP_API_KEY -e RB_CONFIG_MODE) 2>&1 |
         tee -a "$log" |
-        awk -v i="$i" '/^agent: retries transient=[012] repair=(true|false) success=(true|false)$/ {print "retries", i, $3, $4, $5}' >> "$run/timing.txt"
+        awk -v i="$i" -v want="mode=$mode" '
+          /^agent: mode=/ && $2 != want {bad = 1}
+          /^agent: reviewbot-v1(-escalate)? retries transient=[012] repair=(true|false) success=(true|false)$/ {print "retries", i, $2, $4, $5, $6}
+          END {exit bad ? 3 : 0}' >> "$run/timing.txt"
       status=("${PIPESTATUS[@]}")
+      # An image from before modes existed ignores RB_CONFIG_MODE.
+      if (( status[2] == 3 )); then
+        echo "PR $i did not run as $mode; rebuild amp-review-bench:$tag" >&2
+        exit 1
+      fi
       # A resume must not reuse findings whose logs or timing were lost.
       if (( status[1] || status[2] )) || ! echo "$i ${status[0]} $(( $(date +%s) - t0 ))" >> "$run/timing.txt"; then
         echo "could not record worker $w logs for PR $i; not judging" >&2
