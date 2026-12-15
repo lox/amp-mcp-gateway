@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+repo=ghcr.io/lox/amp-mcp-gateway-reviewbench
+build=(docker buildx build --platform linux/amd64 --provenance=false
+  --file cmd/reviewbench-agent/Dockerfile --tag "$repo:$BUILDKITE_COMMIT")
+
+if [[ ${BUILDKITE_BRANCH:-} != main || ${BUILDKITE_PULL_REQUEST:-} != false ||
+      ${BUILDKITE_SOURCE:-} != webhook || -n ${BUILDKITE_TAG:-} ]]; then
+  "${build[@]}" .
+  exit 0
+fi
+
+set +x
+metadata=$(mktemp)
+trap 'rm -f "$metadata"' EXIT
+buildkite-agent secret get REVIEWBENCH_GHCR_PUSH | docker login ghcr.io --username lox --password-stdin
+"${build[@]}" --push --metadata-file "$metadata" .
+digest=$(jq -er '."containerimage.digest"' "$metadata")
+buildkite-agent annotate --context reviewbench-image --style success \
+  "ReviewBench image: \`$repo@$digest\`"

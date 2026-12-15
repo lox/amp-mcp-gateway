@@ -4,3 +4,9 @@ set -euo pipefail
 # Report unquoted old and new paths on renames when pipeline upload runs git diff --name-only.
 git config --local diff.renames false
 git config --local core.quotePath false
+
+# Compare each main merge to its parent even if origin/main has advanced
+# by the time this checkout uploads the pipeline.
+if [[ ${BUILDKITE_BRANCH:-} == main && ${BUILDKITE_PULL_REQUEST:-} == false ]]; then
+  export BUILDKITE_GIT_DIFF_BASE=HEAD^1
+fi
