@@ -776,7 +776,7 @@
     @apply m-0 text-[18px];
   }
   :where(html.dashboard) .tool-overview p,
-  :where(html.dashboard) .tool-overview details {
+  :where(html.dashboard) .tool-overview > details {
     @apply mt-2 mb-0 text-[14px];
     overflow-wrap: anywhere;
   }
@@ -799,7 +799,7 @@
     @apply m-[6px_0_0] text-[18px];
   }
   :where(html.dashboard) .refresh-tools {
-    @apply text-right;
+    @apply ml-auto text-right;
   }
   :where(html.dashboard) .refresh-tools button {
     @apply p-[7px_12px] text-[13px];
