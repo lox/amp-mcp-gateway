@@ -127,15 +127,22 @@ stores the result, so consider **Require approval** even for reads.
 
 Ask Amp to find a commitment in a conversation, confirm the title and time,
 then call `reminders_create` with `title` and `due` (same timestamp format as
-Messages). Nothing scans conversations in the background. `reminders_list`
-lists up to 50 incomplete reminders across lists; `query` searches titles.
+Messages). Nothing scans conversations in the background. `reminders_lists`
+returns every list, including empty ones, with its ID and account; names can
+repeat, so filter by ID. `reminders_list` pages through incomplete reminders in
+ID order. It takes optional `query` (title search), `list_id`, `limit` (1 to 100,
+default 50) and `cursor`. Each page has `total` matches and, until the last page,
+`next_cursor` to pass back as `cursor`. Completing reminders between pages
+doesn't skip or repeat others; if `total` changes otherwise, start again. Each reminder has its list name and ID,
+`priority` (`none`, `high`, `medium` or `low`) and, when EventKit has them, `due`,
+`created` and `modified`. Invalid input or an unknown list ID is a tool error.
 
 Choose **Reminders: allow access…** locally. EventKit grants read and write
 access together. Before switching on `reminders_create (changes data)`, set its
 gateway policy to **Require approval** and check for standing connection grants.
 Use **Approve once**. Each new reminder has an alarm at the due time. Notification
-delivery depends on macOS settings. Existing all-day reminders show a date only,
-and floating times have no offset. Saves go to the default list and may sync. If a save
+delivery depends on macOS settings. All-day reminders show a date only, floating
+times have no offset and zoned times keep their own offset. Saves go to the default list and may sync. If a save
 is uncertain, check the list before trying again to avoid duplicates.
 
 Open Notes and choose **Notes: check or allow access…** locally. Only Notes
