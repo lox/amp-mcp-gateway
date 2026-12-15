@@ -752,14 +752,14 @@ func TestEscalationAddsSecondReviewerFindings(t *testing.T) {
 		wantFindings  []string
 		wantEscalated *Escalation
 	}{
-		{"one high does not escalate", oneHigh, 0, 0, "", nil, []string{reviewMode}, []string{"Wrong result"}, nil},
-		{"two highs merge new findings", twoHighs, 0, 0, "", nil, []string{reviewMode, escalationMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Threads: []string{second}, Added: 2}},
-		{"failed second review keeps the first", twoHighs, 0, 0, "", errAmbiguous, []string{reviewMode, escalationMode}, []string{"A", "B"}, &Escalation{Threads: []string{second}, Error: errAmbiguous.Error()}},
-		{"large diff starts the second reviewer alongside", twoHighs, earlyEscalationLines - 2, 0, "", nil, []string{escalationMode, reviewMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Early: true, Threads: []string{second}, Added: 2}},
-		{"large diff without a spare slot escalates after", twoHighs, earlyEscalationLines - 2, 1, "", nil, []string{reviewMode, escalationMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Threads: []string{second}, Added: 2}},
-		{"early second reviewer stops when not needed", oneHigh, earlyEscalationLines - 2, 0, "", nil, []string{escalationMode, reviewMode}, []string{"Wrong result"}, &Escalation{Early: true, Unneeded: true, Threads: []string{second}}},
-		{"re-review after an escalated review starts alongside", twoHighs, earlyEscalationLines - 2, 0, twoHighs, nil, []string{escalationMode, reviewMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Early: true, Threads: []string{second}, Added: 2}},
-		{"re-review after an unescalated review escalates after", twoHighs, earlyEscalationLines - 2, 0, oneHigh, nil, []string{reviewMode, escalationMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Threads: []string{second}, Added: 2}},
+		{"one high does not escalate", oneHigh, 0, 0, "", nil, []string{ReviewMode}, []string{"Wrong result"}, nil},
+		{"two highs merge new findings", twoHighs, 0, 0, "", nil, []string{ReviewMode, EscalationMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Threads: []string{second}, Added: 2}},
+		{"failed second review keeps the first", twoHighs, 0, 0, "", errAmbiguous, []string{ReviewMode, EscalationMode}, []string{"A", "B"}, &Escalation{Threads: []string{second}, Error: errAmbiguous.Error()}},
+		{"large diff starts the second reviewer alongside", twoHighs, earlyEscalationLines - 2, 0, "", nil, []string{EscalationMode, ReviewMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Early: true, Threads: []string{second}, Added: 2}},
+		{"large diff without a spare slot escalates after", twoHighs, earlyEscalationLines - 2, 1, "", nil, []string{ReviewMode, EscalationMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Threads: []string{second}, Added: 2}},
+		{"early second reviewer stops when not needed", oneHigh, earlyEscalationLines - 2, 0, "", nil, []string{EscalationMode, ReviewMode}, []string{"Wrong result"}, &Escalation{Early: true, Unneeded: true, Threads: []string{second}}},
+		{"re-review after an escalated review starts alongside", twoHighs, earlyEscalationLines - 2, 0, twoHighs, nil, []string{EscalationMode, ReviewMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Early: true, Threads: []string{second}, Added: 2}},
+		{"re-review after an unescalated review escalates after", twoHighs, earlyEscalationLines - 2, 0, oneHigh, nil, []string{ReviewMode, EscalationMode}, []string{"A", "B", "New", "Also new"}, &Escalation{Threads: []string{second}, Added: 2}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f, gh := newGitHub(t)
@@ -767,7 +767,7 @@ func TestEscalationAddsSecondReviewerFindings(t *testing.T) {
 			amp := &fakeAmp{}
 			secondStarted := make(chan struct{})
 			amp.byMode = func(ctx context.Context, mode string, onThread func(string) error) (string, error) {
-				if mode == reviewMode {
+				if mode == ReviewMode {
 					if tc.bigFile > 0 && tc.slots == 0 && tc.previous != oneHigh {
 						// The first reviewer finishes only once the second is running.
 						select {
@@ -783,7 +783,7 @@ func TestEscalationAddsSecondReviewerFindings(t *testing.T) {
 				}
 				close(secondStarted)
 				// The 30-minute job would otherwise leave the second reviewer 27.
-				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > escalationLimit {
+				if deadline, ok := ctx.Deadline(); !ok || time.Until(deadline) > EscalationLimit {
 					return "", errors.New("second reviewer has no limit of its own")
 				}
 				if tc.first == oneHigh {
@@ -851,9 +851,9 @@ func TestEscalationAddsSecondReviewerFindings(t *testing.T) {
 
 func TestEscalationLimitStopsSecondReviewer(t *testing.T) {
 	const second = "T-00000000-0000-0000-0000-000000000456"
-	limit := escalationLimit
-	escalationLimit = 50 * time.Millisecond
-	t.Cleanup(func() { escalationLimit = limit })
+	limit := EscalationLimit
+	EscalationLimit = 50 * time.Millisecond
+	t.Cleanup(func() { EscalationLimit = limit })
 	f, gh := newGitHub(t)
 	f.bigFile = earlyEscalationLines
 	amp := &fakeAmp{}
@@ -863,7 +863,7 @@ func TestEscalationLimitStopsSecondReviewer(t *testing.T) {
 		return slices.ContainsFunc(amp.keys, func(k string) bool { return strings.HasSuffix(k, ":"+second) })
 	}
 	amp.byMode = func(ctx context.Context, mode string, onThread func(string) error) (string, error) {
-		if mode == escalationMode {
+		if mode == EscalationMode {
 			if err := onThread(second); err != nil {
 				return "", err
 			}
@@ -905,7 +905,7 @@ func TestRestartDuringEscalationPublishesFirstReview(t *testing.T) {
 	amp := &fakeAmp{}
 	escalating := make(chan struct{})
 	amp.byMode = func(ctx context.Context, mode string, onThread func(string) error) (string, error) {
-		if mode == reviewMode {
+		if mode == ReviewMode {
 			return `{"summary":"Reviewed","findings":[{"severity":"high","title":"A","message":"m","suggestion":"s","path":"main.go","startLine":3},{"severity":"high","title":"B","message":"m","suggestion":"s","path":"main.go","startLine":4}]}`, onThread(testThread)
 		}
 		if err := onThread(second); err != nil {
@@ -973,7 +973,7 @@ func TestOwnerCancelDuringEscalationPublishesNothing(t *testing.T) {
 	amp := &fakeAmp{}
 	escalating := make(chan struct{})
 	amp.byMode = func(ctx context.Context, mode string, onThread func(string) error) (string, error) {
-		if mode == reviewMode {
+		if mode == ReviewMode {
 			return `{"summary":"Reviewed","findings":[{"severity":"high","title":"A","message":"m","suggestion":"s","path":"main.go","startLine":3},{"severity":"high","title":"B","message":"m","suggestion":"s","path":"main.go","startLine":4}]}`, onThread(testThread)
 		}
 		if err := onThread("T-00000000-0000-0000-0000-000000000456"); err != nil {
@@ -1019,7 +1019,7 @@ func TestPullClosedAsReviewEndsPublishesNothing(t *testing.T) {
 		p.State = "closed"
 		f.pulls["lox/repo"] = p
 		f.mu.Unlock()
-		return (&fakeAmp{}).Execute(ctx, key, reviewMode, j, onThread, func(string, StreamUsage) {})
+		return (&fakeAmp{}).Execute(ctx, key, ReviewMode, j, onThread, func(string, StreamUsage) {})
 	}
 	s, _, _, _ := fixtureService(t, "user", amp, gh, semaphore.NewWeighted(4))
 	a := fixtureApp(t, "lox")
@@ -1049,7 +1049,7 @@ func TestFailedFirstReviewerWaitsForSecond(t *testing.T) {
 	started := make(chan struct{})
 	var returned atomic.Bool
 	amp.byMode = func(ctx context.Context, mode string, onThread func(string) error) (string, error) {
-		if mode == reviewMode {
+		if mode == ReviewMode {
 			select {
 			case <-started:
 			case <-time.After(5 * time.Second):
@@ -1440,7 +1440,7 @@ func TestLaunchWithoutThreadResolvesFromAmpThreadList(t *testing.T) {
 }
 
 func TestRestartMidReviewPublishesThreadAnswer(t *testing.T) {
-	review, _ := (&fakeAmp{}).Execute(t.Context(), "", reviewMode, Job{}, func(string) error { return nil }, func(string, StreamUsage) {})
+	review, _ := (&fakeAmp{}).Execute(t.Context(), "", ReviewMode, Job{}, func(string) error { return nil }, func(string, StreamUsage) {})
 	// A deploy cancels the worker; a failure elsewhere in Run cancels it with
 	// that error as the cause. Neither is a timeout or an owner stop.
 	causes := map[string]error{"deploy": nil, "worker-error": errors.New("storage failed"), "worker-deadline": fmt.Errorf("persist outcome: %w", context.DeadlineExceeded)}
@@ -1509,7 +1509,7 @@ func TestRestartMidReviewPublishesThreadAnswer(t *testing.T) {
 }
 
 func TestStoppedReviewNeverPublishesLateAnswer(t *testing.T) {
-	review, _ := (&fakeAmp{}).Execute(t.Context(), "", reviewMode, Job{}, func(string) error { return nil }, func(string, StreamUsage) {})
+	review, _ := (&fakeAmp{}).Execute(t.Context(), "", ReviewMode, Job{}, func(string) error { return nil }, func(string, StreamUsage) {})
 	// An owner cancel, the job's own time limit, and an owner cancel that
 	// arrives after a deploy already ended the worker all stop the review.
 	for _, how := range []string{"cancel", "timeout", "cancel-after-deploy"} {
@@ -2005,7 +2005,7 @@ func TestFailedPublicationCheckpointDoesNotPublishFindings(t *testing.T) {
 	}
 	defer db.Close()
 	amp.execute = func(ctx context.Context, key string, j Job, onThread func(string) error) (string, error) {
-		text, err := (&fakeAmp{}).Execute(ctx, key, reviewMode, j, onThread, func(string, StreamUsage) {})
+		text, err := (&fakeAmp{}).Execute(ctx, key, ReviewMode, j, onThread, func(string, StreamUsage) {})
 		if err == nil {
 			// Reject the next checkpoint once, while allowing failure finalization.
 			_, err = db.Exec(`CREATE TABLE checkpoint_failure (injected INTEGER);
@@ -2221,7 +2221,7 @@ func testMergedDuringReview(t *testing.T, reject int) {
 	amp.execute = func(ctx context.Context, key string, j Job, onThread func(string) error) (string, error) {
 		calls++
 		if calls > 1 {
-			return (&fakeAmp{}).Execute(ctx, key, reviewMode, j, onThread, func(string, StreamUsage) {})
+			return (&fakeAmp{}).Execute(ctx, key, ReviewMode, j, onThread, func(string, StreamUsage) {})
 		}
 		// The PR merges mid-review and the CLI exits without a terminal result.
 		if err := onThread(testThread); err != nil {

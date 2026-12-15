@@ -44,7 +44,7 @@ func (s *Service) recoverLaunch(ctx context.Context, gh *githubSession, key stri
 	if time.Since(time.Unix(j.Completed, 0)) < launchSettle {
 		return nil
 	}
-	first, second := launchTitle(*j, reviewMode), launchTitle(*j, escalationMode)
+	first, second := launchTitle(*j, ReviewMode), launchTitle(*j, EscalationMode)
 	found, covered, err := s.amp.Launched(ctx, key, []string{first, second}, time.Unix(0, j.Started))
 	if err != nil {
 		return nil

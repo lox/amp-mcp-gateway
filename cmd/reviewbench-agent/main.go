@@ -1,5 +1,6 @@
 // Command reviewbench-agent runs the production Amp review (reviewbot-v1 mode,
-// embedded methodology, result validation and changed-line anchoring) on one
+// optionally with the production second reviewer as reviewbot-v2, embedded
+// methodology, result validation and changed-line anchoring) on one
 // ReviewBench pull request, per its agent contract:
 // https://github.com/review-bench/ReviewBench/blob/main/AGENT_CONTRACT.md
 package main
@@ -21,8 +22,6 @@ import (
 
 	"ampcode.com/lox/amp-mcp-gateway/internal/reviews"
 )
-
-const mode = "reviewbot-v1"
 
 type finding struct {
 	File      string `json:"file"`
@@ -53,6 +52,12 @@ func run() (err error) {
 	agent := cmp(env("RB_AGENT"), "amp-review")
 	repo := cmp(env("RB_REPO"), "/work/repo")
 	failOn := cmp(env("RB_CONFIG_FAIL_ON"), "high")
+	// reviewbot-v1 is the first reviewer alone; reviewbot-v2 adds the
+	// production second reviewer.
+	variant := cmp(env("RB_CONFIG_MODE"), "reviewbot-v1")
+	if variant != "reviewbot-v1" && variant != "reviewbot-v2" {
+		return fmt.Errorf("unknown mode %q", variant)
+	}
 
 	var pr struct{ Title, Body string }
 	if b, err := os.ReadFile(cmp(env("RB_PR_JSON"), "/work/pr/pr.json")); err == nil {
@@ -65,7 +70,7 @@ func run() (err error) {
 	text := reviews.LocalPrompt(fmt.Sprintf("%s#%d", env("RB_NWO"), number), env("RB_BASE"), env("RB_HEAD"), reviews.Context{Title: pr.Title, Body: pr.Body}, failOn)
 
 	// The ReviewBench run reports which labels never appear in our output.
-	fmt.Fprintf(os.Stderr, "agent: mode=%s fail-on=%s\n", mode, failOn)
+	fmt.Fprintf(os.Stderr, "agent: mode=%s fail-on=%s\n", variant, failOn)
 	timeout := 28 * time.Minute
 	if s, err := strconv.Atoi(env("RB_TIMEOUT_SECONDS")); err == nil && s > 120 {
 		timeout = time.Duration(s-60) * time.Second
@@ -86,35 +91,58 @@ func run() (err error) {
 	if err := os.WriteFile(settingsFile, config, 0o600); err != nil {
 		return err
 	}
-	var thread string
-	var last reviews.ReviewAttempt
-	out, err := reviews.ReviewWithRetries(ctx, text, func(a reviews.ReviewAttempt) (string, string, error) {
-		last = a
-		result, id, err := execute(ctx, repo, settingsFile, a)
-		if thread == "" {
-			thread = id
+	// review runs one reviewer with production's retries, archives its
+	// thread, and returns its validated result anchored to changed lines.
+	changed := changedLines(string(diff))
+	review := func(ctx context.Context, mode string) (reviews.Result, int, error) {
+		var thread string
+		var last reviews.ReviewAttempt
+		out, err := reviews.ReviewWithRetries(ctx, text, func(a reviews.ReviewAttempt) (string, string, error) {
+			last = a
+			result, id, err := execute(ctx, repo, settingsFile, mode, a)
+			if thread == "" {
+				thread = id
+			}
+			return result, id, err
+		})
+		fmt.Fprintf(os.Stderr, "agent: %s retries transient=%d repair=%t success=%t\n", mode, last.TransientRetries, last.Repair, err == nil)
+		if thread != "" {
+			archiveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
+			if exec.CommandContext(archiveCtx, "amp", "threads", "archive", thread, "--settings-file", settingsFile, "--log-file", "/dev/null").Run() != nil {
+				fmt.Fprintln(os.Stderr, "agent: could not archive review thread")
+			}
+			stop()
 		}
-		return result, id, err
-	})
-	defer func() {
-		fmt.Fprintf(os.Stderr, "agent: retries transient=%d repair=%t success=%t\n", last.TransientRetries, last.Repair, err == nil)
-		if thread == "" {
-			return
+		if err != nil {
+			return reviews.Result{}, 0, err
 		}
-		archiveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer stop()
-		if err := exec.CommandContext(archiveCtx, "amp", "threads", "archive", thread, "--settings-file", settingsFile, "--log-file", "/dev/null").Run(); err != nil {
-			fmt.Fprintln(os.Stderr, "agent: could not archive review thread")
+		result, err := reviews.ParseResult(out)
+		if err != nil {
+			return reviews.Result{}, 0, err
 		}
-	}()
+		result, _, omitted := reviews.Finalize(result, changed, failOn)
+		return result, omitted, nil
+	}
+	result, omitted, err := review(ctx, reviews.ReviewMode)
 	if err != nil {
 		return err
 	}
-	result, err := reviews.ParseResult(out)
-	if err != nil {
-		return err
+	// reviewbot-v2 is production's pair: the second reviewer runs only when
+	// the first finds two or more high issues, within production's limit,
+	// and a failed second review leaves the first unchanged.
+	if variant == "reviewbot-v2" && reviews.Escalate(result) {
+		secondCtx, stop := context.WithTimeout(ctx, reviews.EscalationLimit)
+		second, _, err := review(secondCtx, reviews.EscalationMode)
+		stop()
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "agent: second reviewer failed, keeping the first review: %v\n", err)
+		} else {
+			var added int
+			result, added = reviews.Merge(result, second)
+			result, _, _ = reviews.Finalize(result, changed, failOn)
+			fmt.Fprintf(os.Stderr, "agent: second reviewer added %d finding(s)\n", added)
+		}
 	}
-	result, _, omitted := reviews.Finalize(result, changedLines(string(diff)), failOn)
 
 	findings := []finding{}
 	for _, f := range result.Findings {
@@ -138,7 +166,7 @@ const shutdownGrace = 10 * time.Second
 
 // execute runs the Amp CLI locally in the checkout: the benchmark container is
 // the sandbox, and it has no GitHub access an orb could clone from.
-func execute(ctx context.Context, repo, settingsFile string, a reviews.ReviewAttempt) (string, string, error) {
+func execute(ctx context.Context, repo, settingsFile, mode string, a reviews.ReviewAttempt) (string, string, error) {
 	// The image installs the pinned mode plugin in /root/.config/amp/plugins.
 	var args []string
 	if a.Thread != "" {

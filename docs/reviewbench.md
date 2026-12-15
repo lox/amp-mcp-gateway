@@ -14,7 +14,15 @@ the container rather than in an orb (there is nothing to clone from), and the
 prompt says the checkout is already at head. It fails the PR unless the thread
 records plugin mode `reviewbot-v1` (locally run plugin modes report their base
 mode, `medium`, in the stream, so the stream's label is not checked). Each finding's message is
-`[severity] title: message Suggested fix: suggestion`. Set `RB_AMP_LOG_FILE` to keep
+`[severity] title: message Suggested fix: suggestion`.
+
+The `mode` configuration label picks the reviewer. `reviewbot-v1` (the default)
+is the first reviewer alone. `reviewbot-v2` is what production runs: when the
+first review finds two or more high or critical issues on changed lines, the
+`reviewbot-v1-escalate` mode reviews the PR again within production's time limit,
+and its findings that don't overlap the first review's lines are added. If the
+second reviewer fails, the first review is kept. Unlike production, the second
+reviewer never starts early on large diffs, so v2 runs take longer. Set `RB_AMP_LOG_FILE` to keep
 the Amp CLI's log, for example when a run hangs.
 
 ## Build and try
@@ -62,9 +70,10 @@ One round of 25 PRs has 35 high and 128 medium golden issues, so high-severity
 recall differences below about 15 points are noise.
 
 `run.sh` saves the agent's retry summary in `timing.txt` alongside each timed
-run. For example, `retries 7 transient=1 repair=true success=true` means PR
-index 7 needed one transient retry and one JSON resend before the agent wrote
-valid findings. Count `repair=true success=true` for successful repairs. A
+run, one line per reviewer. For example,
+`retries 7 reviewbot-v1 transient=1 repair=true success=true` means PR index 7's
+first reviewer needed one transient retry and one JSON resend before it returned
+valid findings; a `reviewbot-v1-escalate` line follows when a v2 run escalated. Count `repair=true success=true` for successful repairs. A
 fresh container run adds a separate record. Older images and interrupted runs
 may have no summary, which is different from zero retries.
 

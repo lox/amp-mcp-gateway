@@ -4,6 +4,7 @@
 # $RB_RUNS/<tag>/findings, skipping PRs that already have valid findings, then
 # judges them with claude-sonnet-5. Needs RB_SRC (a ReviewBench clone with its
 # judge configured in $RB_SRC/.judge), AMP_API_KEY, and the judge's Anthropic key.
+# Set RB_CONFIG_MODE=reviewbot-v2 to add the production second reviewer.
 # Spends Amp credits.
 set -euo pipefail
 tag=$1 workers=${2:-4} set=${3:-test}
@@ -57,9 +58,9 @@ for w in $(seq 0 $((workers-1))); do
       valid "$key" "$head" && continue
       rm -f "$work/findings/$key.json" "$run/findings/$key.json" || exit 1
       t0=$(date +%s)
-      (cd "$work" && TRY_AGENT_WORK=$work "$src/scripts/try-agent.sh" "amp-review-bench:$tag" --set "$set" --pr "$i" -e AMP_API_KEY) 2>&1 |
+      (cd "$work" && TRY_AGENT_WORK=$work "$src/scripts/try-agent.sh" "amp-review-bench:$tag" --set "$set" --pr "$i" -e AMP_API_KEY -e RB_CONFIG_MODE) 2>&1 |
         tee -a "$log" |
-        awk -v i="$i" '/^agent: retries transient=[012] repair=(true|false) success=(true|false)$/ {print "retries", i, $3, $4, $5}' >> "$run/timing.txt"
+        awk -v i="$i" '/^agent: reviewbot-v1(-escalate)? retries transient=[012] repair=(true|false) success=(true|false)$/ {print "retries", i, $2, $4, $5, $6}' >> "$run/timing.txt"
       status=("${PIPESTATUS[@]}")
       # A resume must not reuse findings whose logs or timing were lost.
       if (( status[1] || status[2] )) || ! echo "$i ${status[0]} $(( $(date +%s) - t0 ))" >> "$run/timing.txt"; then

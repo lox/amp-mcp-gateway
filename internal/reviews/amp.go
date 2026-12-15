@@ -47,7 +47,7 @@ func launchTitle(j Job, mode string) string {
 		token = token[:8]
 	}
 	title := "Review " + j.String() + " · " + token
-	if mode == escalationMode {
+	if mode == EscalationMode {
 		title += " · second"
 	}
 	return title
