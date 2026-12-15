@@ -1,6 +1,7 @@
 package reviews
 
 import (
+	"context"
 	_ "embed"
 	"encoding/json"
 	"errors"
@@ -163,6 +164,21 @@ const escalationReserve = 3 * time.Minute
 // set every second-reviewer run that added a high-severity issue finished
 // within 5 minutes; the slowest useful production run took about 6.
 var EscalationLimit = 7 * time.Minute // A variable only so tests can shorten it.
+
+// EscalationDeadline is when a second reviewer starting now must stop, early
+// enough to publish the first review, and whether the job has time left to
+// start one at all.
+func EscalationDeadline(ctx context.Context) (time.Time, bool) {
+	deadline := time.Now().Add(EscalationLimit)
+	job, bounded := ctx.Deadline()
+	if !bounded {
+		return deadline, true
+	}
+	if job.Add(-escalationReserve).Before(deadline) {
+		deadline = job.Add(-escalationReserve)
+	}
+	return deadline, time.Until(job) > escalationReserve+2*time.Minute
+}
 
 func changedLines(changed map[string]map[int]bool) int {
 	n := 0

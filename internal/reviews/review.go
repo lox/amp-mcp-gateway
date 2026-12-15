@@ -120,8 +120,8 @@ func (r *reviewRun) run(changed map[string]map[int]bool) outcome {
 	}()
 	// Escalate only with time left to run the second reviewer and publish.
 	timeToEscalate := func() bool {
-		deadline, bounded := ctx.Deadline()
-		return !bounded || time.Until(deadline) > escalationReserve+2*time.Minute
+		_, ok := EscalationDeadline(ctx)
+		return ok
 	}
 	snapshot := *j
 	// Start alongside the first reviewer only with a spare host slot;
@@ -315,10 +315,7 @@ type secondReviewer struct {
 func (r *reviewRun) startSecond(slot bool) *secondReviewer {
 	// Stop the second reviewer early enough to publish the first review,
 	// and within its own limit so it cannot hold the check open for long.
-	deadline := time.Now().Add(EscalationLimit)
-	if jobDeadline, ok := r.ctx.Deadline(); ok && jobDeadline.Add(-escalationReserve).Before(deadline) {
-		deadline = jobDeadline.Add(-escalationReserve)
-	}
+	deadline, _ := EscalationDeadline(r.ctx)
 	ctx, cancel := context.WithDeadline(r.ctx, deadline)
 	sr := &secondReviewer{cancel: cancel, done: make(chan answer, 1)}
 	go func(snapshot Job) {

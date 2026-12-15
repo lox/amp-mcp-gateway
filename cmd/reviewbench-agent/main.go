@@ -105,6 +105,12 @@ func run() (err error) {
 			}
 			return result, id, err
 		})
+		// Success means a valid answer: a repair can return invalid JSON
+		// without an error.
+		var result reviews.Result
+		if err == nil {
+			result, err = reviews.ParseResult(out)
+		}
 		fmt.Fprintf(os.Stderr, "agent: %s retries transient=%d repair=%t success=%t\n", mode, last.TransientRetries, last.Repair, err == nil)
 		if thread != "" {
 			archiveCtx, stop := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
@@ -116,10 +122,6 @@ func run() (err error) {
 		if err != nil {
 			return reviews.Result{}, 0, err
 		}
-		result, err := reviews.ParseResult(out)
-		if err != nil {
-			return reviews.Result{}, 0, err
-		}
 		result, _, omitted := reviews.Finalize(result, changed, failOn)
 		return result, omitted, nil
 	}
@@ -128,12 +130,18 @@ func run() (err error) {
 		return err
 	}
 	// reviewbot-v2 is production's pair: the second reviewer runs only when
-	// the first finds two or more high issues, within production's limit,
-	// and a failed second review leaves the first unchanged.
+	// the first finds two or more high issues and production would still
+	// have time to run it, it stops when production's would, and a failed
+	// second review leaves the first unchanged.
 	if variant == "reviewbot-v2" && reviews.Escalate(result) {
-		secondCtx, stop := context.WithTimeout(ctx, reviews.EscalationLimit)
-		second, _, err := review(secondCtx, reviews.EscalationMode)
-		stop()
+		deadline, ok := reviews.EscalationDeadline(ctx)
+		var second reviews.Result
+		err := errors.New("too late to start")
+		if ok {
+			secondCtx, stop := context.WithDeadline(ctx, deadline)
+			second, _, err = review(secondCtx, reviews.EscalationMode)
+			stop()
+		}
 		if err != nil {
 			fmt.Fprintf(os.Stderr, "agent: second reviewer failed, keeping the first review: %v\n", err)
 		} else {
