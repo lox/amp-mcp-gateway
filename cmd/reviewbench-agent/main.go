@@ -71,13 +71,17 @@ func run() (err error) {
 
 	// The ReviewBench run reports which labels never appear in our output.
 	fmt.Fprintf(os.Stderr, "agent: mode=%s fail-on=%s\n", variant, failOn)
-	// The review stops a minute before the container's limit to write output.
-	limit := 29 * time.Minute
+	// job ends at the container's limit (ReviewBench's default, like
+	// production's job timeout, is 30 minutes); the review stops earlier to
+	// write output.
+	limit, timeout := 30*time.Minute, 28*time.Minute
 	if s, err := strconv.Atoi(env("RB_TIMEOUT_SECONDS")); err == nil && s > 120 {
 		limit = time.Duration(s) * time.Second
+		timeout = limit - time.Minute
 	}
-	timeout := limit - time.Minute
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	job, cancelJob := context.WithTimeout(context.Background(), limit)
+	defer cancelJob()
+	ctx, cancel := context.WithTimeout(job, timeout)
 	defer cancel()
 	home, err := os.MkdirTemp("", "amp-home-*")
 	if err != nil {
@@ -136,12 +140,9 @@ func run() (err error) {
 	// have time to run it, it stops when production's would, and a failed
 	// second review leaves the first unchanged.
 	if variant == "reviewbot-v2" && reviews.Escalate(result) {
-		// Production's job deadline is the container's limit; ctx still
-		// stops the second reviewer in time to write output.
-		end, _ := ctx.Deadline()
-		jobCtx, stopJob := context.WithDeadline(context.WithoutCancel(ctx), end.Add(time.Minute))
-		deadline, ok := reviews.EscalationDeadline(jobCtx)
-		stopJob()
+		// Time it against the job, as production does; ctx still stops the
+		// second reviewer in time to write output.
+		deadline, ok := reviews.EscalationDeadline(job)
 		var second reviews.Result
 		err := errors.New("too late to start")
 		if ok {
