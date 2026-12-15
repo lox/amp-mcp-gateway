@@ -21,8 +21,15 @@ public struct PersonalTools: ToolProvider {
         let query: Value = ["type": "string", "minLength": 1, "maxLength": 200]
         let read: Tool.Annotations = [.readOnly, .openWorld(false)]
         return [
-            Tool(name: "reminders_list", description: "List up to 50 incomplete reminders, optionally searching titles.",
-                inputSchema: ["type": "object", "properties": ["query": query], "additionalProperties": false], annotations: read),
+            Tool(name: "reminders_lists", description: "List every Reminders list, including empty ones, with its ID and account. Names can repeat; filter by ID.",
+                inputSchema: ["type": "object", "properties": [:], "additionalProperties": false], annotations: read),
+            Tool(name: "reminders_list", description: "Page through incomplete reminders in ID order with list, due, created, modified and priority. "
+                + "total counts all matches. Repeat with cursor set to next_cursor until it is absent to get every match.",
+                inputSchema: ["type": "object", "properties": ["query": query,
+                    "list_id": ["type": "string", "minLength": 1, "maxLength": 1024, "description": "ID from reminders_lists"],
+                    "limit": ["type": "integer", "minimum": 1, "maximum": 100, "default": 50],
+                    "cursor": ["type": "string", "minLength": 1, "maxLength": 1024, "description": "next_cursor from the previous page"]],
+                    "additionalProperties": false], annotations: read),
             Tool(name: "reminders_create", description: "Create one reminder with an alarm at the due time in the default list. Confirm title and due time first.",
                 inputSchema: ["type": "object", "properties": ["title": ["type": "string", "minLength": 1, "maxLength": 500],
                     "due": ["type": "string", "description": "ISO 8601 with seconds and offset, e.g. 2026-12-20T09:00:00+11:00"]],
@@ -50,12 +57,34 @@ public struct PersonalTools: ToolProvider {
         }
         do {
             switch name {
+            case "reminders_lists":
+                guard arguments.isEmpty else { return error("reminders_lists takes no arguments.") }
+                return try json(await reminders.lists().sorted { ($0.title, $0.account ?? "", $0.id) < ($1.title, $1.account ?? "", $1.id) })
             case "reminders_list":
-                let query = field("query", max: 200)
-                guard arguments.isEmpty || (arguments.count == 1 && query != nil) else { return error("Invalid query.") }
-                let items = try await reminders.openItems()
-                let matches = items.lazy.filter { item in query.map { item.title.localizedStandardContains($0) } ?? true }
-                return try json(Array(matches.prefix(50)))
+                guard Set(arguments.keys).isSubset(of: ["query", "list_id", "limit", "cursor"]) else { return error("Unknown argument.") }
+                let query = field("query", max: 200), list = field("list_id", max: 1024), cursor = field("cursor", max: 1024)
+                guard (arguments["query"] == nil) == (query == nil) else { return error("Invalid query.") }
+                guard (arguments["list_id"] == nil) == (list == nil) else { return error("Invalid list_id.") }
+                guard (arguments["cursor"] == nil) == (cursor == nil) else { return error("Invalid cursor.") }
+                let limit = arguments["limit"].map { $0.intValue ?? 0 } ?? 50
+                guard (1...100).contains(limit) else { return error("limit must be an integer from 1 to 100.") }
+                if let list, try await !reminders.lists().contains(where: { $0.id == list }) {
+                    return error("Unknown list_id. Call reminders_lists for IDs.")
+                }
+                struct Page: Encodable {
+                    let reminders: [Reminder]
+                    let total: Int
+                    let nextCursor: String?
+                    enum CodingKeys: String, CodingKey { case reminders, total, nextCursor = "next_cursor" }
+                }
+                // ID order and an exclusive ID cursor keep pages stable when
+                // EventKit reorders results or earlier reminders are completed.
+                let matches = try await reminders.openItems().filter { item in
+                    (list.map { item.listID == $0 } ?? true) && (query.map { item.title.localizedStandardContains($0) } ?? true)
+                }.sorted { $0.id < $1.id }
+                let rest = matches.drop(while: { item in cursor.map { item.id <= $0 } ?? false })
+                let page = Array(rest.prefix(limit))
+                return try json(Page(reminders: page, total: matches.count, nextCursor: rest.count > limit ? page.last?.id : nil))
             case "reminders_create":
                 guard arguments.count == 2, let title = field("title", max: 500), let due = arguments["due"]?.stringValue.flatMap(toolDate) else {
                     return error("Supply title and an ISO 8601 due time with seconds and offset.")

@@ -4,10 +4,26 @@ import Foundation
 struct Reminder: Encodable, Sendable {
     let id: String
     let title: String
+    var listID = ""
+    var list = ""
     let due: String?
+    var created: String?
+    var modified: String?
+    var priority = "none"
+
+    enum CodingKeys: String, CodingKey {
+        case id, title, listID = "list_id", list, due, created, modified, priority
+    }
+}
+
+struct ReminderList: Encodable, Sendable {
+    let id: String
+    let title: String
+    let account: String?
 }
 
 protocol ReminderStore: Sendable {
+    func lists() async throws -> [ReminderList]
     func openItems() async throws -> [Reminder]
     func create(title: String, due: Date) async throws -> Reminder
 }
@@ -20,12 +36,28 @@ actor EventReminders: ReminderStore {
             guard let year = parts.year, let month = parts.month, let day = parts.day else { return nil }
             let date = String(format: "%04d-%02d-%02d", year, month, day)
             guard let hour = parts.hour else { return date }
-            guard parts.timeZone != nil else {
+            guard let zone = parts.timeZone else {
                 return date + String(format: "T%02d:%02d:%02d", hour, parts.minute ?? 0, parts.second ?? 0)
             }
-            return Calendar(identifier: .gregorian).date(from: parts)?.ISO8601Format()
+            // Keep the reminder's own offset rather than converting to UTC.
+            return Calendar(identifier: .gregorian).date(from: parts)?.ISO8601Format(Date.ISO8601FormatStyle(timeZoneSeparator: .colon, timeZone: zone))
         }
-        return Reminder(id: reminder.calendarItemIdentifier, title: reminder.title ?? "", due: due)
+        // EventKit priorities: 0 none, 1–4 high, 5 medium, 6–9 low.
+        let priority = switch reminder.priority {
+        case 1...4: "high"
+        case 5: "medium"
+        case 6...9: "low"
+        default: "none"
+        }
+        return Reminder(id: reminder.calendarItemIdentifier, title: reminder.title ?? "",
+                        listID: reminder.calendar?.calendarIdentifier ?? "", list: reminder.calendar?.title ?? "",
+                        due: due, created: reminder.creationDate?.ISO8601Format(),
+                        modified: reminder.lastModifiedDate?.ISO8601Format(), priority: priority)
+    }
+
+    func lists() throws -> [ReminderList] {
+        guard EKEventStore.authorizationStatus(for: .reminder) == .fullAccess else { throw AccessError.reminders }
+        return store.calendars(for: .reminder).map { ReminderList(id: $0.calendarIdentifier, title: $0.title, account: $0.source?.title) }
     }
 
     func openItems() async throws -> [Reminder] {

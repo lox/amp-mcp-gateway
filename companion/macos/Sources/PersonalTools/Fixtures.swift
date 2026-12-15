@@ -8,9 +8,10 @@ extension PersonalTools {
 
 private actor FixtureReminders: ReminderStore {
     var items: [Reminder] = []
+    func lists() -> [ReminderList] { [ReminderList(id: "fixture-list", title: "Reminders", account: "On My Mac")] }
     func openItems() -> [Reminder] { items }
     func create(title: String, due: Date) -> Reminder {
-        let item = Reminder(id: "r\(items.count + 1)", title: title, due: due.ISO8601Format())
+        let item = Reminder(id: "r\(items.count + 1)", title: title, listID: "fixture-list", list: "Reminders", due: due.ISO8601Format())
         items.append(item)
         return item
     }
