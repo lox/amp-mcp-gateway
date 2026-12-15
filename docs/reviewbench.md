@@ -51,6 +51,25 @@ Harbor export); otherwise Anthropic rejects every judge call and the matcher
 reports invalid JSON. Use `--concurrency 1` unless the Anthropic key allows more
 concurrent connections.
 
+## Buildkite publishing
+
+Buildkite builds the amd64 adapter on PRs that change its source, Go dependencies,
+model pins or build configuration. After gateway checks pass, non-PR `main`
+webhook builds look up the hash of those inputs on GHCR in parallel with deploy.
+If the image is missing, Buildkite publishes it to
+`ghcr.io/lox/amp-mcp-gateway-reviewbench` with both the input hash and full
+commit SHA as tags. This catches changes missed by an earlier failed build.
+Copy the `@sha256:…` reference from the build summary into ReviewBench when
+choosing a new version. Publishing neither updates the registration nor starts a run.
+
+Keep GitHub tag builds disabled on this pipeline: a tag named `main` can match
+the branch policy. Create `AMP_MCP_GATEWAY_GHCR_PUSH` in Buildkite under **Agents →
+Hosted → Secrets**. Use a dedicated GitHub classic token for `lox` with
+[`write:packages`](https://github.com/settings/tokens/new?scopes=write:packages)
+and no `repo` or `delete:packages` scope. Restrict agent access to the
+[same policy as the Fly deploy secret](dev.md#buildkite-ci-and-deployment).
+The adapter image needs no Amp or judge credentials at build time.
+
 ## Compare models
 
 [`reviewbench/`](reviewbench) compares `reviewbot-v1` models on the 25 test PRs
