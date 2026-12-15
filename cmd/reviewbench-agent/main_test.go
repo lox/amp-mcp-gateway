@@ -7,6 +7,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"ampcode.com/lox/amp-mcp-gateway/internal/reviews"
 )
 
 func TestReviewContinuation(t *testing.T) {
@@ -93,8 +96,12 @@ func TestSecondReviewer(t *testing.T) {
 		{"v1 never escalates", "reviewbot-v1", "", 1, []string{"a.go:1", "a.go:2"}},
 		{"v2 adds non-overlapping findings", "reviewbot-v2", "", 2, []string{"a.go:1", "a.go:2", "a.go:3"}},
 		{"v2 keeps the first review when the second fails", "reviewbot-v2", "second fails", 2, []string{"a.go:1", "a.go:2"}},
+		{"v2 keeps the first review when the second stalls", "reviewbot-v2", "second stalls", 2, []string{"a.go:1", "a.go:2"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
+			limit := reviews.EscalationLimit
+			reviews.EscalationLimit = time.Second
+			t.Cleanup(func() { reviews.EscalationLimit = limit })
 			dir := t.TempDir()
 			t.Setenv("PATH", dir+":"+os.Getenv("PATH"))
 			t.Setenv("SCENARIO", tc.scenario)
@@ -116,6 +123,12 @@ h='{"severity":"high","title":"t","message":"m","suggestion":"s","path":"a.go","
 case "$*" in
   *'--mode reviewbot-v1-escalate'*)
     if [ "$SCENARIO" = 'second fails' ]; then exit 1; fi
+    if [ "$SCENARIO" = 'second stalls' ]; then
+      # A plugin child holds stdout, but not stderr, after the CLI stops.
+      printf '{"type":"system","subtype":"init","session_id":"%s"}\n' "$second"
+      sleep 30 2>&- &
+      exec sleep 30 2>&-
+    fi
     id=$second; answer="{\"summary\":\"two\",\"findings\":[${h}1},${h}3}]}";;
   *) id=$first; answer="{\"summary\":\"one\",\"findings\":[${h}1},${h}2}]}";;
 esac
@@ -136,8 +149,12 @@ printf '{"type":"result","session_id":"%s","result":"%s"}\n' "$id" "$(printf %s 
 			if err := os.WriteFile(os.Getenv("RB_DIFF"), []byte(diff), 0600); err != nil {
 				t.Fatal(err)
 			}
+			start := time.Now()
 			if err := run(); err != nil {
 				t.Fatal(err)
+			}
+			if elapsed := time.Since(start); elapsed > 10*time.Second {
+				t.Fatalf("run took %s", elapsed)
 			}
 			calls, _ := os.ReadFile(os.Getenv("CALLS"))
 			out, _ := os.ReadFile(os.Getenv("RB_OUT"))

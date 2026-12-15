@@ -19,10 +19,13 @@ mode, `medium`, in the stream, so the stream's label is not checked). Each findi
 The `mode` configuration label picks the reviewer. `reviewbot-v1` (the default)
 is the first reviewer alone. `reviewbot-v2` is what production runs: when the
 first review finds two or more high or critical issues on changed lines, the
-`reviewbot-v1-escalate` mode reviews the PR again within production's time limit,
-and its findings that don't overlap the first review's lines are added. If the
-second reviewer fails, the first review is kept. Unlike production, the second
-reviewer never starts early on large diffs, so v2 runs take longer. Set `RB_AMP_LOG_FILE` to keep
+`reviewbot-v1-escalate` mode reviews the PR again, and its findings that don't
+overlap the first review's lines are added. It starts and stops as production's
+would, with the container's limit standing in for the job timeout. If the second
+reviewer fails or stalls, the first review is kept. Unlike production, the second
+reviewer never starts early on large diffs, so v2 runs take longer. `run.sh`
+passes `RB_CONFIG_MODE` through, keeps one mode per tag, and stops if an image
+ignores the mode. Set `RB_AMP_LOG_FILE` to keep
 the Amp CLI's log, for example when a run hangs.
 
 ## Build and try

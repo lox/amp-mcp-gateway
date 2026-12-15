@@ -71,10 +71,12 @@ func run() (err error) {
 
 	// The ReviewBench run reports which labels never appear in our output.
 	fmt.Fprintf(os.Stderr, "agent: mode=%s fail-on=%s\n", variant, failOn)
-	timeout := 28 * time.Minute
+	// The review stops a minute before the container's limit to write output.
+	limit := 29 * time.Minute
 	if s, err := strconv.Atoi(env("RB_TIMEOUT_SECONDS")); err == nil && s > 120 {
-		timeout = time.Duration(s-60) * time.Second
+		limit = time.Duration(s) * time.Second
 	}
+	timeout := limit - time.Minute
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	home, err := os.MkdirTemp("", "amp-home-*")
@@ -134,7 +136,12 @@ func run() (err error) {
 	// have time to run it, it stops when production's would, and a failed
 	// second review leaves the first unchanged.
 	if variant == "reviewbot-v2" && reviews.Escalate(result) {
-		deadline, ok := reviews.EscalationDeadline(ctx)
+		// Production's job deadline is the container's limit; ctx still
+		// stops the second reviewer in time to write output.
+		end, _ := ctx.Deadline()
+		jobCtx, stopJob := context.WithDeadline(context.WithoutCancel(ctx), end.Add(time.Minute))
+		deadline, ok := reviews.EscalationDeadline(jobCtx)
+		stopJob()
 		var second reviews.Result
 		err := errors.New("too late to start")
 		if ok {
@@ -199,6 +206,10 @@ func execute(ctx context.Context, repo, settingsFile, mode string, a reviews.Rev
 	if err := cmd.Start(); err != nil {
 		return "", "", fmt.Errorf("could not start Amp CLI: %w", err)
 	}
+	// At the deadline, close the pipe too: WaitDelay closes it only while
+	// another copy (stdin or stderr) is still running, so a plugin child that
+	// holds just stdout would keep the reader below from reaching Wait.
+	defer context.AfterFunc(ctx, func() { _ = stdout.Close() })()
 	var result, thread string
 	var done *time.Timer // set once a terminal result arrives
 	defer func() {

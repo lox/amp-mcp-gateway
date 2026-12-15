@@ -29,6 +29,7 @@ RUNS = [
     ("cal-gemhydro", "Gemini 4 Hydrogen, high", None, "19", "Amp credits"),
     ("cal-glmflash-lenient", "GLM-5.3-Flash, high, tolerant parser", "cal-glmflash", "23 (7 as production parses)", "Amp credits"),
     ("cal-grok47", "Grok 4.7, high", None, "25", "SuperGrok subscription"),
+    ("v2-adapter", "reviewbot-v2 adapter: Sol, then DeepSeek on 2+ highs (end to end)", None, "25", "ChatGPT subscription + Amp credits"),
 ]
 ESCALATION = [
     ("esc-ds", "Sol, then DeepSeek V4.1 Flash on 2+ highs (production)"),
