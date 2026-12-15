@@ -112,10 +112,19 @@ steps:
       - "internal/**"
       - ".buildkite/**"
 
-  - label: ":docker: Build ReviewBench image"
-    key: reviewbench-image
+  - &reviewbench_step
+    label: ":docker: Publish ReviewBench image if needed"
+    key: reviewbench-image-main
+    if: build.branch == "main" && build.pull_request.id == null && build.tag == null && build.source == "webhook"
     # A registry failure must not cancel in-flight gateway checks on main.
     depends_on: &main_checks [test-main, check-main, check-plugin-main, build-image-main]
+    command: .buildkite/build-reviewbench
+    timeout_in_minutes: 15
+
+  - <<: *reviewbench_step
+    label: ":docker: Build ReviewBench image"
+    key: reviewbench-image
+    if: *scoped_run_if
     if_changed:
       - "cmd/reviewbench-agent/**"
       - "internal/reviews/**"
@@ -126,8 +135,6 @@ steps:
       - ".dockerignore"
       - ".buildkite/build-reviewbench"
       - ".buildkite/pipeline.yml"
-    command: .buildkite/build-reviewbench
-    timeout_in_minutes: 15
 
   - label: ":fly: Deploy main"
     key: deploy

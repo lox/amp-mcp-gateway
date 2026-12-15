@@ -53,15 +53,17 @@ concurrent connections.
 
 ## Buildkite publishing
 
-Buildkite builds the amd64 adapter when its source, Go dependencies, model pins
-or build configuration change. On `main`, it compares the merge to its first
-parent and waits for gateway checks before publishing in parallel with deploy.
-Only non-PR `main` webhook builds publish to
-`ghcr.io/lox/amp-mcp-gateway-reviewbench` with the full commit SHA as the tag.
+Buildkite builds the amd64 adapter on PRs that change its source, Go dependencies,
+model pins or build configuration. After gateway checks pass, non-PR `main`
+webhook builds look up the hash of those inputs on GHCR in parallel with deploy.
+If the image is missing, Buildkite publishes it to
+`ghcr.io/lox/amp-mcp-gateway-reviewbench` with both the input hash and full
+commit SHA as tags. This catches changes missed by an earlier failed build.
 Copy the `@sha256:…` reference from the build summary into ReviewBench when
 choosing a new version. Publishing neither updates the registration nor starts a run.
 
-Before merging, create `REVIEWBENCH_GHCR_PUSH` in Buildkite under **Agents →
+Keep GitHub tag builds disabled on this pipeline: a tag named `main` can match
+the branch policy. Create `AMP_MCP_GATEWAY_GHCR_PUSH` in Buildkite under **Agents →
 Hosted → Secrets**. Use a dedicated GitHub classic token for `lox` with
 [`write:packages`](https://github.com/settings/tokens/new?scopes=write:packages)
 and no `repo` or `delete:packages` scope. Restrict agent access to the

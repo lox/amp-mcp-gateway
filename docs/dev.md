@@ -800,12 +800,11 @@ request builds restore them; cache misses fall back to normal downloads and
 compilation. A parallel job builds the Docker image with Buildkite's hosted Docker
 builder, which keeps BuildKit layers and cache mounts between builds. Pull requests
 and feature branches use `if_changed` rules to skip unaffected checks and image
-builds (such as documentation-only changes), while default-branch, merge-queue and
-tag builds always run the gateway checks and deployment image build. Non-PR `main` builds push the image to
+builds (such as documentation-only changes), while default-branch and merge-queue
+builds always run the gateway checks and deployment image build. Non-PR `main` builds push the image to
 Fly's registry, tagged with the immutable Git commit. The deploy job installs only
 `flyctl` with the `mise` plugin and deploys that exact image after the gateway checks pass.
-The [ReviewBench image](reviewbench.md#buildkite-publishing) has its own path filter
-on all branches and is not a deploy dependency.
+The [ReviewBench image](reviewbench.md#buildkite-publishing) is not a deploy dependency.
 
 Only non-PR `main` builds publish deployment images or deploy. Image creation runs
 alongside checks so compilation stays off the deployment critical path; publishing

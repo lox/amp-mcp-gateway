@@ -11,11 +11,23 @@ if [[ ${BUILDKITE_BRANCH:-} != main || ${BUILDKITE_PULL_REQUEST:-} != false ||
   exit 0
 fi
 
-set +x
+# Match the PR paths in pipeline.yml. Check the published inputs, not just
+# HEAD's diff: an earlier build may have failed before it could publish.
+inputs=$(git ls-tree HEAD -- cmd/reviewbench-agent internal/reviews internal/store \
+  docs/reviews/pinned-models.js go.mod go.sum .dockerignore \
+  .buildkite/build-reviewbench .buildkite/pipeline.yml | git hash-object --stdin)
+tag="$repo:inputs-$inputs"
 metadata=$(mktemp)
 trap 'rm -f "$metadata"' EXIT
-buildkite-agent secret get REVIEWBENCH_GHCR_PUSH | docker login ghcr.io --username lox --password-stdin
-"${build[@]}" --push --metadata-file "$metadata" .
-digest=$(jq -er '."containerimage.digest"' "$metadata")
+if ! digest=$(docker buildx imagetools inspect "$tag" --format '{{.Manifest.Digest}}' 2>"$metadata"); then
+  if ! grep -Fq "$tag: not found" "$metadata"; then
+    cat "$metadata" >&2
+    exit 1
+  fi
+  set +x
+  buildkite-agent secret get AMP_MCP_GATEWAY_GHCR_PUSH | docker login ghcr.io --username lox --password-stdin
+  "${build[@]}" --tag "$tag" --push --metadata-file "$metadata" .
+  digest=$(jq -er '."containerimage.digest"' "$metadata")
+fi
 buildkite-agent annotate --context reviewbench-image --style success \
   "ReviewBench image: \`$repo@$digest\`"
