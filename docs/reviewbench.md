@@ -6,8 +6,8 @@ follows its [agent contract](https://github.com/review-bench/ReviewBench/blob/ma
 one container per PR, checkout at `/work/repo`, findings JSON at `$RB_OUT`, and
 egress only to declared hosts. There is no GitHub App or API access.
 
-[`cmd/reviewbench-agent`](../cmd/reviewbench-agent) runs the same review as the
-gateway: the `reviewbot-v1` mode from [pinned-models.js](reviews/pinned-models.js),
+[`cmd/reviewbench-agent`](../cmd/reviewbench-agent) benchmarks the reviewer extracted to
+[Quince](https://github.com/lox/quince): the `reviewbot-v1` mode from [pinned-models.js](reviews/pinned-models.js),
 the embedded methodology and severity rubric, `ParseResult` validation and
 changed-line anchoring. Differences from production: the Amp CLI runs locally in
 the container rather than in an orb (there is nothing to clone from), and the
@@ -37,8 +37,8 @@ scripts/try-agent.sh amp-review-bench --pr 0 -e AMP_API_KEY
 ```
 
 The key must belong to an account that may run `reviewbot-v1` threads. The agent
-keeps the thread private and archives it after the last attempt. It shares the
-gateway's limit of three calls in one thread under one deadline. It retries
+keeps the thread private and archives it after the last attempt. It shares
+Quince's limit of three calls in one thread under one deadline. It retries
 explicit transient failures after 5 then 20 seconds. If a completed answer fails
 validation and a call remains, it asks once for corrected JSON without another
 review. It never retries a truncated stream or accepts a different thread.

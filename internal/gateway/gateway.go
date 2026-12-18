@@ -29,7 +29,6 @@ import (
 	"ampcode.com/lox/amp-mcp-gateway/internal/fly"
 	"ampcode.com/lox/amp-mcp-gateway/internal/jsintegration"
 	"ampcode.com/lox/amp-mcp-gateway/internal/policy"
-	"ampcode.com/lox/amp-mcp-gateway/internal/reviews"
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
 	"ampcode.com/lox/amp-mcp-gateway/internal/upstream"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
@@ -87,9 +86,8 @@ type Backend interface {
 type Gateway struct {
 	// AmpNames optionally labels verified project and thread IDs on browser
 	// pages. Set before serving.
-	AmpNames func(ctx context.Context, projects, threads []string) browserauth.AmpNames
-	// Reviews is an account-scoped native integration, set before serving.
-	Reviews              *reviews.Service
+	AmpNames             func(ctx context.Context, projects, threads []string) browserauth.AmpNames
+	ReviewsOrigin        string       // Optional destination for legacy review bookmarks.
 	mu                   sync.RWMutex // catalogue publication, submission and discovery snapshots
 	cfg                  Config
 	store                *store.Store
@@ -380,7 +378,6 @@ func (g *Gateway) mcpHandler() http.Handler {
 	capabilities.AddExtension(skillsExtension, nil)
 	s := mcp.NewServer(&mcp.Implementation{Name: "amp-mcp-gateway", Version: "0.1.0"}, &mcp.ServerOptions{Capabilities: capabilities})
 	g.registerSkills(s)
-	g.registerReviewTools(s)
 	mcp.AddTool(s, &mcp.Tool{Name: "propose_integration", Description: "Propose a JavaScript API integration for owner browser review. Submit bundle (ID, optional Account, Origin, optional Auth, Source, Tools) and secret_ref (stored secret ID or unique display name), never a credential value. Returns review_url and expires_at; does not install or run code. An existing owner-managed ID proposes replacement, pinned to current configuration. Owner installation is followed by Tools & permissions review before calls are possible. Proposals expire after 24 hours or on any configuration change or restart."}, func(ctx context.Context, r *mcp.CallToolRequest, in integrationInput) (*mcp.CallToolResult, any, error) {
 		decoder := json.NewDecoder(bytes.NewReader(r.Params.Arguments))
 		decoder.UseNumber()
@@ -690,7 +687,11 @@ func (g *Gateway) UI(auth *browserauth.Auth, m *upstream.Manager) http.Handler {
 	g.registerConnections(mux)
 	g.registerRelay(mux)
 	g.registerIntegrations(mux)
-	g.registerReviews(mux)
+	if g.ReviewsOrigin != "" {
+		mux.HandleFunc("GET /integrations/reviews", func(w http.ResponseWriter, r *http.Request) {
+			http.Redirect(w, r, g.ReviewsOrigin+r.URL.RequestURI(), http.StatusSeeOther)
+		})
+	}
 	mux.HandleFunc("GET /{$}", func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "/approvals", http.StatusSeeOther) })
 	mux.HandleFunc("GET /audit", g.audit)
 	if g.cfg.AccountPage {

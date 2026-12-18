@@ -1,18 +1,13 @@
 # Gateway architecture
 
 Start at [`newAccount`](../cmd/mcp-gateway/main.go). Each owner gets a SQLite
-store, an `upstream.Manager`, a `gateway.Gateway` and a `reviews.Service`.
-Outside the demo, each account starts its review worker even if no GitHub App
-is enabled. The process shares the HTTPS origin, browser
-login, Amp token verifier and host review slots. Keep the file lock: the workers
-assume one process on one volume.
+store, an `upstream.Manager` and a `gateway.Gateway`. The process shares the HTTPS origin, browser login and Amp token verifier. Keep the file lock: the workers assume one process on one volume.
 
 | Change | Start here | Boundary |
 | --- | --- | --- |
 | Account selection | [cmd/mcp-gateway](../cmd/mcp-gateway/) | Wires the services and routes requests. [browserauth](../internal/browserauth/) owns browser login and sessions. |
 | MCP tools and dashboard | [gateway](../internal/gateway/) | Coordinates policy, persistence and dispatch. [webui](../internal/webui/) shares presentation with login. [policy](../internal/policy/) suggests permissions. |
 | Provider access | [upstream](../internal/upstream/) | Owns MCP sessions, OAuth refresh, relay transport and adapter execution. Each manager uses its own account's credential store. |
-| GitHub reviews | [reviews](../internal/reviews/) | Owns a separate job lifecycle. It depends on the store and runs independently of the MCP operation worker. |
 | Durable transitions | [store](../internal/store/) | Owns transactions, encryption and recovery of interrupted claims. It knows neither the HTTP handlers nor the provider clients. |
 
 ## Routing selects an account. Authentication proves access.
@@ -26,8 +21,7 @@ Never match accounts by email or create one from an unverified workload claim.
 before signature verification to select a handler. [amp.go](../internal/gateway/amp.go)
 verifies the token and checks the owner and thread (`agentOf`). Private connections
 also require signed evidence of a private, non-multiplayer thread with no outside
-influence. A webhook URL likewise selects a handler: [webhook.go](../internal/reviews/webhook.go)
-checks the signature and repository access.
+influence.
 
 See [TestRegistryWorkloadRoutingStillVerifiesSignedAccountClaims](../cmd/mcp-gateway/accounts_integration_test.go).
 
@@ -83,23 +77,6 @@ See [TestApprovalGrantRevocationAtClaim](../internal/store/grants_test.go) and
   `MessagesReader` read-only access to Messages and `ContactsBook` Contacts
   search, reads and edits.
 
-## Reviews recover from checkpoints
-
-The [review ledger](../internal/store/reviews.go) deduplicates deliveries and
-uses a revision on each update to reject stale workers. [worker.go](../internal/reviews/worker.go)
-claims jobs, excludes active pulls and checks [Blocker](../internal/reviews/reviews.go).
-An unknown review pauses new claims for that account, even on unrelated PRs.
-A definite rejection should fail the job rather than pause the queue.
-
-[review.go](../internal/reviews/review.go) prepares the run, coordinates the
-second reviewer and settles the outcome. Shutdown differs from explicit
-cancellation: [recovery.go](../internal/reviews/recovery.go) uses saved thread and
-check state to reconcile interrupted work. For example, a saved first answer can
-still publish after interruption during escalation. Never repeat an ambiguous
-publication. Use `Job.Timing` for queue and execution durations and `trackPause`
-for unknown intervals. See the [review lifecycle](reviews.md) and
-[TestAmbiguousWritesRecoverWithoutReplay](../internal/reviews/reviews_test.go).
-
 ## Encrypted record names are persistent data
 
 The `tokens` table holds more than OAuth grants. The store authenticates each
@@ -112,10 +89,8 @@ for settings and [credential methods](../internal/store/store.go) for OAuth.
 | `account-identity` | Registry: the database owner's Amp user ID |
 | `accounts`, `account-provisioning` | Primary database only: linked accounts and an interrupted provisioning marker |
 | `amp-api-oauth/v1` | [Amp projects](../cmd/mcp-gateway/amp_projects.go): owner's API token |
-| `reviews/config/v1`, `reviews/pending/v1` | Reviews: configuration and repositories awaiting approval, separate from queued jobs |
 | `javascript-installation:<connection>` | Installation generation for a statically configured adapter |
 | `<connection>:<binding>` | Upstream OAuth grant. `credentialKey` requires 64 lowercase hex digits for the binding. Use `LoadCredential`, `SaveCredential` and `Reauthorize`. |
 
-Catalogue data, secrets, standing approvals, leases, operations, HTTP attempts
-and review jobs have their own tables. Keep their transitions in the store so
+Catalogue data, secrets, standing approvals, leases, operations and HTTP attempts have their own tables. Keep their transitions in the store so
 callers cannot separate a decision from the writes it authorizes.

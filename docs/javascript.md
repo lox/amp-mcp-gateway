@@ -33,8 +33,7 @@ code and credential values are not written into those events.
 
 ## Manage integrations
 
-Open **Integrations → JavaScript → Manage integrations** for the overview, following
-the same overview and **Configure** pattern as Reviews. Ask Amp to propose an
+Open **Integrations → JavaScript → Manage integrations**. Ask Amp to propose an
 adapter; current, unexpired proposals appear under **Awaiting review**. Installing
 still leads to the separate **Tools & permissions** review before calls are allowed.
 
