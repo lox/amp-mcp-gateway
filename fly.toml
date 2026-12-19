@@ -7,6 +7,9 @@ kill_timeout = "10s"
 [build]
   dockerfile = "Dockerfile"
 
+[env]
+  REVIEWS_ORIGIN = "https://lox-quince.fly.dev"
+
 [processes]
   app = "-config /etc/gateway.json"
 

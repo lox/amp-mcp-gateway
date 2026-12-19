@@ -27,7 +27,7 @@ func TestHealthDegradesOnLowMemory(t *testing.T) {
 				}
 			}
 			w := httptest.NewRecorder()
-			health(t.Context(), func() []*accountRuntime { return nil }, path).ServeHTTP(w, httptest.NewRequest("GET", "/health", nil))
+			health(path).ServeHTTP(w, httptest.NewRequest("GET", "/health", nil))
 			if w.Code != tc.code || !strings.Contains(w.Body.String(), tc.body) {
 				t.Fatalf("got %d %s", w.Code, w.Body)
 			}

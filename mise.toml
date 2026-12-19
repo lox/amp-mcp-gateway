@@ -25,7 +25,7 @@ run = "go test -trimpath -vet=all -race ./..."
 [tasks.check-web]
 description = "Build embedded CSS and check browser JavaScript"
 depends = ["css"]
-run = "node --check internal/gateway/assets/live.js && node --check internal/gateway/assets/notifications.js && node --check internal/gateway/assets/reviews.js && node --test tests/live.test.js tests/gateway/*.test.js"
+run = "node --check internal/gateway/assets/live.js && node --check internal/gateway/assets/notifications.js && node --test tests/live.test.js tests/gateway/*.test.js"
 
 [tasks.lint]
 description = "Check Go formatting and browser JavaScript"

@@ -23,17 +23,11 @@ import (
 	"ampcode.com/lox/amp-mcp-gateway/internal/browserauth"
 	"ampcode.com/lox/amp-mcp-gateway/internal/demo"
 	"ampcode.com/lox/amp-mcp-gateway/internal/gateway"
-	"ampcode.com/lox/amp-mcp-gateway/internal/reviews"
 	"ampcode.com/lox/amp-mcp-gateway/internal/store"
 	"ampcode.com/lox/amp-mcp-gateway/internal/upstream"
 	"golang.org/x/oauth2"
 	"golang.org/x/sync/errgroup"
-	"golang.org/x/sync/semaphore"
 )
-
-// Each review runs a native CLI of about 255 MiB at peak beside a gateway of
-// about 80 MiB, so three fit the 1 GB host in fly.toml with headroom.
-var reviewSlots = semaphore.NewWeighted(3)
 
 func main() {
 	if err := run(); err != nil {
@@ -188,9 +182,6 @@ func run() error {
 	startAccount := func(account *accountRuntime) {
 		group.Go(func() error { return account.gateway.Run(ctx) })
 		group.Go(func() error { return account.upstream.RunRefresh(ctx) })
-		if !*demoMode {
-			group.Go(func() error { return account.gateway.Reviews.Run(ctx) })
-		}
 	}
 	for _, account := range accounts {
 		startAccount(account)
@@ -272,9 +263,11 @@ func newAccount(ctx context.Context, config accountConfig, authCfg browserauth.C
 	if err != nil {
 		return nil, err
 	}
-	g.Reviews, err = reviews.New(ctx, cfg.AmpUserID, s, reviews.CLI{}, &reviews.GitHub{}, reviewSlots)
-	if err != nil {
-		return nil, err
+	if origin := os.Getenv("REVIEWS_ORIGIN"); origin != "" {
+		g.ReviewsOrigin, err = gateway.CanonicalOrigin(origin)
+		if err != nil {
+			return nil, fmt.Errorf("REVIEWS_ORIGIN: %w", err)
+		}
 	}
 	auth := config.auth
 	if auth == nil {
@@ -305,14 +298,14 @@ func newAccount(ctx context.Context, config accountConfig, authCfg browserauth.C
 	mux.HandleFunc("POST /phone", g.ServePhone)
 	mux.HandleFunc("POST /relay/pair/{token}", m.ServeRelayPair)
 	mux.HandleFunc("GET /relay/connect", m.ServeRelayConnect)
-	mux.HandleFunc("POST /webhooks/reviews/{owner}/{app}", g.Reviews.Webhook)
+	mux.HandleFunc("POST /webhooks/reviews/{owner}/{app}", http.NotFound)
 	mux.Handle("/", g.UI(auth, m))
 	if consent != nil {
 		mux.Handle("GET /demo/authorize", auth.Require(consent))
 	}
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, r *http.Request) { fmt.Fprintln(w, "ok") })
 	account := &accountRuntime{handler: securityHeaders(mux), store: s, gateway: g, upstream: m}
-	mux.Handle("GET /health", health(ctx, func() []*accountRuntime { return []*accountRuntime{account} }, "/proc/meminfo"))
+	mux.Handle("GET /health", health("/proc/meminfo"))
 	if cfg.AccountPage {
 		g.AmpNames = func(ctx context.Context, projects, threads []string) browserauth.AmpNames {
 			return account.ampNames(ctx, auth, projects, threads)
@@ -339,9 +332,9 @@ func sharedAccountHandler(auth *browserauth.Auth, registry *accountRegistry) htt
 	})
 	mux.HandleFunc("POST /relay/pair/{token}", registry.relayPair)
 	mux.HandleFunc("GET /relay/connect", registry.relayConnect)
-	mux.HandleFunc("POST /webhooks/reviews/{owner}/{app}", registry.reviewWebhook)
+	mux.HandleFunc("POST /webhooks/reviews/{owner}/{app}", http.NotFound)
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) { fmt.Fprintln(w, "ok") })
-	mux.Handle("GET /health", health(registry.ctx, registry.accounts, "/proc/meminfo"))
+	mux.Handle("GET /health", health("/proc/meminfo"))
 	mux.Handle("/", auth.Require(http.HandlerFunc(registry.browser)))
 	return securityHeaders(mux)
 }

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -390,8 +391,16 @@ func TestMCPProtocolAndApprovalUI(t *testing.T) {
 	}
 	defer session.Close()
 	tools, err := session.ListTools(t.Context(), nil)
-	if err != nil || len(tools.Tools) != 7 {
-		t.Fatalf("tools %#v %v", tools, err)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	for _, tool := range tools.Tools {
+		names = append(names, tool.Name)
+	}
+	slices.Sort(names)
+	if !slices.Equal(names, []string{"call_tools", "find_tools", "get_operation", "propose_integration", "propose_policy_changes"}) {
+		t.Fatalf("unexpected gateway tools: %v", names)
 	}
 	proposal, err := session.CallTool(t.Context(), &mcp.CallToolParams{Name: "propose_policy_changes", Arguments: policyInput{Changes: []policyChange{{Connection: "notes", Default: "deny"}}}})
 	if err != nil || proposal.IsError || g.cfg.defaultPolicy("notes") != "require_approval" {

@@ -494,12 +494,9 @@ browser standing approvals are revoked. Browser requests stay in the audit
 history with their results. This is skipped when a remote connection or secret
 now uses the ID `browser`.
 
-## Reviews integration
+## Legacy review links
 
-**Integrations → Reviews** manages tenant-scoped GitHub Apps and review history.
-See [Reviews](reviews.md) for execution authority, lifecycle limits, plugin setup
-and the amp-reviewbot migration procedure. Reviews uses its own ledger rather
-than the MCP tool approval queue.
+[Quince](https://github.com/lox/quince) runs GitHub reviews. Set `REVIEWS_ORIGIN` to its HTTPS origin to redirect authenticated review bookmarks. Webhook POSTs return 404. Never deploy a gateway with a review worker against the old ledger while Quince is active. Follow the [rollback procedure](https://github.com/lox/quince/blob/main/docs/cutover.md) to preserve newer reviews.
 
 ## Fly.io integration
 
@@ -839,22 +836,7 @@ administrators remain trusted to change production code.
 
 ### Monitoring
 
-`/healthz` is liveness only: Fly routes traffic on it, so it never reports review
-trouble. `/health` answers 503 `degraded` with a list of problems (counts and ages,
-never repositories) when any account's reviews stop moving or the machine runs
-short of memory:
-
-- a queued review has waited over 20 minutes behind a review with an unknown outcome;
-- a review's outcome is still unknown 20 minutes past its timeout, measured from
-  its last attempt;
-- the oldest queued review has waited over 45 minutes;
-- a review is still running 15 minutes past its own timeout;
-- three or more reviews failed in the last hour;
-- 85% or more of memory is in use.
-
-It reads local review state only and never asks GitHub whether a check closed; a
-check left in progress alerts only through one of the conditions above. The
-maintainer's Uptime Kuma (`loxflix-status` on Fly, dashboard at
+`/healthz` is the liveness probe Fly routes on. `/health` returns 503 when memory usage reaches 85%. Monitor Quince separately for stalled reviews. The maintainer’s Uptime Kuma (`loxflix-status` on Fly, dashboard at
 status.loxflix.xyz) checks `https://lox-mcp-gateway.fly.dev/health` every 60
 seconds and alerts through Pushover after 3 failed checks. A down gateway fails the
 same check.

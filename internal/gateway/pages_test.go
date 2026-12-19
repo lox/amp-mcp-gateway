@@ -10,14 +10,19 @@ import (
 func TestFocusedPages(t *testing.T) {
 	g, s, _ := fixture(t)
 	g.cfg.AccountPage = true
+	g.ReviewsOrigin = "https://reviews.example"
 	m, err := upstream.New(g.cfg.BaseURL, g.cfg.Connections, s)
 	if err != nil {
 		t.Fatal(err)
 	}
 	h, cookie := adminUI(t, g, m)
+	if w := formRequest(h, cookie, "GET", "/integrations/reviews?status=failed", nil); w.Code != 303 || w.Header().Get("Location") != "https://reviews.example/integrations/reviews?status=failed" {
+		t.Fatal("old review bookmark did not redirect to Quince")
+	}
 	for _, tc := range []struct{ path, want, absent string }{
 		{"/approvals", "Nothing needs your approval", "Add MCP"},
-		{"/integrations", "Reviews", "Chrome"},
+		{"/integrations", "JavaScript", "Chrome"},
+		{"/integrations", "Fly.io", "Manage Reviews"},
 		{"/integrations/fly", "Connect Fly.io", "Nothing needs your approval"},
 		{"/connections", "Add MCP", "Nothing needs your approval"},
 		{"/connections/notes/settings", "Connection settings", "Default permission for tools"},

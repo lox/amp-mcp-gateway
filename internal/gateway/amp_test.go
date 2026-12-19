@@ -10,11 +10,9 @@ import (
 	"testing"
 	"time"
 
-	"ampcode.com/lox/amp-mcp-gateway/internal/reviews"
 	"github.com/coreos/go-oidc/v3/oidc"
 	"github.com/go-jose/go-jose/v4"
 	"github.com/modelcontextprotocol/go-sdk/mcp"
-	"golang.org/x/sync/semaphore"
 )
 
 func TestAmpIdentity(t *testing.T) {
@@ -177,10 +175,6 @@ func TestAmpIdentity(t *testing.T) {
 // handler mounted without authentication middleware still refuses callers.
 func TestAgentEntryPointsRequireOwnerThread(t *testing.T) {
 	g, _, _, _, proposal := integrationFixture(t)
-	var err error
-	if g.Reviews, err = reviews.New(t.Context(), g.cfg.AmpUserID, g.store, reviews.CLI{Binary: "/nonexistent"}, &reviews.GitHub{}, semaphore.NewWeighted(1)); err != nil {
-		t.Fatal(err)
-	}
 	owner := demoIdentity(g.cfg.AmpUserID)
 	if _, err := g.submit(withAmpIdentity(t.Context(), owner), input("owner-call", "kept")); err != nil {
 		t.Fatal(err)
@@ -198,8 +192,6 @@ func TestAgentEntryPointsRequireOwnerThread(t *testing.T) {
 		{"call_tools", input("agent-call", "x")},
 		{"propose_policy_changes", map[string]any{"changes": []any{map[string]any{"connection": "notes", "default_policy": "allow"}}}},
 		{"propose_integration", proposal},
-		{"list_reviews", map[string]any{}},
-		{"get_review", map[string]any{"id": "missing"}},
 	}
 	// The owner's call succeeds with the same arguments, so each refusal below
 	// comes from admission rather than from invalid input.
@@ -229,9 +221,7 @@ func TestAgentEntryPointsRequireOwnerThread(t *testing.T) {
 			}
 			// get_operation reports every failure as unavailable.
 			refused := result.IsError && (text == "verified Amp identity required" || tool.name == "get_operation" && text == "operation unavailable")
-			// The owner reaches get_review's lookup, which finds no review.
-			ownerFailed := result.IsError && !(tool.name == "get_review" && text == "review unavailable")
-			if caller.identity == &owner && ownerFailed || caller.identity != &owner && !refused {
+			if caller.identity == &owner && result.IsError || caller.identity != &owner && !refused {
 				t.Errorf("%s caller, %s: error=%v %q", caller.name, tool.name, result.IsError, text)
 			}
 		}
