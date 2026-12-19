@@ -25,7 +25,21 @@ decisions already recorded. A gateway restart cancels unconfirmed pairings.
 
 ## Faster review
 
-Tap a notification to open that exact request, even if someone already decided it.
+Gateway batches new requests for one second. Four requests in the same Amp
+thread produce one summary. Another thread gets its own alert. Later alerts
+for that thread use the same opaque APNs collapse ID, so iOS can replace the
+earlier alert. Each approval still needs its own decision.
+
+Tap a single-request alert to open that exact receipt, even after a decision.
+Tap a summary to review the highest-priority pending request in that thread.
+If none remain, the app says so without opening another thread. While the app
+is open, the inbox refreshes without showing a banner.
+
+Summary counts reflect the time of delivery. The app clears a thread's alerts
+when a signed inbox refresh finds no remaining requests. A browser decision or
+expiry can wake the app for cleanup. If iOS delays delivery or the phone is
+locked, the next successful refresh catches up.
+
 **Review next** opens time-sensitive requests first, newest within each priority.
 The review screen labels the requester's reason as unverified. You can also add Gateway’s
 **Review approval** control to Control Centre or the Lock Screen, or choose it
@@ -42,7 +56,9 @@ after an hour or at the approval deadline, whichever comes first.
 
 Optional **Live Activities** show the count and whether any request is time
 sensitive on the Lock Screen and Dynamic Island. The reason stays out of pushes
-and Live Activities. Tap to review the next request. Without push, a Live Activity starts locally
+and Live Activities. When a new request starts the activity, its required alert
+replaces the banner for the thread **Review next** would open. Tap the activity
+to review the next request. Without push, a Live Activity starts locally
 when you view pending requests and only updates when the app checks the gateway.
 
 ## What the gateway verifies
@@ -75,9 +91,10 @@ Configure these gateway secrets together for production APNs:
 
 Without these settings the inbox works without delivery. Use a TestFlight or
 App Store build for production push. Deploy the gateway before upgrading the app.
-Old registrations still get generic alerts. New alerts carry a badge count and an
-encrypted, pairing-bound reference resolved by a signed read. ActivityKit gets a
-random session identifier and count. Neither contains readable request IDs, tool
+Older apps retain their existing delivery format until the upgraded app registers
+for grouping. Alerts carry a badge count and a pairing-specific group identifier.
+Single requests also carry an encrypted reference resolved by a signed read.
+ActivityKit gets a random session identifier, count and priority. Neither contains readable request IDs, tool
 names, arguments or decision actions. Delivery can be missed or late. In particular,
 a locked phone may need to reopen Gateway to register an activity update token.
 The app reconciles the count against the inbox when active.

@@ -10,6 +10,7 @@ enum InterruptionMode: String, Sendable {
 struct Receipt: Identifiable, Codable, Sendable {
     let id, tool, connection, account, thread, project, status, arguments, digest: String
     let shared: Bool
+    let alertGroup: String?
     let urgent: Bool?
     let urgencyReason: String?
     let created, expires: Int64
@@ -74,7 +75,7 @@ final class Phone: Sendable {
     }
 
     func inbox() async throws -> [Receipt] {
-        try await Self.decode([Receipt].self, from: request(.inbox))
+        try await Self.decode([Receipt].self, from: request(.inbox)).sorted { $0.urgent == true && $1.urgent != true }
     }
 
     func receipt(_ id: String) async throws -> Receipt {
@@ -91,14 +92,14 @@ final class Phone: Sendable {
     }
 
     func register(_ token: String, start: String, timeSensitive: InterruptionMode) async throws {
-        _ = try await request(.alerts, id: timeSensitive.rawValue, digest: start, token: token)
+        _ = try await request(.grouped, id: timeSensitive.rawValue, digest: start, token: token)
     }
 
     func registerActivity(_ session: String, token: String) async throws {
         _ = try await request(.activity, id: session, token: token)
     }
 
-    private enum Action: String { case inbox, receipt, notification, approve, deny, alerts, activity }
+    private enum Action: String { case inbox, receipt, notification, approve, deny, grouped, activity }
     private struct Challenge: Decodable { let nonce: String }
 
     private func request(_ action: Action, id: String = "", digest: String = "", token: String = "") async throws -> Data {
@@ -113,7 +114,7 @@ final class Phone: Sendable {
         return try await post([
             "action": action.rawValue, "code": code, "nonce": nonce, "id": id,
             "digest": digest, "token": token, "signature": signature,
-        ], expecting: action == .alerts || action == .activity ? 204 : 200)
+        ], expecting: action == .grouped || action == .activity ? 204 : 200)
     }
 
     private static func makeKey(decision: Bool) throws -> (key: Data, publicKey: Data) {
@@ -168,6 +169,8 @@ final class Phone: Sendable {
         config.httpShouldSetCookies = false
         config.urlCache = nil
         config.urlCredentialStorage = nil
+        // A signed inbox read needs two requests within iOS's 30-second background budget.
+        config.timeoutIntervalForResource = 10
         config.requestCachePolicy = .reloadIgnoringLocalCacheData
         return URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
     }()

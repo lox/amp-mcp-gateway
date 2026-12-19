@@ -49,8 +49,22 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         withCompletionHandler completionHandler: @escaping @Sendable (UNNotificationPresentationOptions) -> Void
     ) {
         Task { @MainActor in
-            completionHandler([.banner, .list])
+            completionHandler([])
             await model.refresh()
+        }
+    }
+
+    func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                     fetchCompletionHandler completion: @escaping (UIBackgroundFetchResult) -> Void) {
+        Task {
+            guard let aps = userInfo["aps"] as? [String: Any], aps["content-available"] as? Int == 1,
+                  application.isProtectedDataAvailable else { completion(.noData); return }
+            if application.applicationState == .active {
+                completion(.noData)
+                if aps["alert"] == nil { await model.refresh() }
+            } else {
+                completion(await model.cleanUpAlerts())
+            }
         }
     }
 
@@ -59,9 +73,11 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
         withCompletionHandler completionHandler: @escaping @Sendable () -> Void
     ) {
         let reference = response.notification.request.content.userInfo["review"] as? String
+        let group = response.notification.request.content.threadIdentifier
         Task { @MainActor in
             completionHandler()
             if let reference { await model.review(.notification(reference)) }
+            else if !group.isEmpty { await model.review(.group(group)) }
             else { await model.refresh() }
         }
     }
@@ -70,8 +86,9 @@ final class AppDelegate: NSObject, UIApplicationDelegate, UNUserNotificationCent
 @MainActor @Observable
 final class GatewayModel {
     static let shared = GatewayModel()
-    enum Review { case next, notification(String) }
+    enum Review { case next, notification(String), group(String) }
     private var queued: Review?
+    private var refreshQueued = false
     private var deviceToken: Data?
     private var registering = false
     private var registrationChanged = false
@@ -114,9 +131,13 @@ final class GatewayModel {
         error = nil
         defer {
             busy = false
+            let refreshAgain = refreshQueued
+            refreshQueued = false
             if let queued {
                 self.queued = nil
                 Task { await review(queued) }
+            } else if refreshAgain {
+                Task { await refresh() }
             }
         }
         do { try await action() }
@@ -137,6 +158,7 @@ final class GatewayModel {
     func disconnect() async {
         await perform {
             try phone?.forget()
+            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
             UIApplication.shared.unregisterForRemoteNotifications()
             UserDefaults.standard.removeObject(forKey: "notify")
             UserDefaults.standard.removeObject(forKey: "timeSensitive")
@@ -161,11 +183,15 @@ final class GatewayModel {
     }
 
     func refresh(_ target: Review? = nil) async {
+        if busy { refreshQueued = true; return }
         if phone == nil { phone = try? Phone.load() }
         guard let phone else { return }
         await perform {
-            inbox = try await phone.inbox().sorted { $0.urgent == true && $1.urgent != true }
+            // Never sweep an alert that arrived after the signed inbox read began.
+            let delivered = await UNUserNotificationCenter.current().deliveredNotifications()
+            inbox = try await phone.inbox()
             paired = true
+            clearResolved(delivered, pending: inbox)
             await syncIndicators()
             switch target {
             case .notification(let reference):
@@ -173,6 +199,13 @@ final class GatewayModel {
                 catch Phone.Failure.status(404) {
                     selected = nil
                     error = "This notification is no longer available."
+                }
+            case .group(let group):
+                if let next = inbox.first(where: { $0.alertGroup == group }) {
+                    selected = try await phone.receipt(next.id)
+                } else {
+                    selected = nil
+                    error = "No approvals left in this thread."
                 }
             case .next:
                 if let next = inbox.first { selected = try await phone.receipt(next.id) }
@@ -184,6 +217,7 @@ final class GatewayModel {
             }
             if let selected, selected.status != "pending", inbox.contains(where: { $0.id == selected.id }) {
                 inbox.removeAll { $0.id == selected.id }
+                clearResolved(delivered, pending: inbox)
                 await syncIndicators()
             }
         }
@@ -210,6 +244,11 @@ final class GatewayModel {
                 if selected?.status == "pending" || selected == nil { throw error }
             }
             inbox.removeAll { $0.id == receipt.id }
+            let delivered = await UNUserNotificationCenter.current().deliveredNotifications()
+            if !delivered.isEmpty, let pending = try? await phone.inbox() {
+                inbox = pending
+                clearResolved(delivered, pending: pending)
+            }
             await syncIndicators()
         }
     }
@@ -306,6 +345,25 @@ extension GatewayModel {
         do { try await phone.registerActivity(activity.attributes.session, token: token.hex) }
         catch Phone.Failure.status(409) { await activity.end(nil, dismissalPolicy: .immediate) }
         catch { /* Retry with the current token on activation after unlock. */ }
+    }
+
+    // Background delivery must not change the open receipt or prompt for biometrics.
+    func cleanUpAlerts() async -> UIBackgroundFetchResult {
+        let delivered = await UNUserNotificationCenter.current().deliveredNotifications()
+        guard !delivered.isEmpty, let device = try? Phone.load() else { return .noData }
+        guard let pending = try? await device.inbox() else { return .failed }
+        clearResolved(delivered, pending: pending)
+        return .newData
+    }
+
+    private func clearResolved(_ delivered: [UNNotification], pending: [Receipt]) {
+        let groups = Set(pending.compactMap(\.alertGroup))
+        let stale = delivered.compactMap { notification -> String? in
+            let group = notification.request.content.threadIdentifier
+            if group.isEmpty ? !pending.isEmpty : groups.contains(group) { return nil }
+            return notification.request.identifier
+        }
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: stale)
     }
 
     private func syncIndicators() async {
