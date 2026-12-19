@@ -140,7 +140,14 @@ func TestPhoneApproval(t *testing.T) {
 		t.Fatal("Time Sensitive preference did not survive reload")
 	}
 	post(signRequest("alerts", "requested", "bb", "aa", read), 204)
+	post(signRequest("grouped", "requested", "bb", "aa", read), 204)
+	if !g.phone.Grouped {
+		t.Fatal("signed registration did not enable summaries")
+	}
 	post(signRequest("alerts", "never", "bb", "aa", read), 204)
+	if g.phone.Grouped {
+		t.Fatal("older clients cannot open summaries")
+	}
 	post(signRequest("alerts", "invalid", "bb", "aa", read), 400)
 	if g.phone.TimeSensitive != "never" {
 		t.Fatal("Time Sensitive stayed on after opt-out")
@@ -226,6 +233,146 @@ func TestPhonePushAfterCommit(t *testing.T) {
 	}
 	if o, err := s.Get(ctx, "phone-push-01"); err != nil || o.Status != "pending" {
 		t.Fatal("push changed approval")
+	}
+}
+
+// Four approvals in one conversation and one in another need two alerts,
+// not five identical banners or one alert that hides the second conversation.
+func TestGroupedPhoneAlerts(t *testing.T) {
+	g, s, _ := fixture(t)
+	ctx := agentCtx(t, g)
+	g.apns, _ = testAPNS(t)
+	g.phone = &phoneDevice{Code: "paired", phoneDelivery: phoneDelivery{Token: "aaaa", Alerts: true, Grouped: true, TimeSensitive: "requested"}}
+	type notice struct {
+		Review string
+		APS    struct {
+			Alert   string
+			Badge   int
+			Thread  string `json:"thread-id"`
+			Level   string `json:"interruption-level"`
+			Refresh int    `json:"content-available"`
+		}
+		collapse string
+	}
+	pushes := make(chan notice, 16)
+	g.apns.client.Transport = apnsTransport(func(r *http.Request) (*http.Response, error) {
+		defer r.Body.Close()
+		b, _ := io.ReadAll(r.Body)
+		var p notice
+		if json.Unmarshal(b, &p) != nil || bytes.Contains(b, []byte("private-")) || bytes.Contains(b, []byte("T-00000000")) {
+			t.Error("invalid or identifying payload")
+		}
+		p.collapse = r.Header.Get("apns-collapse-id")
+		pushes <- p
+		return &http.Response{StatusCode: 200, Body: http.NoBody}, nil
+	})
+	read := func() notice {
+		t.Helper()
+		select {
+		case p := <-pushes:
+			return p
+		case <-time.After(3 * time.Second):
+			t.Fatal("missing push")
+			return notice{}
+		}
+	}
+	for i := range 4 {
+		in := input(fmt.Sprintf("private-operation-%d", i), "private-text")
+		if i == 1 {
+			in.Urgency, in.UrgencyReason = "time_sensitive", "private-reason"
+		}
+		if _, err := g.submit(ctx, in); err != nil {
+			t.Fatal(err)
+		}
+	}
+	other := demoIdentity(g.cfg.AmpUserID)
+	other.ThreadID = "T-00000000-0000-0000-0000-000000000002"
+	if _, err := g.submit(withAmpIdentity(ctx, other), input("private-other", "draft")); err != nil {
+		t.Fatal(err)
+	}
+	runWorker(t, g)
+	a, b := read(), read()
+	if a.APS.Alert == "" {
+		a, b = b, read()
+	}
+	if a.APS.Level != "time-sensitive" {
+		a, b = b, a
+	}
+	if a.APS.Badge != 5 || a.APS.Level != "time-sensitive" || !strings.Contains(a.APS.Alert, "4 approvals") || b.APS.Alert != approvalAlert || b.APS.Level != "" {
+		t.Fatal("expected an urgent summary and one normal alert")
+	}
+	if a.collapse == "" || len(a.collapse) > 64 || a.collapse != a.APS.Thread || b.collapse == "" || b.collapse != b.APS.Thread || a.collapse == b.collapse {
+		t.Fatal("missing or shared collapse ID")
+	}
+	if id, err := s.ResolvePhoneReference("paired", b.Review); err != nil || id != "private-other" {
+		t.Fatal("single alert lost its target")
+	}
+	if err := g.decide(ctx, "private-other", "browser", false, "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if p := read(); p.APS.Alert != "" || p.APS.Badge != 4 || p.APS.Refresh != 1 {
+		t.Fatal("expected only a silent refresh after browser decision")
+	}
+	if _, err := g.submit(ctx, input("private-later", "draft")); err != nil {
+		t.Fatal(err)
+	}
+	if p := read(); p.collapse != a.collapse || p.APS.Level != "" || !strings.Contains(p.APS.Alert, "5 approvals") {
+		t.Fatal("same thread did not replace its previous summary")
+	}
+}
+
+// The required Live Activity start alert replaces the first banner. If APNs
+// rejects the start, the ordinary alert must still reach the device token.
+func TestGroupedActivityStart(t *testing.T) {
+	for _, status := range []int{200, 400} {
+		t.Run(fmt.Sprint(status), func(t *testing.T) {
+			g, _, _ := fixture(t)
+			ctx := agentCtx(t, g)
+			g.apns, _ = testAPNS(t)
+			g.phone = &phoneDevice{Code: "paired", phoneDelivery: phoneDelivery{Token: "aaaa", StartToken: "bbbb", Alerts: true, Grouped: true, TimeSensitive: "always"}}
+			type push struct {
+				APS struct {
+					Alert any
+					Event string
+					Level string `json:"interruption-level"`
+					Badge int
+				}
+			}
+			messages := make(chan push, 8)
+			g.apns.client.Transport = apnsTransport(func(r *http.Request) (*http.Response, error) {
+				defer r.Body.Close()
+				var p push
+				if err := json.NewDecoder(r.Body).Decode(&p); err != nil {
+					t.Error(err)
+				}
+				messages <- p
+				code := 200
+				if p.APS.Event == "start" {
+					code = status
+				}
+				return &http.Response{StatusCode: code, Body: http.NoBody}, nil
+			})
+			if _, err := g.submit(ctx, input("first-request", "draft")); err != nil {
+				t.Fatal(err)
+			}
+			runWorker(t, g)
+			select {
+			case p := <-messages:
+				if p.APS.Event != "start" || p.APS.Alert == nil || p.APS.Level != "time-sensitive" {
+					t.Fatal("expected one interrupting Live Activity start")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("missing start")
+			}
+			select {
+			case p := <-messages:
+				if p.APS.Badge != 1 || (p.APS.Alert != nil) != (status != 200) {
+					t.Fatal("expected badge only on success, banner on rejection")
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("missing badge")
+			}
+		})
 	}
 }
 

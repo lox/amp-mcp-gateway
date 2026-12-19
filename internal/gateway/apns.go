@@ -118,6 +118,11 @@ func (s *apnsSender) post(ctx context.Context, token string, expires int64, kind
 	}
 	req.Header.Set("Authorization", "bearer "+provider)
 	req.Header.Set("Content-Type", "application/json")
+	if aps, ok := payload["aps"].(map[string]any); ok {
+		if group, ok := aps["thread-id"].(string); ok {
+			req.Header.Set("apns-collapse-id", group)
+		}
+	}
 	topic := "cc.ljd.gateway"
 	if kind == "liveactivity" {
 		topic += ".push-type.liveactivity"

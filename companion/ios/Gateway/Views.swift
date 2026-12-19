@@ -264,7 +264,7 @@ private struct GatewaySettings: View {
                     Link(destination: url) { Label("Notification settings", systemImage: "arrow.up.forward.app") }
                 }
             } footer: {
-                Text("Tap an alert to review that request. The app badge shows how many are waiting.")
+                Text("Requests from the same thread share an alert. Tap a summary to review that thread’s most urgent request first.")
             }
             Section {
                 Toggle(isOn: Binding(get: { model.live }, set: { enabled in Task { await model.setLive(enabled) } })) {

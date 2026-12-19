@@ -28,6 +28,7 @@ type phoneDevice struct {
 type phoneDelivery struct {
 	Token                               string
 	Alerts                              bool
+	Grouped                             bool
 	TimeSensitive                       string `json:"interruptionMode,omitempty"`
 	StartToken, ActivityID, UpdateToken string
 	Started                             int64
@@ -132,7 +133,7 @@ func (g *Gateway) phoneAction(ctx context.Context, q phoneRequest) (any, int) {
 		return nil, 401
 	}
 	switch q.Action {
-	case "register", "alerts", "activity":
+	case "register", "alerts", "grouped", "activity":
 		if g.apns == nil {
 			return nil, 503
 		}
@@ -146,15 +147,16 @@ func (g *Gateway) phoneAction(ctx context.Context, q phoneRequest) (any, int) {
 				return nil, 409
 			}
 			updated.UpdateToken = q.Token
-		case "alerts":
+		case "alerts", "grouped":
 			// The signed ID and digest carry the alert preference and push-to-start token.
 			if (q.ID != "never" && q.ID != "requested" && q.ID != "always") || (q.Digest != "" && !apnsDeviceToken.MatchString(q.Digest)) {
 				return nil, 400
 			}
 			updated.Alerts, updated.Token, updated.StartToken = true, q.Token, q.Digest
+			updated.Grouped = q.Action == "grouped"
 			updated.TimeSensitive = q.ID
 		case "register":
-			updated.Token = q.Token
+			updated.phoneDelivery = phoneDelivery{Token: q.Token}
 		}
 		if updated.phoneDelivery != device.phoneDelivery {
 			if err := g.savePhone(ctx, &updated, ""); err != nil {
@@ -179,7 +181,11 @@ func (g *Gateway) phoneAction(ctx context.Context, q phoneRequest) (any, int) {
 		}
 		items := make([]phoneReceipt, 0, len(list))
 		for _, o := range list {
-			items = append(items, phoneReceipt{ID: o.ID, Tool: o.Tool, Account: o.Account, Connection: o.Connection, Thread: o.AmpThreadID, Project: o.AmpProjectID, Shared: o.Influenced, Status: o.Status, Created: o.Created, Urgent: o.Urgent})
+			items = append(items, phoneReceipt{
+				ID: o.ID, Tool: o.Tool, Account: o.Account, Connection: o.Connection,
+				Thread: o.AmpThreadID, Project: o.AmpProjectID, Shared: o.Influenced,
+				Status: o.Status, Created: o.Created, Urgent: o.Urgent, AlertGroup: device.alertGroup(o),
+			})
 		}
 		return items, 200
 	case "receipt", "approve", "deny":
@@ -233,6 +239,7 @@ func (d *phoneDevice) verify(q phoneRequest, origin, owner string) bool {
 // Keep exact JSON number spellings on iOS and never send execution results,
 // which can include private data or a credential redemption URL.
 type phoneReceipt struct {
+	AlertGroup    string `json:"alertGroup,omitempty"`
 	Urgent        bool   `json:"urgent,omitempty"`
 	UrgencyReason string `json:"urgencyReason,omitempty"`
 	ID            string `json:"id"`

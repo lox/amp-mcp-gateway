@@ -15,6 +15,7 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSSupportsLiveActivities: true
+        UIBackgroundModes: [remote-notification]
         CFBundleURLTypes:
           - CFBundleURLSchemes: [amp-gateway]
     settings:
